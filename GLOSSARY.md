@@ -34,3 +34,11 @@ _Avoid_: Pilot set, labeling pilot, judge pilot
 **Transluce replication**:
 Re-running Transluce's published overselling rubric on the Claude Code sessions they analyzed, to show this project's setup reproduces their results before it measures the study population.
 _Avoid_: Reward hacking replication, misalignment replication
+
+**Validated metric**:
+A metric whose human labelers agree with each other, and whose judge agrees with the adjudicated labels, well enough on the full sample to support per-model comparisons and headline claims.
+_Avoid_: Reliable metric, passing metric
+
+**Exploratory metric**:
+A metric that missed validation; it is reported descriptively, with its agreement shown, and never compared across models.
+_Avoid_: Dropped metric, failed metric
