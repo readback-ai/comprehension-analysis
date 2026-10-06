@@ -42,3 +42,11 @@ _Avoid_: Reliable metric, passing metric
 **Exploratory metric**:
 A metric that missed validation; it is reported descriptively, with its agreement shown, and never compared across models.
 _Avoid_: Dropped metric, failed metric
+
+**Delivery**:
+An agent message that gives the human something to review: a completed edit, a claimed completion, a summary of changes, or a request for approval. It starts an episode.
+_Avoid_: Handoff, completion message
+
+**Gold labels**:
+Labels after adjudication of rater disagreements, which judges and segmentation rules are scored against; the gold segmentation is the gold labels for episode boundaries.
+_Avoid_: Ground truth, reference labels
