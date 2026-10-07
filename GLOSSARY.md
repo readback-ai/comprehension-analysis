@@ -58,3 +58,7 @@ _Avoid_: Grader, rater, labeler
 **Rater**:
 A human who labels transcripts against the codebook: the PI and the student on the pilot, hired labelers on the full sample.
 _Avoid_: Annotator, judge
+
+**User cluster**:
+A group of sessions linked by a shared user or repository owner, treated as one independent unit when estimating uncertainty; sessions with no recorded user join their repository owner's cluster.
+_Avoid_: User (for the group), cohort
