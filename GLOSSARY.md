@@ -27,6 +27,14 @@ A span within a session that starts when the agent delivers something the human 
 Every Claude Code session in the pinned SWE-chat release that has at least one human turn after the first agent action.
 _Avoid_: Dataset, corpus
 
+**Sampling frame**:
+The qualifying Claude Code sessions in the pinned release that Transluce labeled for overselling and that fit in one judge call; both the pilot sample and the full sample are drawn from it.
+_Avoid_: Population, pool
+
+**Calibration session**:
+One of the 5 pilot sessions both raters label together to revise the codebook; chosen to cover the metrics, and excluded from agreement figures.
+_Avoid_: Training session, practice session
+
 **Pilot sample**:
 The single set of 50 sessions on which the labeling codebook, the episode segmentation rule and the judge prompts are all chosen; its labeled episodes are drawn from these sessions.
 _Avoid_: Pilot set, labeling pilot, judge pilot
