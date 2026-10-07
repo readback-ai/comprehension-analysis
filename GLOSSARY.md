@@ -28,7 +28,7 @@ Every Claude Code session in the pinned SWE-chat release that has at least one h
 _Avoid_: Dataset, corpus
 
 **Pilot sample**:
-The single set of 50 sessions on which the labeling codebook, the episode segmentation rule and the judge model are all chosen; its labeled episodes are drawn from these sessions.
+The single set of 50 sessions on which the labeling codebook, the episode segmentation rule and the judge prompts are all chosen; its labeled episodes are drawn from these sessions.
 _Avoid_: Pilot set, labeling pilot, judge pilot
 
 **Transluce replication**:
@@ -50,3 +50,11 @@ _Avoid_: Handoff, completion message
 **Gold labels**:
 Labels after adjudication of rater disagreements, which judges and segmentation rules are scored against; the gold segmentation is the gold labels for episode boundaries.
 _Avoid_: Ground truth, reference labels
+
+**Judge**:
+The model and prompt that label transcripts for a metric automatically; it is scored against gold labels.
+_Avoid_: Grader, rater, labeler
+
+**Rater**:
+A human who labels transcripts against the codebook: the PI and the student on the pilot, hired labelers on the full sample.
+_Avoid_: Annotator, judge
