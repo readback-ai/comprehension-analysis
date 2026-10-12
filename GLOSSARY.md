@@ -64,7 +64,7 @@ The model and prompt that label transcripts for a metric automatically; it is sc
 _Avoid_: Grader, rater, labeler
 
 **Rater**:
-A human who labels transcripts against the codebook: the PI and the student on the pilot, hired labelers on the full sample.
+A contributor (volunteer or paid) who labels transcripts against the codebook; two raters label each session in the pilot and full samples.
 _Avoid_: Annotator, judge
 
 **User cluster**:
