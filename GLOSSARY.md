@@ -32,7 +32,7 @@ The qualifying Claude Code sessions in the pinned release that Transluce labeled
 _Avoid_: Population, pool
 
 **Calibration session**:
-One of the 5 pilot sessions both raters label together to revise the codebook; chosen to cover the metrics, and excluded from agreement figures.
+One of the 5 pilot sessions all pilot raters label together to revise the codebook; chosen to cover the metrics, and excluded from agreement figures.
 _Avoid_: Training session, practice session
 
 **Pilot sample**:
@@ -64,7 +64,7 @@ The model and prompt that label transcripts for a metric automatically; it is sc
 _Avoid_: Grader, rater, labeler
 
 **Rater**:
-A human who labels transcripts against the codebook: the PI and the student on the pilot, hired labelers on the full sample.
+A contributor (volunteer or paid) who labels transcripts against the codebook; any two raters label each session in the pilot and full samples, taking it from a shared queue.
 _Avoid_: Annotator, judge
 
 **User cluster**:
