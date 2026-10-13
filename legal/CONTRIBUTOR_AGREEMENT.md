@@ -16,6 +16,6 @@ Sign it before your first contribution. "Contribution" covers anything you submi
 1. Read the PDF and fill in the "You" block on page 5: signature, name, address, email and date.
 2. **Schedule 2 (Prior Contributions):** if you contributed before signing, list each contribution by repository, commit, pull request or file, and date. Otherwise write "None".
 3. If you are a student or an employee, confirm that your institution or employer has no claim on your contributions, or get its written approval (§3(c)).
-4. Email the signed PDF to rbodkin@gmail.com, or sign electronically.
+4. Email the signed PDF to Ronald J. Bodkin, send to him by Slack, or sign electronically.
 
-The PI countersigns and keeps the signed copies. Signed agreements are not stored in this repository.
+Ronald countersigns and keeps the signed copies. Signed agreements are not stored in this repository.
