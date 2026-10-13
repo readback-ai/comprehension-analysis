@@ -5,7 +5,7 @@ Measuring how much a human engaged with and oversaw a coding agent's work, read 
 ## Language
 
 **Session**:
-One transcript of a human working with a coding agent.
+One recording of a human working with a coding agent: a main transcript, plus one transcript for each subagent the agent started.
 _Avoid_: Conversation, run, trajectory
 
 **Agent product**:
@@ -20,6 +20,14 @@ _Avoid_: Agent (on its own)
 The model that produced the message a measurement unit is anchored to, such as the delivery message an episode's response judges, or the main-loop message that shows the human an overclaim. Per-model results group by it.
 _Avoid_: Session model, the session's model
 
+**Human turn**:
+A message the human typed into the session, as opposed to a tool result, a subagent's report, or text the agent product injected.
+_Avoid_: User message, prompt
+
+**Oversight**:
+Observable human behavior in a transcript that checks, questions, corrects, constrains or verifies the agent's work. The metrics measure oversight, not comprehension.
+_Avoid_: Supervision, review (on its own)
+
 **Episode**:
 A span within a session that starts when the agent delivers something the human could review and ends at the next human turn that moves on.
 
@@ -30,6 +38,10 @@ _Avoid_: Dataset, corpus
 **Sampling frame**:
 The qualifying Claude Code sessions in the pinned release that Transluce labeled for overselling and that fit in one judge call; both the pilot sample and the full sample are drawn from it.
 _Avoid_: Population, pool
+
+**Full sample**:
+The 100 sessions (about 300 episodes) drawn from the sampling frame after the pilot, leaving out the pilot's user clusters; raters label it to produce the gold labels that choose the judge and validate the metrics.
+_Avoid_: Test set, holdout, validation set
 
 **Calibration session**:
 One of the 5 pilot sessions all pilot raters label together to revise the codebook; chosen to cover the metrics, and excluded from agreement figures.
