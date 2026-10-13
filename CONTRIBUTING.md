@@ -2,15 +2,14 @@
 
 ## Licensing
 
-This repo uses two licenses:
+This repository is private and unreleased; all rights are reserved (see [`LICENSE`](LICENSE)). Do not copy, share or publish any part of it outside the Project.
 
-- **Code, judge prompts and output schemas** are under the MIT License in [`LICENSE`](LICENSE).
-- **The codebook, the labeling protocol, documentation and labels** are under Creative Commons Attribution 4.0 International in [`LICENSE-DOCS`](LICENSE-DOCS).
-
-Anything released with SWE-chat text in it, such as labels with excerpts or a public Docent collection, also carries SWE-chat's ODC-By attribution: [SALT-NLP/SWE-chat](https://huggingface.co/datasets/SALT-NLP/SWE-chat), arXiv 2604.20779.
+The Project intends to release some or all of this work under an open-source license later, after review. No release has happened until a `LICENSE` naming an open-source license is committed here.
 
 ## Contributions
 
-By submitting a contribution, you agree it is licensed under the license above that covers it. You keep your copyright. There is no CLA.
+Before your first contribution, sign the **Project Elephant Individual Contributor Assignment Agreement**. [`legal/CONTRIBUTOR_AGREEMENT.md`](legal/CONTRIBUTOR_AGREEMENT.md) explains what it does and how to sign it. If you contributed before signing, list those contributions in the agreement's Schedule 2.
 
 Only submit work you have the right to contribute. If you are a student or employee, your institution's IP policy may claim work you create; check before contributing.
+
+Third-party material (code, data, text you didn't write) must be identified in your submission with its source and license (Appendix A of the agreement). SWE-chat data carries its ODC-By attribution: [SALT-NLP/SWE-chat](https://huggingface.co/datasets/SALT-NLP/SWE-chat), arXiv 2604.20779.
