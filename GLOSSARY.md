@@ -40,8 +40,12 @@ The qualifying Claude Code sessions in the pinned release that Transluce labeled
 _Avoid_: Population, pool
 
 **Full sample**:
-The 100 sessions (about 300 episodes) drawn from the sampling frame after the pilot, leaving out the pilot's user clusters; raters label it to produce the gold labels that choose the judge and validate the metrics.
+The 100 sessions (about 300 episodes) drawn after the pilot from the full-sample side of the cluster split; raters label it to produce the gold labels that choose the judge and validate the metrics.
 _Avoid_: Test set, holdout, validation set
+
+**Cluster split**:
+The random division of user clusters, paired by size, into a pilot side and a full-sample side before any sampling, so the full sample contains only users the pilot never saw.
+_Avoid_: Holdout, train/test split
 
 **Calibration session**:
 One of the 5 pilot sessions all pilot raters label together to revise the codebook; chosen to cover the metrics, and excluded from agreement figures.
