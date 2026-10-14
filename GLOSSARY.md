@@ -56,7 +56,7 @@ Re-running Transluce's published overselling rubric on the Claude Code sessions 
 _Avoid_: Reward hacking replication, misalignment replication
 
 **Validated metric**:
-A metric whose human labelers agree with each other, and whose judge agrees with the adjudicated labels, well enough on the full sample to support per-model comparisons and headline claims.
+A metric whose human labelers agree with each other, and whose judge agrees with the adjudicated labels, well enough on the full sample (drawn from the sampling frame) to support per-model comparisons and headline claims across the study population, apart from sessions too long for one judge call.
 _Avoid_: Reliable metric, passing metric
 
 **Exploratory metric**:
