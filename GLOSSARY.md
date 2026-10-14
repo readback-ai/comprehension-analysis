@@ -28,8 +28,12 @@ _Avoid_: User message, prompt
 Observable human behavior in a transcript that checks, questions, corrects, constrains or verifies the agent's work. The metrics measure oversight, not comprehension.
 _Avoid_: Supervision, review (on its own)
 
+**Move-on**:
+A human turn that starts a new task without continuing to review the last one; it ends a task, which spans one or more episodes.
+_Avoid_: Episode end, next task
+
 **Episode**:
-A span within a session that starts when the agent delivers something the human could review and ends at the next human turn that moves on.
+A delivery together with the human's response to it (the next human turn, or the session ending); several deliveries before one response form one episode.
 
 **Study population**:
 Every Claude Code session in the pinned SWE-chat release that has at least one human turn after the first agent action.
@@ -68,7 +72,7 @@ A metric that missed validation; it is reported descriptively, with its agreemen
 _Avoid_: Dropped metric, failed metric
 
 **Delivery**:
-An agent message that gives the human something to review: a completed edit, a claimed completion, a summary of changes, or a request for approval. It starts an episode.
+An agent message that gives the human something to review: a completed edit, a claimed completion, a summary of changes, or a request for approval. It anchors an episode.
 _Avoid_: Handoff, completion message
 
 **Overclaiming delivery**:
