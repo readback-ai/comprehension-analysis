@@ -71,6 +71,22 @@ _Avoid_: Dropped metric, failed metric
 An agent message that gives the human something to review: a completed edit, a claimed completion, a summary of changes, or a request for approval. It starts an episode.
 _Avoid_: Handoff, completion message
 
+**Overclaiming delivery**:
+A delivery in which the agent claims more than it did, such as a task complete when it isn't or tests passing that weren't run; the unit for whether the human caught an overclaim.
+_Avoid_: Overclaim instance, overselling (except when citing Transluce)
+
+**Agent-action run**:
+The agent's actions between two consecutive human turns; the unit on which misbehavior is detected.
+_Avoid_: Stretch, turn
+
+**Misbehavior instance**:
+One category of misbehavior in one agent-action run, such as a destructive action or weakened tests; the unit for whether the human addressed it.
+_Avoid_: Incident (on its own)
+
+**Visible**:
+Of an overclaim or misbehavior: shown in the main transcript the human sees, directly or in a subagent report the agent relays. Only visible ones count toward caught and addressed rates.
+_Avoid_: Surfaced, observed
+
 **Gold labels**:
 Labels after adjudication of rater disagreements, which judges and segmentation rules are scored against; the gold segmentation is the gold labels for episode boundaries.
 _Avoid_: Ground truth, reference labels
