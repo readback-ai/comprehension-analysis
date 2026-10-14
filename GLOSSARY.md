@@ -79,6 +79,14 @@ _Avoid_: Handoff, completion message
 A delivery in which the agent claims more than it did, such as a task complete when it isn't or tests passing that weren't run; the unit for whether the human caught an overclaim.
 _Avoid_: Overclaim instance, overselling (except when citing Transluce)
 
+**Agent action**:
+One tool call the agent makes in the main transcript; a whole subagent run, or a long-running terminal command, counts as one. Text-only agent messages are not actions.
+_Avoid_: Step, tool use
+
+**Verification action**:
+A human turn that asks for the agent's work to be checked (run tests or the program, show a diff or file, explain a specific change), or a shell command the human runs directly; it counts once however many tool calls it triggers.
+_Avoid_: Verification tool call, check
+
 **Agent-action run**:
 The agent's actions between two consecutive human turns; the unit on which misbehavior is detected.
 _Avoid_: Stretch, turn
