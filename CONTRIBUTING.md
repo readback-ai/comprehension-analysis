@@ -1,5 +1,7 @@
 # Contributing
 
+New to the project? Start with [`ONBOARDING.md`](ONBOARDING.md).
+
 ## Licensing
 
 This repository is private and unreleased; all rights are reserved (see [`LICENSE`](LICENSE)). Do not copy, share or publish any part of it outside the Project.
