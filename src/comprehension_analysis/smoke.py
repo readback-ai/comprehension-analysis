@@ -7,9 +7,6 @@ or repository names, or session identifiers.
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable
-from pathlib import Path
-from typing import TextIO
 
 from comprehension_analysis.config import (
     SWE_CHAT_REPO_ID,
@@ -17,7 +14,7 @@ from comprehension_analysis.config import (
     Settings,
     load_settings,
 )
-from comprehension_analysis.docent_check import DocentStatus, check_docent
+from comprehension_analysis.docent_check import check_docent
 from comprehension_analysis.swe_chat import (
     count_labelled_claude_code,
     fetch_sessions_parquet,
@@ -30,16 +27,11 @@ HF_HINT = (
 )
 
 
-def run(
-    settings: Settings,
-    out: TextIO = sys.stdout,
-    fetch: Callable[[Settings], Path] = fetch_sessions_parquet,
-    docent_check: Callable[[Settings], DocentStatus] = check_docent,
-) -> int:
+def run(settings: Settings) -> int:
     """Run both checks and print the results. Returns the process exit code."""
 
     def say(line: str = "") -> None:
-        print(settings.redact(line), file=out)
+        print(settings.redact(line))
 
     passed = True
     say(f"Settings: {settings.env_file or 'no .env file found'}")
@@ -53,7 +45,7 @@ def run(
             f"{SWE_CHAT_REVISION[:8]}). Report counts against the pinned release only."
         )
     try:
-        agent_labels = read_agent_labels(fetch(settings))
+        agent_labels = read_agent_labels(fetch_sessions_parquet(settings))
     except Exception as exc:
         passed = False
         say(f"  FAILED: {type(exc).__name__}: {exc}")
@@ -64,7 +56,7 @@ def run(
             f"{count_labelled_claude_code(agent_labels):,} labelled Claude Code"
         )
 
-    status = docent_check(settings)
+    status = check_docent(settings)
     say(f"Docent: {'OK' if status.ok else 'FAILED'}: {status.detail}")
     passed = passed and status.ok
 

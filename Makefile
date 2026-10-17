@@ -11,8 +11,9 @@ lint:
 	uv run ruff check .
 	uv run ruff format --check .
 
+# pytest exits 5 when it finds no tests; that's fine until the first tests land.
 test:
-	uv run pytest
+	uv run pytest || [ $$? -eq 5 ]
 
 # Fix what the linter can fix and reformat the code.
 format:

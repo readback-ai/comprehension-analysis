@@ -76,16 +76,13 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
 | `make smoke` | Smoke test against SWE-chat and Docent |
 | `uv add <package>` | Add a dependency (updates `pyproject.toml` and `uv.lock`; commit both) |
 
-Tests run offline and never need `.env`; anything that touches the network gets a fake in
-tests.
-
 ## Where things live
 
 | Path | Contents |
 | --- | --- |
 | `src/comprehension_analysis/` | The package |
 | `src/comprehension_analysis/config.py` | Settings, data paths and the pinned release (`SWE_CHAT_REVISION`) |
-| `tests/` | Tests; hand-written fixtures go in `tests/fixtures/` |
+| `tests/` | Tests go here (none yet) |
 | `$CA_DATA_DIR/swe-chat/f66cca95/` | Downloaded SWE-chat files |
 | `$CA_DATA_DIR/transluce/` | Transluce exports |
 | `$CA_DATA_DIR/intermediate/` | Converter output |

@@ -30,7 +30,6 @@ build-backend = "hatchling.build"
 packages = ["src/comprehension_analysis"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
 addopts = "-ra"
 
 [tool.ruff]
