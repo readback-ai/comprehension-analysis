@@ -1,2 +1,23 @@
 .env
 .DS_Store
+
+# Secrets: any .env variant except the committed template, and Docent's own config file.
+.env.*
+!.env.example
+docent.env
+
+# Data never enters git (spec §9, ONBOARDING "Keep data out of git"). The default data folder
+# is outside the repository; these catch copies made inside it by mistake.
+/data/
+*.parquet
+
+# Python tooling
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+.ipynb_checkpoints/

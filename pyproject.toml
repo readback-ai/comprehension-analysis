@@ -1,0 +1,40 @@
+[project]
+name = "comprehension-analysis"
+version = "0.1.0"
+description = "Oversight metrics from human-agent coding transcripts (Project Elephant I6)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Proprietary. All rights reserved; see LICENSE." }
+dependencies = [
+    "docent>=0.1.88",
+    "huggingface-hub>=0.34",
+    "pandas>=2.3",
+    "pyarrow>=17",
+    "python-dotenv>=1.2",
+]
+
+[project.scripts]
+smoke-test = "comprehension_analysis.smoke:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.13",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/comprehension_analysis"]
+
+[tool.pytest.ini_options]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
