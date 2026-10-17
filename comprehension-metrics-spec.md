@@ -4,7 +4,7 @@ Project Elephant deliverable I6 (memo goal 2, second paragraph). Draft Sept 29, 
 
 ## 1. Purpose
 
-Build and publish a pipeline that reads human-agent coding transcripts and measures how much the human engaged with and oversaw the agent's work. Output is a metrics paper on public transcripts with reported validity, and a pipeline that independent evaluators can run on other transcript sets, if and when it is released (section 10, License).
+Build a pipeline that reads human-agent coding transcripts and measures how much the human engaged with and oversaw the agent's work. Output is a metrics paper on public transcripts with reported validity, and a pipeline that independent evaluators can run on other transcript sets, if and when it is released (section 10, License).
 
 v1 scope decisions (Sept 29):
 - Purpose: metrics paper plus a pipeline, released if and when the Project decides to (section 10, License). Contest examples are a byproduct, not a target.
