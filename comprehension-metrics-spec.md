@@ -4,10 +4,10 @@ Project Elephant deliverable I6 (memo goal 2, second paragraph). Draft Sept 29, 
 
 ## 1. Purpose
 
-Build and publish a pipeline that reads human-agent coding transcripts and measures how much the human engaged with and oversaw the agent's work. Output is a metrics paper on public transcripts with reported validity, and an open-source pipeline that independent evaluators can run on other transcript sets.
+Build and publish a pipeline that reads human-agent coding transcripts and measures how much the human engaged with and oversaw the agent's work. Output is a metrics paper on public transcripts with reported validity, and a pipeline that independent evaluators can run on other transcript sets, if and when it is released (section 10, License).
 
 v1 scope decisions (Sept 29):
-- Purpose: metrics paper plus released pipeline. Contest examples are a byproduct, not a target.
+- Purpose: metrics paper plus a pipeline, released if and when the Project decides to (section 10, License). Contest examples are a byproduct, not a target.
 - Metric family: oversight metrics only (the human side). Agent-output comprehensibility (asked-versus-delivered, explanation-matches-diff) is out of v1 except where an agent-side judgment is an intermediate input to an oversight metric (section 4).
 - Validation: labels by project contributors on a stratified sample with inter-labeler agreement and judge-versus-label agreement. No recruitment of transcript authors in v1.
 - Data: SWE-chat only, and Claude Code sessions only (decided Oct 1). The other agent products in SWE-chat have too few users to support results (OpenCode 14, Gemini CLI 8, Codex 4, Cursor 3). The paper names them as a limitation, with session and user counts, and makes no claims about them.
@@ -52,7 +52,7 @@ Not in v1: any score of how understandable the agent's output is (comprehensibil
 
 ## 5. Judges
 
-- Each metric is a reading (LLM judge) with a JSON schema output and citations. Prompts are versioned and published with the pipeline.
+- Each metric is a reading (LLM judge) with a JSON schema output and citations. Prompts are versioned, and published with the pipeline if and when it is released.
 - Two-pass design for M3 and M4: a detector reading and a skeptical verifier reading that must confirm before an instance counts, following Transluce's design.
 - Judge model (section 10): gpt-6.1-sol by default, or the most promising open-weight model (currently DeepSeek 4.1-1017 based on low cost and benchmark peformance as of Oct 17 2026) if it passes the non-inferiority rule; an alternative open weight model is tried only if the best open weight model fails. Claude models are not eligible as judges, because most judged sessions are Claude's. Sonnet 5.5 and Opus 5.5 run on the pilot as calibration only. One judge serves every metric. Reasoning effort is high for the M3/M4 detector and verifier and medium for everything else. Open-weight models run through OpenRouter, pinned to one US host (tentatively DeepSeek on inference.net, fp8). Every result records model, serving provider, prompt version, reasoning setting, and tokens.
 - Consistency: a sample of episodes is judged three times; disagreement rate is reported per metric.
@@ -109,7 +109,7 @@ Not in v1: any score of how understandable the agent's output is (comprehensibil
 ## 10. Decisions
 
 Decided Sept 29:
-- Substrate: Docent hosted with bring-your-own keys for v1. The pipeline keeps a backend interface so the released code does not depend on it. Confirmed with Transluce (Oct 2): a public collection of our readings is allowed, with SWE-chat's ODC-By citation. The free quota is $25 a week, so the judge runs use our own key through OpenRouter, which Docent supports for BYO. Scripted readings, blind label sets and label export are supported features, and REST exports aren't capped. Still unanswered: whether Transluce's own overselling labels can be redistributed.
+- Substrate: Docent hosted with bring-your-own keys for v1. The pipeline keeps a backend interface so the code, if and when released, does not depend on it. Confirmed with Transluce (Oct 2): a public collection of our readings is allowed, with SWE-chat's ODC-By citation. The free quota is $25 a week, so the judge runs use our own key through OpenRouter, which Docent supports for BYO. Scripted readings, blind label sets and label export are supported features, and REST exports aren't capped. Still unanswered: whether Transluce's own overselling labels can be redistributed.
 - M3/M4 prevalence: reported, not only the caught/addressed rates. Overclaim and misbehavior prevalence is re-measured with our rubrics so the caught rates have a matched denominator, and compared with Transluce's published rates as a consistency check. This means the M3/M4 intermediates are published metrics; section 4's "not itself a published oversight metric" is superseded for prevalence, and section 9's safeguard applies to comprehensibility scoring only, which stays out.
 - Labeling (revised Oct 1): the PI and the student collaborator both label the pilot sample, replacing "PI labels the pilot alone". Who labels both samples and who adjudicates is superseded by Contributors and raters (Oct 12). Section 6 reflects this, including the labeling protocol (decided Oct 5).
 - License (decided Oct 1, superseded Oct 13): the repository is private and unreleased, with all rights reserved (LICENSE). Contributors sign the Project Elephant Individual Contributor Assignment Agreement (legal/CONTRIBUTOR_AGREEMENT.md). Whether and when to release code, prompts, codebook and labels under an open-source license is decided later, after review, because open release risks accelerating AI research and Goodharting the comprehension metrics. This supersedes the Oct 1 decision (MIT for code, CC BY 4.0 for documents and data, no CLA). The repository was public under MIT until it was made private, when it held only the spec.
