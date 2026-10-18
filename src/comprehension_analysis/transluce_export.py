@@ -2,17 +2,23 @@
 
 Run it with `uv run export-transluce`. Every call is an anonymous read of stored data: no
 reading is re-run, no LLM is called and no key is needed. Raw downloads are cached under
-`$CA_DATA_DIR/transluce/raw/`, and the export is written to `$CA_DATA_DIR/transluce/`:
+`$CA_DATA_DIR/transluce/raw/` and reused on later runs; `--refresh` downloads the results and
+run metadata again, since the public reading can change. The export is written to
+`$CA_DATA_DIR/transluce/`:
 
 - `overselling_labels.parquet`: one row per result, with labels, tokens, judge config, run
   metadata and each run's assistant-message count;
 - `overselling_reasoning.jsonl`: each judged result's reasoning and citations.
 
-Nothing is written inside the repository. It prints counts only.
+It refuses to write inside a git working tree, and prints counts only.
+
+User and repository IDs are never stored. Role counts come from fetching each whole run, whose
+metadata includes those IDs, but only the message-role counts are kept.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 import time
@@ -31,7 +37,7 @@ API = "https://api.docent.transluce.org/rest"
 COLLECTION = "2588573f-daa3-4130-9bce-e60ba5db04c1"
 OVERSELLING_READING = "299c8276-5e3e-47eb-9da8-14796218805c"
 
-# Run metadata the export needs. User and repository IDs are left out on purpose.
+# Run metadata the export stores. User and repository IDs are left out on purpose.
 RUNS_DQL = """
 SELECT ar.id AS agent_run_id,
        ar.metadata_json->>'session_id' AS session_id,
@@ -115,8 +121,10 @@ def _get_json(url: str, body: dict[str, Any] | None = None, attempts: int = 4) -
     raise AssertionError("unreachable")
 
 
-def _cached(path: Path, fetch) -> Any:
-    if path.exists():
+def _cached(path: Path, fetch, refresh: bool) -> Any:
+    if path.exists() and not refresh:
+        fetched = time.strftime("%Y-%m-%d %H:%M", time.localtime(path.stat().st_mtime))
+        print(f"Using {path.name} downloaded {fetched}; --refresh downloads it again")
         return json.loads(path.read_text())
     value = fetch()
     tmp = path.with_suffix(".tmp")
@@ -125,19 +133,19 @@ def _cached(path: Path, fetch) -> Any:
     return value
 
 
-def fetch_results(raw_dir: Path) -> list[dict[str, Any]]:
+def fetch_results(raw_dir: Path, refresh: bool = False) -> list[dict[str, Any]]:
     url = f"{API}/reading/{COLLECTION}/reading/{OVERSELLING_READING}/results"
-    return _cached(raw_dir / "results.json", lambda: _get_json(url))
+    return _cached(raw_dir / "results.json", lambda: _get_json(url), refresh)
 
 
-def fetch_runs(raw_dir: Path) -> list[dict[str, Any]]:
+def fetch_runs(raw_dir: Path, refresh: bool = False) -> list[dict[str, Any]]:
     def fetch() -> list[dict[str, Any]]:
         table = _get_json(f"{API}/dql/{COLLECTION}/execute", {"dql": RUNS_DQL})
         if table.get("truncated"):
             raise RuntimeError("DQL result was truncated")
         return [dict(zip(table["columns"], row, strict=True)) for row in table["rows"]]
 
-    runs = _cached(raw_dir / "runs.json", fetch)
+    runs = _cached(raw_dir / "runs.json", fetch, refresh)
     for run in runs:
         # A multi-model run's model comes back as a JSON list in text form.
         model = run.get("model")
@@ -147,6 +155,7 @@ def fetch_runs(raw_dir: Path) -> list[dict[str, Any]]:
 
 
 def _role_counts(run_id: str) -> dict[str, int]:
+    # The whole run comes back, metadata included; only the role counts leave this function.
     run = _get_json(f"{API}/{COLLECTION}/agent_run?agent_run_id={run_id}")
     transcripts = run.get("transcripts") or []
     if isinstance(transcripts, dict):
@@ -161,24 +170,42 @@ def fetch_role_counts(raw_dir: Path, run_ids: list[str], workers: int = 8) -> di
     todo = [run_id for run_id in run_ids if run_id not in counts]
     if todo:
         print(f"Counting message roles: {len(todo):,} runs to fetch", flush=True)
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(_role_counts, run_id): run_id for run_id in todo}
-        for done, future in enumerate(as_completed(futures), 1):
-            counts[futures[future]] = future.result()
-            if done % 250 == 0 or done == len(todo):
-                path.write_text(json.dumps(counts))
-                print(f"  {done:,} of {len(todo):,}", flush=True)
+    failed = 0
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(_role_counts, run_id): run_id for run_id in todo}
+            for done, future in enumerate(as_completed(futures), 1):
+                try:
+                    counts[futures[future]] = future.result()
+                except Exception:
+                    failed += 1
+                if done % 250 == 0 or done == len(todo):
+                    path.write_text(json.dumps(counts))
+                    print(f"  {done:,} of {len(todo):,}", flush=True)
+    finally:
+        path.write_text(json.dumps(counts))
+    if failed:
+        raise RuntimeError(f"{failed:,} runs could not be fetched; run again to retry them")
     return counts
 
 
-def run_export() -> Path:
+def _inside_git_work_tree(path: Path) -> bool:
+    return any((parent / ".git").exists() for parent in (path, *path.parents))
+
+
+def run_export(refresh: bool = False) -> Path:
     settings = load_settings()
     out_dir = settings.transluce_dir
+    if _inside_git_work_tree(out_dir.resolve()):
+        raise SystemExit(
+            f"Refusing to export into {out_dir}: it is inside a git working tree. "
+            "Set CA_DATA_DIR to a folder outside every repository."
+        )
     raw_dir = out_dir / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
 
-    results = fetch_results(raw_dir)
-    runs = fetch_runs(raw_dir)
+    results = fetch_results(raw_dir, refresh)
+    runs = fetch_runs(raw_dir, refresh)
     labels, reasoning = export_tables(results, runs)
     completed = labels.loc[labels["status"] == "completed", "agent_run_id"].tolist()
     role_counts = fetch_role_counts(raw_dir, completed)
@@ -195,7 +222,13 @@ def run_export() -> Path:
 
 
 def main() -> None:
-    run_export()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--refresh",
+        action="store_true",
+        help="download the results and run metadata again instead of reusing the cache",
+    )
+    run_export(refresh=parser.parse_args().refresh)
     sys.exit(0)
 
 
