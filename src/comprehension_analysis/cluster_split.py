@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from comprehension_analysis.config import load_settings
+from comprehension_analysis.config import SWE_CHAT_REPO_ID, SWE_CHAT_REVISION, load_settings
 from comprehension_analysis.swe_chat import CLAUDE_CODE_LABEL, fetch_sessions_parquet
 
 PILOT = "pilot"
@@ -120,10 +120,22 @@ def main() -> None:
     parser.add_argument(
         "--sessions",
         type=Path,
-        help="a local copy of the pinned release's sessions.parquet (default: download it)",
+        help="a local copy of the pinned release's sessions.parquet (default: download it); "
+        "the caller vouches that it is the pinned file",
     )
     args = parser.parse_args()
-    sessions_parquet = args.sessions or fetch_sessions_parquet(load_settings())
+    if args.sessions:
+        sessions_parquet = args.sessions
+    else:
+        settings = load_settings()
+        if not settings.is_pinned_release:
+            raise SystemExit(
+                f"Refusing to rebuild the split from {settings.swe_chat_repo_id} @ "
+                f"{settings.swe_chat_revision[:8]}: it must come from the pinned release "
+                f"({SWE_CHAT_REPO_ID} @ {SWE_CHAT_REVISION[:8]}). Unset SWE_CHAT_REPO_ID and "
+                "SWE_CHAT_REVISION, or pass --sessions with a copy of the pinned file."
+            )
+        sessions_parquet = fetch_sessions_parquet(settings)
 
     sessions = qualifying_sessions(sessions_parquet)
     sizes = user_clusters(sessions).value_counts()
