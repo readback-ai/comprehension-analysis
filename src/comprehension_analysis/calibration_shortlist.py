@@ -9,8 +9,10 @@ against the converter's qualifying rule in the pilot draw.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import random
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,7 +27,8 @@ from comprehension_analysis.cluster_split import (
 )
 from comprehension_analysis.config import load_settings
 
-# What Claude Code writes in the tool result when the user answers No at a permission prompt.
+# What Claude Code writes in the (error) tool result when the user answers No at a permission
+# prompt. An ordinary result that merely quotes it doesn't count.
 REJECTION_TEXT = "doesn't want to proceed with this tool use"
 SUBAGENT_TOOLS = {"Task", "Agent"}
 
@@ -52,7 +55,11 @@ def scan_transcript(lines: Iterable[str]) -> TranscriptFlags:
                 continue
             if block.get("type") == "tool_use" and block.get("name") in SUBAGENT_TOOLS:
                 subagent = True
-            elif block.get("type") == "tool_result" and REJECTION_TEXT in _text(block):
+            elif (
+                block.get("type") == "tool_result"
+                and block.get("is_error")
+                and REJECTION_TEXT in _text(block)
+            ):
                 rejection = True
     return TranscriptFlags(permission_rejection=rejection, subagent=subagent)
 
@@ -78,8 +85,9 @@ def draw_shortlist(frame: pd.DataFrame, size: int, seed: int) -> Shortlist:
     """Draw `size` sessions at random, at most 2 per user cluster, redrawing until covered.
 
     `frame` needs `session_id`, `cluster_id`, `tercile`, `oversold`, `permission_rejection`
-    and `subagent`. Coverage: at least 2 oversold sessions, a permission rejection, a subagent
-    call and every tercile. Each redraw continues the same seeded random stream.
+    and `subagent`. Coverage means some 5 drawn sessions together have at least 2 oversold
+    sessions, a permission rejection, a subagent call and every tercile, so the PI can pick a
+    calibration set that meets spec §6. Each redraw continues the same seeded random stream.
     """
     _check_coverable(frame)
     rng = random.Random(seed)
@@ -100,13 +108,37 @@ def draw_shortlist(frame: pd.DataFrame, size: int, seed: int) -> Shortlist:
     raise RuntimeError(f"coverage not met in {MAX_DRAWS:,} draws")
 
 
+CALIBRATION_SIZE = 5
+
+
 def _covered(sessions: pd.DataFrame, frame: pd.DataFrame) -> bool:
-    return (
-        sessions["oversold"].sum() >= MIN_OVERSOLD
-        and sessions["permission_rejection"].any()
-        and sessions["subagent"].any()
-        and set(sessions["tercile"]) == set(frame["tercile"])
+    """Whether some 5 of `sessions` together meet every coverage requirement."""
+    return _five_can_cover(sessions, terciles=set(frame["tercile"]))
+
+
+def _five_can_cover(sessions: pd.DataFrame, terciles: set[int]) -> bool:
+    # Only each session's attributes matter, so search over combinations of attribute
+    # signatures (at most 24 kinds) rather than of sessions.
+    available = Counter(
+        zip(
+            sessions["tercile"],
+            sessions["oversold"],
+            sessions["permission_rejection"],
+            sessions["subagent"],
+            strict=True,
+        )
     )
+    for combo in itertools.combinations_with_replacement(sorted(available), CALIBRATION_SIZE):
+        if any(combo.count(sig) > available[sig] for sig in set(combo)):
+            continue
+        if (
+            sum(sig[1] for sig in combo) >= MIN_OVERSOLD
+            and any(sig[2] for sig in combo)
+            and any(sig[3] for sig in combo)
+            and {sig[0] for sig in combo} == terciles
+        ):
+            return True
+    return False
 
 
 def _check_coverable(frame: pd.DataFrame) -> None:
@@ -121,6 +153,8 @@ def _check_coverable(frame: pd.DataFrame) -> None:
     ]
     if missing:
         raise ValueError(f"the frame cannot meet coverage: too few {', '.join(missing)}")
+    if not _five_can_cover(frame, terciles=set(frame["tercile"])):
+        raise ValueError("no five sessions in the frame can meet coverage together")
 
 
 # Fixed before the first run so the shortlist is reproducible.

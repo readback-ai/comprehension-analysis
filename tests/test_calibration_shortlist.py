@@ -58,6 +58,12 @@ def test_scan_ignores_look_alikes():
     assert not flags.subagent
 
 
+def test_scan_ignores_the_rejection_sentence_quoted_in_ordinary_tool_output():
+    lines = [_line("user", _tool_result(f"tests/fixtures.py:3: {REJECTION!r}"))]
+
+    assert not scan_transcript(lines).permission_rejection
+
+
 def test_scan_counts_the_agent_tool_as_a_subagent():
     assert scan_transcript([_line("assistant", _tool_use("Agent"))]).subagent
 
@@ -109,4 +115,16 @@ def test_draw_refuses_a_frame_that_cannot_meet_coverage():
     frame = _frame().assign(subagent=False)
 
     with pytest.raises(ValueError, match="subagent"):
+        draw_shortlist(frame, size=10, seed=3)
+
+
+def test_draw_refuses_when_no_five_sessions_can_cover_everything():
+    # Each special feature sits alone on a separate tercile-1 session, so covering two oversold,
+    # a rejection, a subagent and all three terciles takes six sessions, not five.
+    frame = _frame().assign(oversold=False, permission_rejection=False, subagent=False)
+    frame.loc[frame["session_id"].isin(["s00", "s03"]), "oversold"] = True
+    frame.loc[frame["session_id"] == "s06", "permission_rejection"] = True
+    frame.loc[frame["session_id"] == "s09", "subagent"] = True
+
+    with pytest.raises(ValueError, match="five"):
         draw_shortlist(frame, size=10, seed=3)
