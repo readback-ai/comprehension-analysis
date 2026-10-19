@@ -162,6 +162,14 @@ SEED = 20261064
 SIZE = 25
 MAX_INPUT_TOKENS = 800_000  # sessions longer than this don't fit one judge call (spec §6)
 SHORTLIST_FILE = Path("sampling") / "calibration_shortlist.csv"
+# Our private copy of Transluce's collection, where the candidates are tagged for review.
+DOCENT_COLLECTION = "72ff3d73-611b-4609-b07f-683d4eadec1c"
+# Saved filter showing just the 25 candidates (they are also tagged `calibration-candidate`).
+DOCENT_REVIEW_URL = (
+    "https://docent.transluce.org/dashboard/72ff3d73-611b-4609-b07f-683d4eadec1c/agent_run"
+    "?filter=8d9172bc-6330-4a66-b000-1e0d2e3700f4"
+)
+DOCENT_RUN_URL = "https://docent.transluce.org/dashboard/{collection}/agent_run/{run_id}"
 NOTE_FILE = Path("sampling") / "calibration_shortlist.md"
 
 
@@ -212,6 +220,11 @@ def main() -> None:
         required=True,
         help="folder of the pinned release's raw transcripts (<session_id>.jsonl)",
     )
+    parser.add_argument(
+        "--run-map",
+        type=Path,
+        help="CSV mapping session_id to our_run_id in our Docent copy; adds a docent_url column",
+    )
     args = parser.parse_args()
     labels_parquet = load_settings().transluce_dir / "overselling_labels.parquet"
     if not labels_parquet.exists():
@@ -226,6 +239,15 @@ def main() -> None:
         "permission_rejection", "subagent",
     ]  # fmt: skip
     drawn = shortlist.sessions.sort_values(["tercile", "prompt_count", "session_id"])
+    if args.run_map:
+        runs = pd.read_csv(args.run_map).set_index("session_id")["our_run_id"]
+        drawn = drawn.assign(
+            docent_url=[
+                DOCENT_RUN_URL.format(collection=DOCENT_COLLECTION, run_id=runs[session_id])
+                for session_id in drawn["session_id"]
+            ]
+        )
+        columns.append("docent_url")
     SHORTLIST_FILE.parent.mkdir(exist_ok=True)
     drawn[columns].to_csv(SHORTLIST_FILE, index=False)
     note = _note(frame, pilot, drawn, shortlist)
@@ -263,6 +285,12 @@ permission rejection, a subagent call and every tercile.
 | Candidates with | Count |
 | --- | --- |
 {rows}
+
+**Reviewing them.** All 25 are in our private Docent copy of Transluce's collection, tagged
+`calibration-candidate`, and listed together at {DOCENT_REVIEW_URL}. The CSV's
+`docent_url` column links each one. That copy is Transluce's conversion: it drops message
+timestamps, permission mode and the subagents' own transcripts (each subagent's call and its
+report back are shown).
 
 **Before the pilot draw.** The PI's 5 are re-checked against the converter's qualifying rule
 (a human turn after the first agent action, Claude Code by transcript format). Any that fail

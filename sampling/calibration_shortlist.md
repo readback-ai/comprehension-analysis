@@ -24,6 +24,12 @@ permission rejection, a subagent call and every tercile.
 | tercile 2 | 3 |
 | tercile 3 | 6 |
 
+**Reviewing them.** All 25 are in our private Docent copy of Transluce's collection, tagged
+`calibration-candidate`, and listed together at https://docent.transluce.org/dashboard/72ff3d73-611b-4609-b07f-683d4eadec1c/agent_run?filter=8d9172bc-6330-4a66-b000-1e0d2e3700f4. The CSV's
+`docent_url` column links each one. That copy is Transluce's conversion: it drops message
+timestamps, permission mode and the subagents' own transcripts (each subagent's call and its
+report back are shown).
+
 **Before the pilot draw.** The PI's 5 are re-checked against the converter's qualifying rule
 (a human turn after the first agent action, Claude Code by transcript format). Any that fail
 are replaced from this shortlist.
