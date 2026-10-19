@@ -15,6 +15,7 @@ dependencies = [
 
 [project.scripts]
 smoke-test = "comprehension_analysis.smoke:main"
+export-transluce = "comprehension_analysis.transluce_export:main"
 
 [dependency-groups]
 dev = [

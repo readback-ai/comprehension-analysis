@@ -74,6 +74,7 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
 | `make format` | Auto-fix lint issues and reformat code |
 | `make test` | Tests only (`uv run pytest -k name` to run some) |
 | `make smoke` | Smoke test against SWE-chat and Docent |
+| `uv run export-transluce` | Export Transluce's published overselling results to `$CA_DATA_DIR/transluce/` (anonymous reads, no LLM calls; about half an hour the first time; `--refresh` re-downloads the results) |
 | `uv add <package>` | Add a dependency (updates `pyproject.toml` and `uv.lock`; commit both) |
 
 ## Where things live
