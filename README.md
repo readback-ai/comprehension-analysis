@@ -76,6 +76,7 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
 | `make smoke` | Smoke test against SWE-chat and Docent |
 | `uv run export-transluce` | Export Transluce's published overselling results to `$CA_DATA_DIR/transluce/` (anonymous reads, no LLM calls; about half an hour the first time; `--refresh` re-downloads the results) |
 | `uv run cluster-split` | Rebuild the cluster split (`sampling/cluster_split.csv`) from the pinned release and the committed seed, and print its report |
+| `uv run calibration-shortlist --sessions … --transcripts …` | Redraw the calibration shortlist (`sampling/calibration_shortlist.csv` and its note) from the pinned release and the Transluce export |
 | `uv add <package>` | Add a dependency (updates `pyproject.toml` and `uv.lock`; commit both) |
 
 ## Where things live
@@ -86,6 +87,7 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
 | `src/comprehension_analysis/config.py` | Settings, data paths and the pinned release (`SWE_CHAT_REVISION`) |
 | `tests/` | Tests |
 | `sampling/cluster_split.csv` | The cluster split: hashed cluster IDs and their side (pilot or full) |
+| `sampling/calibration_shortlist.csv` | Candidates for the 5 calibration sessions, with the note beside it |
 | `$CA_DATA_DIR/swe-chat/f66cca95/` | Downloaded SWE-chat files |
 | `$CA_DATA_DIR/transluce/` | Transluce exports |
 | `$CA_DATA_DIR/intermediate/` | Converter output |
