@@ -40,7 +40,7 @@ git worktree add main main
 - Never switch the branch of an existing worktree; another session may be using it.
 - Remove a worktree once its branch is merged: `git worktree remove <dir>`, then `git branch -D <branch>`.
 
-**Python environment and data.** The "Repo scaffold" ticket sets up the package, tests, lint, `.env` handling and data paths. Once it lands, its README section is the setup guide, with a smoke test that reads the pinned SWE-chat release and checks the Docent connection. Until then, the one fixed input is the dataset: SWE-chat on Hugging Face, pinned to revision `f66cca95`. Every count and result is reported against that revision.
+**Python environment and data.** The "Repo scaffold" ticket sets up the package, tests, lint, `.env` handling and data paths. Once it lands, its README section is the setup guide, ending with a check that converts one session from the pinned SWE-chat release and uploads it to Docent. Until then, the one fixed input is the dataset: SWE-chat on Hugging Face, pinned to revision `f66cca95`. Every count and result is reported against that revision.
 
 **Claude Code.** Contributors work with Claude Code. The repo's `AGENTS.md` and `docs/agents/` configure the issue tracker, triage labels and domain docs for agent sessions, and `.claude/settings.json` enables the skills the project uses.
 
