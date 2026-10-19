@@ -1,4 +1,4 @@
-.PHONY: setup check lint test format smoke
+.PHONY: setup check lint test format
 
 # Install Python and every dependency into .venv, exactly as pinned in uv.lock.
 setup:
@@ -19,7 +19,3 @@ test:
 format:
 	uv run ruff check --fix .
 	uv run ruff format .
-
-# Reads the pinned SWE-chat release and checks the Docent connection. Needs .env.
-smoke:
-	uv run smoke-test

@@ -48,23 +48,15 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
    | `DOCENT_API_KEY` | Docent API key |
    | `CA_DATA_DIR` | Data folder, outside every worktree (default `~/comprehension-analysis-data`) |
 
-5. **Run the smoke test.**
+5. **Check your access.** Convert one session and upload it to a new scratch collection in
+   Docent. This reads the pinned release with your Hugging Face token and writes to Docent
+   with your key:
 
    ```sh
-   make smoke
+   uv run convert-sessions --all --limit 1 --docent
    ```
 
-   It downloads `sessions.parquet` (about 2 MB) from the pinned release, prints the session
-   counts and checks that your Docent key works. On the pinned release you should see:
-
-   ```
-   SWE-chat: SALT-NLP/SWE-chat @ f66cca95
-     OK: 5,851 sessions, 4,852 labelled Claude Code
-   Docent: OK: connected to https://api.docent.transluce.org/rest, N collections visible
-   ```
-
-   "Labelled Claude Code" is SWE-chat's own agent label. The study population is defined by
-   transcript format (spec §3), which the converter applies.
+   It ends with a link to the scratch collection, where the session opens as one agent run.
 
 ## Everyday commands
 
@@ -73,7 +65,7 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
 | `make check` | Lint and tests; CI runs the same command on every PR |
 | `make format` | Auto-fix lint issues and reformat code |
 | `make test` | Tests only (`uv run pytest -k name` to run some) |
-| `make smoke` | Smoke test against SWE-chat and Docent |
+| `uv run convert-sessions ID ...` | Convert sessions to intermediate files in `$CA_DATA_DIR/intermediate/messages/` (`--ids-file FILE` or `--all` instead of IDs; `--limit N`; `--docent` also uploads one agent run per session, to a new scratch collection unless `--collection ID`) |
 | `uv run export-transluce` | Export Transluce's published overselling results to `$CA_DATA_DIR/transluce/` (anonymous reads, no LLM calls; about half an hour the first time; `--refresh` re-downloads the results) |
 | `uv run cluster-split` | Rebuild the cluster split (`sampling/cluster_split.csv`) from the pinned release and the committed seed, and print its report |
 | `uv add <package>` | Add a dependency (updates `pyproject.toml` and `uv.lock`; commit both) |
@@ -88,7 +80,7 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
 | `sampling/cluster_split.csv` | The cluster split: hashed cluster IDs and their side (pilot or full) |
 | `$CA_DATA_DIR/swe-chat/f66cca95/` | Downloaded SWE-chat files |
 | `$CA_DATA_DIR/transluce/` | Transluce exports |
-| `$CA_DATA_DIR/intermediate/` | Converter output |
+| `$CA_DATA_DIR/intermediate/messages/` | Converter output, one file per session; [docs/intermediate-format.md](docs/intermediate-format.md) describes it |
 
 Nothing from SWE-chat, Transluce or Docent is committed: data stays in `CA_DATA_DIR`, and
 `.gitignore` also blocks `.env`, `data/` and `*.parquet` inside the repository. Report counts,
