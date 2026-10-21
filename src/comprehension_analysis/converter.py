@@ -23,6 +23,7 @@ import argparse
 import io
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pandas as pd
@@ -75,8 +76,11 @@ _DTYPES = {
 
 
 def convert_transcript(path: Path) -> tuple[pd.DataFrame, dict[str, int]]:
-    """A transcript file's rows as a DataFrame, plus counts of the records left out."""
-    rows, skipped = session_rows(read_records(path))
+    """A transcript file's rows as a DataFrame, plus counts of the records left out and of
+    data quirks, damaged lines included."""
+    damaged: Counter = Counter()
+    rows, skipped = session_rows(read_records(path, damaged))
+    skipped.update(damaged)
     frame = pd.DataFrame(rows, columns=ROW_COLUMNS)
     frame["timestamp"] = pd.to_datetime(frame["timestamp"], utc=True, format="ISO8601")
     frame["tool_calls"] = frame["tool_calls"].map(
@@ -243,7 +247,7 @@ def main() -> None:
     name = "Claude Code sessions (converter)" if args.all else "Converter scratch"
     uploader = _Uploader(settings, args.collection, name, args.batch) if args.docent else None
     manifest: list[dict] = []
-    converted = failed = messages = human_turns = subagents = qualifying = 0
+    converted = failed = missing = messages = human_turns = subagents = qualifying = 0
     for done, session_id in enumerate(session_ids, 1):
         if args.limit and converted >= args.limit:
             break
@@ -258,10 +262,14 @@ def main() -> None:
             "failure": None,
         }
         manifest.append(entry)
+        transcript = release.at[session_id, "transcript_path"] if known else None
+        if known and not (isinstance(transcript, str) and transcript):
+            entry["failure"] = "no transcript in the release"  # a gap in the release, not a failure
+            missing += 1
+            continue
         try:
-            transcript = release.at[session_id, "transcript_path"] if known else None
-            if not isinstance(transcript, str) or not transcript:
-                raise LookupError("no transcript in the release")
+            if not known:
+                raise LookupError("not in the release")
             path = _download(settings, transcript)
             entry["transcript_format"] = transcript_format(path)
             if entry["transcript_format"] != CLAUDE_CODE_FORMAT:
@@ -297,6 +305,8 @@ def main() -> None:
     )
     if skipped_format:
         print(f"Skipped {skipped_format:,} sessions whose transcript is not a Claude Code log")
+    if missing:
+        print(f"Skipped {missing:,} sessions with no transcript in the release")
     if encoding is None:
         print("Tokenizer unavailable: rendered size recorded in characters only")
     if failed:

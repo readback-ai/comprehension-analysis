@@ -88,14 +88,53 @@ ROW_COLUMNS = [
 ]
 
 
-def read_records(path: Path) -> list[tuple[int, dict[str, Any]]]:
-    """Parse a JSONL transcript into (line number, record) pairs, skipping blank lines."""
+def read_records(path: Path, quirks: Counter | None = None) -> list[tuple[int, dict[str, Any]]]:
+    """Parse a JSONL transcript into (line number, record) pairs, skipping blank lines.
+
+    A few logs in the release are damaged: two records share a line (the newline between
+    them is missing), NUL bytes pad a line, or a line is cut off, garbled or partly
+    overwritten with NUL bytes. Records sharing a line are split and padding is skipped,
+    which counts as a repaired line in `quirks`. A record that can't be read whole is left
+    out, never patched, and its line counts as unreadable (records read before it on the
+    same line are kept).
+    """
+    quirks = Counter() if quirks is None else quirks
     records = []
     with path.open(encoding="utf-8") as f:
         for line_no, line in enumerate(f, 1):
-            if line.strip():
-                records.append((line_no, json.loads(line)))
+            if not line.strip():
+                continue
+            try:
+                values, repaired, damaged = [json.loads(line)], False, False
+            except ValueError:
+                values, damaged = _decode_line(line)
+                repaired = not damaged
+            records += [(line_no, value) for value in values if isinstance(value, dict)]
+            if damaged or not values or not all(isinstance(value, dict) for value in values):
+                quirks["quirk: unreadable line"] += 1
+            elif repaired:
+                quirks["quirk: repaired line"] += 1
     return records
+
+
+_PADDING = " \t\r\n\x00"  # NUL bytes between records are padding; inside one they are damage
+
+
+def _decode_line(line: str) -> tuple[list[Any], bool]:
+    """The JSON values on one line, read left to right, and whether some of it was unreadable."""
+    decoder = json.JSONDecoder()
+    values: list[Any] = []
+    pos = 0
+    while True:
+        while pos < len(line) and line[pos] in _PADDING:
+            pos += 1
+        if pos == len(line):
+            return values, False
+        try:
+            value, pos = decoder.raw_decode(line, pos)
+        except ValueError:
+            return values, True
+        values.append(value)
 
 
 def transcript_format(path: Path) -> str:

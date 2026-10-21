@@ -46,6 +46,8 @@ SESSION_COLUMNS = [
     "sidechain_entries",
     "untimestamped_subagent_messages",
     "untimestamped_main_entries",
+    "repaired_lines",
+    "unreadable_lines",
     "rendered_chars",
     "rendered_tokens",
 ]
@@ -88,6 +90,7 @@ def session_fields(
     agent = main[main["role"] == "assistant"]
     tools = main[main["role"] == "tool"]
     calls = agent["tool_calls"].map(lambda calls: len(json.loads(calls)) if _present(calls) else 0)
+    calls = calls.astype(int)  # with no assistant rows, the empty map would keep the text type
     actions = agent.loc[calls > 0, "position"]
     first_action = int(actions.min()) if len(actions) else None
     human = main[main["is_human_turn"]]
@@ -131,6 +134,8 @@ def session_fields(
             skipped.get("quirk: subagent message without its own timestamp", 0)
         ),
         "untimestamped_main_entries": int(skipped.get("quirk: main entry without a timestamp", 0)),
+        "repaired_lines": int(skipped.get("quirk: repaired line", 0)),
+        "unreadable_lines": int(skipped.get("quirk: unreadable line", 0)),
         "rendered_chars": rendered[0],
         "rendered_tokens": rendered[1],
     }

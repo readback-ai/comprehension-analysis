@@ -116,6 +116,8 @@ each API response is one row, so a response logged as several entries counts onc
 | `sidechain_entries` | int | `isSidechain` entries left out. |
 | `untimestamped_subagent_messages` | int | Subagent messages with no timestamp of their own; their rows take the `progress` record's. |
 | `untimestamped_main_entries` | int | Main-loop user or assistant entries with no timestamp. |
+| `repaired_lines` | int | Damaged log lines read in full anyway: two records on one line (the newline between them is missing), or NUL bytes before or after a record. |
+| `unreadable_lines` | int | Log lines with a record that couldn't be read whole (cut off, garbled, or partly overwritten with NUL bytes), or with nothing but NUL bytes. The record is left out, not patched. |
 | `rendered_chars` | int | Length of the session's Docent run as rendered for a judge, metadata hidden, in characters. |
 | `rendered_tokens` | int | The same in tokens (tiktoken `o200k_base`), for the 800k-token frame cut. Empty when the tokenizer couldn't be loaded. A judge's own tokenizer may count differently. |
 
@@ -130,7 +132,7 @@ release, whatever its agent.
 | `agent_label` | string | SWE-chat's agent label (noisy; spec §3 goes by format). |
 | `transcript_format` | string | `claude_code` for a Claude Code log, `other` for another agent's, `empty`, or empty when there was no transcript to read. |
 | `converted` | bool | Whether the session was converted. |
-| `failure` | string | Why conversion failed: the error's type and message. |
+| `failure` | string | Why conversion failed: the error's type and message. `no transcript in the release` when SWE-chat lists the session but has no transcript for it. |
 
 ## Docent runs
 

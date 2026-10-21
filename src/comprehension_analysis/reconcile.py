@@ -63,17 +63,21 @@ def report(
     ]
 
     # 2. Conversion.
-    failures = manifest[manifest["failure"].notna()]
+    failures = manifest[cc_format & manifest["failure"].notna()]
     out += [
         "## Conversion",
         "",
         f"- Converted {len(converted):,} of {int(cc_format.sum()):,} Claude Code logs; "
-        f"{len(failures):,} sessions failed (IDs and reasons in manifest.parquet).",
+        f"{len(failures):,} failed (IDs and reasons in manifest.parquet).",
     ]
     if len(failures):
         reasons = failures["failure"].str.split(":").str[0].value_counts()
         out += [f"  - {reason}: {n:,}" for reason, n in reasons.items()]
-    out += [""]
+    out += [
+        f"- Sessions with no transcript in the release: "
+        f"{int(manifest['transcript_format'].isna().sum()):,}.",
+        "",
+    ]
 
     # 3. Study population.
     out += [
@@ -181,6 +185,10 @@ def report(
         f"{int(fields['untimestamped_main_entries'].sum()):,}.",
         f"- Sidechain entries (left out): {int(fields['sidechain_entries'].sum()):,} in "
         f"{int((fields['sidechain_entries'] > 0).sum()):,} sessions.",
+        f"- Damaged log lines: {int(fields['repaired_lines'].sum()):,} repaired in "
+        f"{int((fields['repaired_lines'] > 0).sum()):,} sessions (two records on one line, or "
+        f"NUL bytes); {int(fields['unreadable_lines'].sum()):,} unreadable and left out, in "
+        f"{int((fields['unreadable_lines'] > 0).sum()):,} sessions.",
         "",
     ]
     return "\n".join(out)
