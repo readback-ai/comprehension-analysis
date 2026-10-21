@@ -95,10 +95,13 @@ each API response is one row, so a response logged as several entries counts onc
 | `first_agent_action` | int | Position in `main` of the first assistant row with a tool call (an agent action, per the glossary). Empty if there is none. |
 | `human_turns` | int | Human turns in `main`. |
 | `human_turns_after_first_action` | int | Of those, the ones after `first_agent_action`. |
+| `first_agent_message`, `human_turns_after_first_message` | int | The same anchored on the first assistant row instead, for comparison. |
 | `messages` | int | Rows in all transcripts. |
 | `agent_messages` | int | Assistant rows in `main` that are not `<synthetic>`: API responses, each counted once. |
 | `agent_actions` | int | Tool calls in `main`. A subagent launch is one call, so a whole run counts once. |
 | `subagent_runs` | int | Subagent transcripts. |
+| `nested_subagent_runs` | int | Of those, runs launched by a call inside another subagent. |
+| `unlinked_subagent_runs` | int | Of those, runs whose launching call isn't in the log. |
 | `started_at`, `ended_at` | timestamp (UTC) | Earliest and latest timestamps in `main`. |
 | `models` | list of string | Real models in `main`, most messages first. |
 | `permission_mode_mix` | string (JSON) | Human turns per permission mode, e.g. `{"acceptEdits": 4, "default": 2}`, counting only turns that log a mode. |
@@ -110,6 +113,24 @@ each API response is one row, so a response logged as several entries counts onc
 | `pr_links` | int | `pr-link` records in the log (PR URLs and repository names are not kept). |
 | `checkpoints` | list of string | `checkpoint_pk` of every row in SWE-chat's checkpoints table that lists this session. Empty when the table wasn't read. |
 | `commit_shas` | list of string | The commits those checkpoints saved, sorted. Empty when the table wasn't read. |
+| `sidechain_entries` | int | `isSidechain` entries left out. |
+| `untimestamped_subagent_messages` | int | Subagent messages with no timestamp of their own; their rows take the `progress` record's. |
+| `untimestamped_main_entries` | int | Main-loop user or assistant entries with no timestamp. |
+| `rendered_chars` | int | Length of the session's Docent run as rendered for a judge, metadata hidden, in characters. |
+| `rendered_tokens` | int | The same in tokens (tiktoken `o200k_base`), for the 800k-token frame cut. Empty when the tokenizer couldn't be loaded. A judge's own tokenizer may count differently. |
+
+## Manifest
+
+A full `--all` run also writes `intermediate/manifest.parquet`: one row per session in the
+release, whatever its agent.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `session_id` | string | SWE-chat's session ID. |
+| `agent_label` | string | SWE-chat's agent label (noisy; spec §3 goes by format). |
+| `transcript_format` | string | `claude_code` for a Claude Code log, `other` for another agent's, `empty`, or empty when there was no transcript to read. |
+| `converted` | bool | Whether the session was converted. |
+| `failure` | string | Why conversion failed: the error's type and message. |
 
 ## Docent runs
 

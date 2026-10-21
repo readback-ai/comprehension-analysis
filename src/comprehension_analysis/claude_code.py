@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 MAIN_TRANSCRIPT = "main"
+CLAUDE_CODE_FORMAT = "claude_code"
 SYNTHETIC_MODEL = "<synthetic>"
 # The tool result Claude Code writes when the human declines a permission prompt. Denials by
 # settings or hooks ("Permission to use … has been denied") are not the human's and don't match.
@@ -97,6 +98,35 @@ def read_records(path: Path) -> list[tuple[int, dict[str, Any]]]:
     return records
 
 
+def transcript_format(path: Path) -> str:
+    """`claude_code` if the file is a Claude Code JSONL log, else `other` (or `empty`).
+
+    Spec §3 identifies a Claude Code session by its transcript format, not SWE-chat's agent
+    label. A Claude Code log has user or assistant entries with a `uuid`, a `sessionId` and a
+    `message`; other agents' logs (Codex rollouts, OpenCode and Gemini JSON documents, Cursor
+    and Copilot captures) have none.
+    """
+    lines = 0
+    with path.open(encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            lines += 1
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue  # e.g. one line of a pretty-printed JSON document
+            if (
+                isinstance(record, dict)
+                and record.get("type") in ("user", "assistant")
+                and "uuid" in record
+                and "sessionId" in record
+                and isinstance(record.get("message"), dict)
+            ):
+                return CLAUDE_CODE_FORMAT
+    return "other" if lines else "empty"
+
+
 def classify_user_text(text: str, record: dict[str, Any]) -> str:
     """The kind of a user entry that is not a tool result."""
     stripped = text.lstrip()
@@ -121,7 +151,10 @@ def classify_user_text(text: str, record: dict[str, Any]) -> str:
 
 
 def session_rows(records: list[tuple[int, dict[str, Any]]]) -> tuple[list[dict], Counter]:
-    """Rows for every transcript in a session, plus counts of the records left out.
+    """Rows for every transcript in a session, plus counts of records left out and quirks.
+
+    The counts are keyed by record type for records left out, and by a description for
+    data quirks (entries with no timestamp of their own).
 
     The main transcript's rows come first, then each subagent transcript's, in order of first
     appearance. Positions count from 0 within each transcript.
@@ -143,9 +176,13 @@ def session_rows(records: list[tuple[int, dict[str, Any]]]) -> tuple[list[dict],
                     f"subagent-{len(subagents) + 1}", parent, data.get("agentId")
                 )
             message = data.get("message") or {}
+            if not message.get("timestamp"):
+                skipped["quirk: subagent message without its own timestamp"] += 1
             entry = {**message, "timestamp": message.get("timestamp") or record.get("timestamp")}
             subagents[parent].add(line_no, entry, tool_names)
         elif rtype in ("assistant", "user"):
+            if not record.get("timestamp"):
+                skipped["quirk: main entry without a timestamp"] += 1
             if not main.add(line_no, record, tool_names):
                 skipped["empty user entry"] += 1
         elif (

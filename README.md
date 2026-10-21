@@ -65,7 +65,8 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
 | `make check` | Lint and tests; CI runs the same command on every PR |
 | `make format` | Auto-fix lint issues and reformat code |
 | `make test` | Tests only (`uv run pytest -k name` to run some) |
-| `uv run convert-sessions ID ...` | Convert sessions to intermediate files in `$CA_DATA_DIR/intermediate/` (messages and session fields; `--ids-file FILE` or `--all` instead of IDs; `--limit N`; `--docent` also uploads one agent run per session, to a new scratch collection unless `--collection ID`) |
+| `uv run convert-sessions ID ...` | Convert sessions to intermediate files in `$CA_DATA_DIR/intermediate/` (messages and session fields; `--ids-file FILE` instead of IDs, or `--all` for every session whose transcript is a Claude Code log; `--limit N` stops after N; `--docent` also uploads one agent run per session, in batches, to a new collection unless `--collection ID`). A full `--all` run also writes `manifest.parquet`, one row per session in the release |
+| `uv run reconcile-converter` | After a full `--all` run: compare the study population with the parquet proxy and Transluce's runs, and report rendered sizes and data quirks (counts only; also written to `$CA_DATA_DIR/intermediate/reconciliation.md`) |
 | `uv run export-transluce` | Export Transluce's published overselling results to `$CA_DATA_DIR/transluce/` (anonymous reads, no LLM calls; about half an hour the first time; `--refresh` re-downloads the results) |
 | `uv run cluster-split` | Rebuild the cluster split (`sampling/cluster_split.csv`) from the pinned release and the committed seed, and print its report |
 | `uv add <package>` | Add a dependency (updates `pyproject.toml` and `uv.lock`; commit both) |
@@ -80,7 +81,7 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
 | `sampling/cluster_split.csv` | The cluster split: hashed cluster IDs and their side (pilot or full) |
 | `$CA_DATA_DIR/swe-chat/f66cca95/` | Downloaded SWE-chat files |
 | `$CA_DATA_DIR/transluce/` | Transluce exports |
-| `$CA_DATA_DIR/intermediate/` | Converter output: `messages/` and `sessions/`, one file per session each; [docs/intermediate-format.md](docs/intermediate-format.md) describes them |
+| `$CA_DATA_DIR/intermediate/` | Converter output: `messages/` and `sessions/`, one file per session each, and `manifest.parquet`; [docs/intermediate-format.md](docs/intermediate-format.md) describes them |
 
 Nothing from SWE-chat, Transluce or Docent is committed: data stays in `CA_DATA_DIR`, and
 `.gitignore` also blocks `.env`, `data/` and `*.parquet` inside the repository. Report counts,

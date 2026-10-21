@@ -23,10 +23,14 @@ SESSION_COLUMNS = [
     "first_agent_action",
     "human_turns",
     "human_turns_after_first_action",
+    "first_agent_message",
+    "human_turns_after_first_message",
     "messages",
     "agent_messages",
     "agent_actions",
     "subagent_runs",
+    "nested_subagent_runs",
+    "unlinked_subagent_runs",
     "started_at",
     "ended_at",
     "models",
@@ -39,6 +43,11 @@ SESSION_COLUMNS = [
     "pr_links",
     "checkpoints",
     "commit_shas",
+    "sidechain_entries",
+    "untimestamped_subagent_messages",
+    "untimestamped_main_entries",
+    "rendered_chars",
+    "rendered_tokens",
 ]
 
 
@@ -67,8 +76,14 @@ def session_fields(
     rows: pd.DataFrame,
     skipped: dict[str, int],
     links: dict[str, tuple[list[str], list[str]]] | None,
+    rendered: tuple[int, int | None] = (None, None),
 ) -> dict[str, Any]:
-    """One session's fields. `links` is commit_links() output, or None without the table."""
+    """One session's fields.
+
+    `skipped` is the record counts from session_rows(), `links` is commit_links() output (or
+    None without the table), and `rendered` is the length of the run as Docent renders it for
+    a judge: characters, and tokens when a tokenizer was available.
+    """
     main = rows[rows["transcript"] == MAIN_TRANSCRIPT]
     agent = main[main["role"] == "assistant"]
     tools = main[main["role"] == "tool"]
@@ -77,10 +92,13 @@ def session_fields(
     first_action = int(actions.min()) if len(actions) else None
     human = main[main["is_human_turn"]]
     after = human[human["position"] > first_action] if first_action is not None else human[:0]
+    first_message = int(agent["position"].min()) if len(agent) else None
+    after_message = human[human["position"] > first_message] if len(agent) else human[:0]
     real = agent.loc[~agent["is_synthetic"], "model"].dropna()
     modes = human["permission_mode"].dropna()
     checkpoints, commits = (None, None) if links is None else links.get(session_id, ([], []))
     subagents = rows.loc[rows["transcript"] != MAIN_TRANSCRIPT, "transcript"]
+    nested, unlinked = _subagent_links(rows)
 
     return {
         "session_id": session_id,
@@ -88,10 +106,14 @@ def session_fields(
         "first_agent_action": first_action,
         "human_turns": len(human),
         "human_turns_after_first_action": len(after),
+        "first_agent_message": first_message,
+        "human_turns_after_first_message": len(after_message),
         "messages": len(rows),
         "agent_messages": int((~agent["is_synthetic"]).sum()),
         "agent_actions": int(calls.sum()),
         "subagent_runs": int(subagents.nunique()),
+        "nested_subagent_runs": nested,
+        "unlinked_subagent_runs": unlinked,
         "started_at": main["timestamp"].min(),
         "ended_at": main["timestamp"].max(),
         "models": list(real.value_counts().index),
@@ -104,7 +126,27 @@ def session_fields(
         "pr_links": int(skipped.get("pr-link", 0)),
         "checkpoints": checkpoints,
         "commit_shas": commits,
+        "sidechain_entries": int(skipped.get("sidechain", 0)),
+        "untimestamped_subagent_messages": int(
+            skipped.get("quirk: subagent message without its own timestamp", 0)
+        ),
+        "untimestamped_main_entries": int(skipped.get("quirk: main entry without a timestamp", 0)),
+        "rendered_chars": rendered[0],
+        "rendered_tokens": rendered[1],
     }
+
+
+def _subagent_links(rows: pd.DataFrame) -> tuple[int, int]:
+    """Subagent runs launched from inside another subagent, and runs with no launching call."""
+    where: dict[str, str] = {}
+    for transcript, calls in zip(rows["transcript"], rows["tool_calls"], strict=True):
+        if _present(calls):
+            for call in json.loads(calls):
+                where[call["id"]] = transcript
+    firsts = rows[(rows["transcript"] != MAIN_TRANSCRIPT) & (rows["position"] == 0)]
+    parents = [where.get(parent) for parent in firsts["parent_tool_use_id"]]
+    nested = sum(1 for p in parents if p is not None and p != MAIN_TRANSCRIPT)
+    return nested, sum(1 for p in parents if p is None)
 
 
 def _present(value: Any) -> bool:
