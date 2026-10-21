@@ -10,7 +10,7 @@ Before you submit anything (code, prompts, labels, documents, issues or review c
 
 Ask the PI for:
 
-- **GitHub:** collaborator access to rbodkin/comprehension-analysis. The repository is private and unreleased; don't copy or share any part of it outside the Project.
+- **GitHub:** collaborator access to readback-ai/comprehension-analysis. The repository is private and unreleased; don't copy or share any part of it outside the Project.
 - **Docent:** access to the project's collections. Raters label in a separate rater collection that has no judge readings.
 - **Keys:** the API keys you need, for your local `.env`.
 
@@ -28,7 +28,7 @@ These rules apply to everything you do in the project, including agent sessions 
 **Clone and worktrees.** Many people and agent sessions work at once, so give each piece of work its own git worktree:
 
 ```sh
-git clone --bare https://github.com/rbodkin/comprehension-analysis.git comprehension-analysis/.bare
+git clone --bare https://github.com/readback-ai/comprehension-analysis.git comprehension-analysis/.bare
 cd comprehension-analysis
 echo "gitdir: ./.bare" > .git
 git config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"
@@ -50,7 +50,7 @@ In this order:
 
 1. [`GLOSSARY.md`](GLOSSARY.md) for the project's vocabulary. Use these terms in issues, PRs and code.
 2. [`comprehension-metrics-spec.md`](comprehension-metrics-spec.md): sections 1–7 for what is measured and how it is validated, then section 10 for the decisions behind it.
-3. The map, [Wayfinder: comprehension metrics spec v0.1 to build-ready v1.0](https://github.com/rbodkin/comprehension-analysis/issues/2): its Notes for how the project runs, and Decisions so far for links to each decision's full discussion.
+3. The map, [Wayfinder: comprehension metrics spec v0.1 to build-ready v1.0](https://github.com/readback-ai/comprehension-analysis/issues/2): its Notes for how the project runs, and Decisions so far for links to each decision's full discussion.
 4. [`docent-assessment.md`](docent-assessment.md) for why the project uses Docent and what it can and can't do.
 
 ## 6. Pick up a ticket
