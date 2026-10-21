@@ -66,7 +66,7 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
 | `make format` | Auto-fix lint issues and reformat code |
 | `make test` | Tests only (`uv run pytest -k name` to run some) |
 | `uv run convert-sessions ID ...` | Convert sessions to intermediate files in `$CA_DATA_DIR/intermediate/` (messages and session fields; `--ids-file FILE` instead of IDs, or `--all` for every session whose transcript is a Claude Code log; `--limit N` stops after N; `--docent` also uploads one agent run per session, in batches, to a new collection unless `--collection ID`). A full `--all` run also writes `manifest.parquet`, one row per session in the release |
-| `uv run reconcile-converter` | After a full `--all` run: compare the study population with the parquet proxy and Transluce's runs, and report rendered sizes and data quirks (counts only; also written to `$CA_DATA_DIR/intermediate/reconciliation.md`) |
+| `uv run reconcile-converter` | After a full `--all` run: compare the study population with the parquet proxy and Transluce's runs, and report rendered sizes and data quirks (counts only; also written to `$CA_DATA_DIR/intermediate/reconciliation.md`; the full-release results are explained in [docs/converter-reconciliation.md](docs/converter-reconciliation.md)) |
 | `uv run export-transluce` | Export Transluce's published overselling results to `$CA_DATA_DIR/transluce/` (anonymous reads, no LLM calls; about half an hour the first time; `--refresh` re-downloads the results) |
 | `uv run cluster-split` | Rebuild the cluster split (`sampling/cluster_split.csv`) from the pinned release and the committed seed, and print its report |
 | `uv add <package>` | Add a dependency (updates `pyproject.toml` and `uv.lock`; commit both) |
