@@ -4,13 +4,13 @@ How to get from "just joined" to picking up your first ticket or rating your fir
 
 ## 1. Sign the contributor agreement
 
-Before you submit anything (code, prompts, labels, documents, issues or review comments), sign the Project Elephant Individual Contributor Assignment Agreement. [`legal/CONTRIBUTOR_AGREEMENT.md`](legal/CONTRIBUTOR_AGREEMENT.md) explains what it does and how to sign. Students and employees: check your institution's IP policy first. [`CONTRIBUTING.md`](CONTRIBUTING.md) has the licensing rules.
+Before you submit anything (code, prompts, labels, documents, issues or review comments), sign the Readback Labs Individual Contributor Assignment Agreement. [`legal/CONTRIBUTOR_AGREEMENT.md`](legal/CONTRIBUTOR_AGREEMENT.md) explains what it does and how to sign. Students and employees: check your institution's IP policy first. [`CONTRIBUTING.md`](CONTRIBUTING.md) has the licensing rules.
 
 ## 2. Get access
 
 Ask the PI for:
 
-- **GitHub:** collaborator access to readback-ai/comprehension-analysis. The repository is private and unreleased; don't copy or share any part of it outside the Project.
+- **GitHub:** collaborator access to readback-ai/comprehension-analysis. The repository is private and unreleased; don't copy or share any part of it outside Readback Labs.
 - **Docent:** access to the project's collections. Raters label in a separate rater collection that has no judge readings.
 - **Keys:** the API keys you need, for your local `.env`.
 
