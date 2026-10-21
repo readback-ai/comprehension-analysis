@@ -1,6 +1,6 @@
 # Contributor Agreement
 
-Everyone who contributes to this repository signs the **Readback Labs Individual Contributor Assignment Agreement**, version 2.1: [`readback-labs-contributor-agreement.pdf`](readback-labs-contributor-agreement.pdf) (editable source: [`readback-labs-contributor-agreement.odt`](readback-labs-contributor-agreement.odt)). It is based on the Harmony Individual Contributor Assignment Agreement 1.0.
+Everyone who contributes to this repository signs the latest version of the **Readback Labs Individual Contributor Assignment Agreement**: [`readback-labs-contributor-agreement.pdf`](readback-labs-contributor-agreement.pdf) (editable source: [`readback-labs-contributor-agreement.odt`](readback-labs-contributor-agreement.odt)). It is based on the Harmony Individual Contributor Assignment Agreement 1.0.
 
 Readback Labs, Inc. is a California nonprofit public benefit corporation that carries on the work begun as Project Elephant. It replaces the earlier Project Elephant agreement, under which rights went to Ronald J. Bodkin for the Project.
 
