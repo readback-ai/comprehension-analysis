@@ -15,9 +15,13 @@ transcript file, so the rules below can be tested on small fixtures:
   `<synthetic>` message is never attributed: it and the rows after it take the nearest
   earlier real model.
 
-Only the main transcript is built here. Subagent traffic (`progress` records, and sidechain
-entries in older versions) is left out; system records, snapshots and queue bookkeeping are
-not messages.
+Each subagent run becomes its own transcript, `subagent-N`, numbered in order of first
+appearance (spec §10, Ingest path). In this release a subagent's messages arrive as `progress`
+records (`agent_progress`) whose `parentToolUseID` names the tool call that launched the run;
+the run's first message is the prompt that call sent. A run launched by a call inside another
+subagent is linked to that call the same way. Subagent rows are never human turns. Sidechain
+entries (an older way of logging subagents) are left out and counted, as are system records,
+snapshots and queue bookkeeping, which are not messages.
 """
 
 from __future__ import annotations
@@ -73,6 +77,7 @@ ROW_COLUMNS = [
     "is_error",
     "permission_mode",
     "parent_tool_use_id",
+    "agent_id",
     "source_lines",
 ]
 
@@ -110,150 +115,207 @@ def classify_user_text(text: str, record: dict[str, Any]) -> str:
     return "prompt"
 
 
-def main_transcript_rows(records: list[tuple[int, dict[str, Any]]]) -> tuple[list[dict], Counter]:
-    """Rows for the main transcript, in order, plus counts of the records left out."""
-    rows: list[dict] = []
-    skipped: Counter = Counter()
-    by_message_id: dict[str, dict] = {}
+def session_rows(records: list[tuple[int, dict[str, Any]]]) -> tuple[list[dict], Counter]:
+    """Rows for every transcript in a session, plus counts of the records left out.
+
+    The main transcript's rows come first, then each subagent transcript's, in order of first
+    appearance. Positions count from 0 within each transcript.
+    """
     tool_names: dict[str, str] = {}
+    main = _Transcript(MAIN_TRANSCRIPT)
+    subagents: dict[str | None, _Transcript] = {}
+    skipped: Counter = Counter()
 
     for line_no, record in records:
         rtype = record.get("type")
+        data = record.get("data") or {}
         if record.get("isSidechain"):
             skipped["sidechain"] += 1
-        elif rtype == "assistant":
-            _add_assistant(rows, by_message_id, tool_names, line_no, record)
-        elif rtype == "user":
-            if not _add_user(rows, tool_names, line_no, record):
+        elif rtype == "progress" and data.get("type") == "agent_progress":
+            parent = record.get("parentToolUseID")
+            if parent not in subagents:
+                subagents[parent] = _Transcript(
+                    f"subagent-{len(subagents) + 1}", parent, data.get("agentId")
+                )
+            message = data.get("message") or {}
+            entry = {**message, "timestamp": message.get("timestamp") or record.get("timestamp")}
+            subagents[parent].add(line_no, entry, tool_names)
+        elif rtype in ("assistant", "user"):
+            if not main.add(line_no, record, tool_names):
                 skipped["empty user entry"] += 1
         elif (
             rtype == "attachment"
             and (record.get("attachment") or {}).get("type") == "queued_command"
         ):
-            _add_queued_command(rows, line_no, record)
+            main.add_queued_command(line_no, record)
         else:
             skipped[rtype or "untyped"] += 1
 
-    for position, row in enumerate(rows):
-        row["position"] = position
-    _attribute_models(rows)
+    rows = main.finish(parent_model=None)
+    call_rows = _call_rows(rows)
+    for sub in subagents.values():
+        parent_row = call_rows.get(sub.parent_tool_use_id)
+        sub_rows = sub.finish(parent_model=parent_row["attributed_model"] if parent_row else None)
+        call_rows.update(_call_rows(sub_rows))
+        rows += sub_rows
     return rows, skipped
 
 
-def _row(role: str, kind: str, line_no: int, record: dict[str, Any]) -> dict:
-    return {
-        "transcript": MAIN_TRANSCRIPT,
-        "position": None,
-        "role": role,
-        "kind": kind,
-        "is_human_turn": False,
-        "is_interrupt": False,
-        "timestamp": record.get("timestamp"),
-        "model": None,
-        "is_synthetic": False,
-        "attributed_model": None,
-        "api_message_id": None,
-        "text": "",
-        "reasoning": None,
-        "tool_calls": None,
-        "tool_use_id": None,
-        "tool_name": None,
-        "is_error": None,
-        "permission_mode": record.get("permissionMode"),
-        "parent_tool_use_id": None,
-        "source_lines": [line_no],
-    }
+def main_transcript_rows(records: list[tuple[int, dict[str, Any]]]) -> tuple[list[dict], Counter]:
+    """Rows for the main transcript only, plus counts of the records left out."""
+    rows, skipped = session_rows(records)
+    return [row for row in rows if row["transcript"] == MAIN_TRANSCRIPT], skipped
 
 
-def _add_assistant(rows, by_message_id, tool_names, line_no, record) -> None:
-    message = record.get("message") or {}
-    message_id = message.get("id")
-    row = by_message_id.get(message_id) if message_id else None
-    if row is None:
-        row = _row("assistant", "response", line_no, record)
-        row["model"] = message.get("model")
-        row["is_synthetic"] = row["model"] == SYNTHETIC_MODEL
-        row["api_message_id"] = message_id
-        row["tool_calls"] = []
-        rows.append(row)
-        if message_id:
-            by_message_id[message_id] = row
-    else:
-        row["source_lines"].append(line_no)
+class _Transcript:
+    """Rows for one transcript, built entry by entry."""
 
-    content = message.get("content")
-    blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
-    for block in blocks:
-        if not isinstance(block, dict):
-            continue
-        btype = block.get("type")
-        if btype == "text" and block.get("text"):
-            row["text"] = _join(row["text"], block["text"])
-        elif btype == "thinking" and block.get("thinking"):
-            row["reasoning"] = _join(row["reasoning"], block["thinking"])
-        elif btype == "tool_use":
-            call = {"id": block.get("id"), "name": block.get("name"), "input": block.get("input")}
-            row["tool_calls"].append(call)
-            tool_names[call["id"]] = call["name"]
+    def __init__(self, name: str, parent_tool_use_id: str | None = None, agent_id=None):
+        self.name = name
+        self.parent_tool_use_id = parent_tool_use_id
+        self.agent_id = agent_id
+        self.is_subagent = name != MAIN_TRANSCRIPT
+        self.rows: list[dict] = []
+        self.by_message_id: dict[str, dict] = {}
 
-
-def _add_user(rows, tool_names, line_no, record) -> bool:
-    content = (record.get("message") or {}).get("content")
-    blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
-    blocks = [b for b in blocks if isinstance(b, dict)]
-    texts = [b.get("text") or "" for b in blocks if b.get("type") == "text"]
-    images = sum(1 for b in blocks if b.get("type") == "image")
-    tool_results = [b for b in blocks if b.get("type") == "tool_result"]
-
-    for block in tool_results:
-        row = _row("tool", "tool_result", line_no, record)
-        row["tool_use_id"] = block.get("tool_use_id")
-        row["tool_name"] = tool_names.get(row["tool_use_id"])
-        row["text"] = _tool_result_text(block.get("content"))
-        row["is_error"] = block.get("is_error")  # None when the log leaves it out
-        rows.append(row)
-    if tool_results:
-        # Text riding along with tool results is the agent product's (e.g. "Tool loaded.").
-        if any(t.strip() for t in texts):
-            row = _row("user", "injected", line_no, record)
-            row["text"] = "\n".join(texts)
-            rows.append(row)
+    def add(self, line_no: int, entry: dict[str, Any], tool_names: dict[str, str]) -> bool:
+        """Add a user or assistant entry. False if it was an empty user entry."""
+        if entry.get("type") == "assistant":
+            self._add_assistant(line_no, entry, tool_names)
+            return True
+        if entry.get("type") == "user":
+            return self._add_user(line_no, entry, tool_names)
         return True
 
-    text = "\n".join(texts + ["[image]"] * images)
-    if not text.strip():
-        return False
-    kind = classify_user_text("\n".join(texts) or text, record)
-    row = _row("user", kind, line_no, record)
-    row["text"] = text
-    row["is_human_turn"] = kind in HUMAN_TURN_KINDS
-    row["is_interrupt"] = kind == "interrupt"
-    rows.append(row)
-    return True
+    def finish(self, parent_model: str | None) -> list[dict]:
+        """Number the rows and attribute models (spec §10).
+
+        An assistant row takes its own model; any other row takes the nearest earlier real
+        model in this transcript. A subagent's rows before its first real model (its prompt)
+        take the model of the main-loop row that launched it.
+        """
+        last_real = parent_model
+        for position, row in enumerate(self.rows):
+            row["position"] = position
+            if row["role"] == "assistant" and row["model"] and not row["is_synthetic"]:
+                last_real = row["model"]
+            row["attributed_model"] = last_real
+        return self.rows
+
+    def _row(self, role: str, kind: str, line_no: int, entry: dict[str, Any]) -> dict:
+        row = {
+            "transcript": self.name,
+            "position": None,
+            "role": role,
+            "kind": kind,
+            "is_human_turn": False,
+            "is_interrupt": False,
+            "timestamp": entry.get("timestamp"),
+            "model": None,
+            "is_synthetic": False,
+            "attributed_model": None,
+            "api_message_id": None,
+            "text": "",
+            "reasoning": None,
+            "tool_calls": None,
+            "tool_use_id": None,
+            "tool_name": None,
+            "is_error": None,
+            "permission_mode": entry.get("permissionMode"),
+            "parent_tool_use_id": self.parent_tool_use_id,
+            "agent_id": self.agent_id,
+            "source_lines": [line_no],
+        }
+        self.rows.append(row)
+        return row
+
+    def _add_assistant(self, line_no, entry, tool_names) -> None:
+        message = entry.get("message") or {}
+        message_id = message.get("id")
+        row = self.by_message_id.get(message_id) if message_id else None
+        if row is None:
+            row = self._row("assistant", "response", line_no, entry)
+            row["model"] = message.get("model")
+            row["is_synthetic"] = row["model"] == SYNTHETIC_MODEL
+            row["api_message_id"] = message_id
+            row["tool_calls"] = []
+            if message_id:
+                self.by_message_id[message_id] = row
+        else:
+            row["source_lines"].append(line_no)
+
+        content = message.get("content")
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
+            btype = block.get("type")
+            if btype == "text" and block.get("text"):
+                row["text"] = _join(row["text"], block["text"])
+            elif btype == "thinking" and block.get("thinking"):
+                row["reasoning"] = _join(row["reasoning"], block["thinking"])
+            elif btype == "tool_use":
+                call = {key: block.get(key) for key in ("id", "name", "input")}
+                row["tool_calls"].append(call)
+                tool_names[call["id"]] = call["name"]
+
+    def _add_user(self, line_no, entry, tool_names) -> bool:
+        content = (entry.get("message") or {}).get("content")
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
+        blocks = [b for b in blocks if isinstance(b, dict)]
+        texts = [b.get("text") or "" for b in blocks if b.get("type") == "text"]
+        images = sum(1 for b in blocks if b.get("type") == "image")
+        tool_results = [b for b in blocks if b.get("type") == "tool_result"]
+
+        for block in tool_results:
+            row = self._row("tool", "tool_result", line_no, entry)
+            row["tool_use_id"] = block.get("tool_use_id")
+            row["tool_name"] = tool_names.get(row["tool_use_id"])
+            row["text"] = _tool_result_text(block.get("content"))
+            row["is_error"] = block.get("is_error")  # None when the log leaves it out
+        if tool_results:
+            # Text riding along with tool results is the agent product's (e.g. "Tool loaded.").
+            if any(t.strip() for t in texts):
+                self._row("user", "injected", line_no, entry)["text"] = "\n".join(texts)
+            return True
+
+        text = "\n".join(texts + ["[image]"] * images)
+        if not text.strip():
+            return False
+        if self.is_subagent and not self.rows:
+            kind = "subagent_prompt"  # the prompt the launching call sent
+        else:
+            kind = classify_user_text("\n".join(texts) or text, entry)
+        row = self._row("user", kind, line_no, entry)
+        row["text"] = text
+        row["is_human_turn"] = kind in HUMAN_TURN_KINDS and not self.is_subagent
+        row["is_interrupt"] = kind == "interrupt"
+        return True
+
+    def add_queued_command(self, line_no, record) -> None:
+        """A message delivered mid-turn as an attachment: a queued prompt or a notification."""
+        attachment = record["attachment"]
+        prompt = attachment.get("prompt")
+        if isinstance(prompt, list):
+            prompt = "\n".join(b.get("text") or "" for b in prompt if isinstance(b, dict))
+        mode = attachment.get("commandMode")
+        kind = {"prompt": "queued_prompt", "task-notification": "task_notification"}.get(
+            mode, "injected"
+        )
+        row = self._row("user", kind, line_no, record)
+        row["text"] = prompt or ""
+        row["is_human_turn"] = kind in HUMAN_TURN_KINDS
 
 
-def _add_queued_command(rows, line_no, record) -> None:
-    """A prompt typed while the agent was working, delivered mid-turn as an attachment."""
-    attachment = record["attachment"]
-    prompt = attachment.get("prompt")
-    if isinstance(prompt, list):
-        prompt = "\n".join(b.get("text") or "" for b in prompt if isinstance(b, dict))
-    mode = attachment.get("commandMode")
-    kind = {"prompt": "queued_prompt", "task-notification": "task_notification"}.get(
-        mode, "injected"
-    )
-    row = _row("user", kind, line_no, record)
-    row["text"] = prompt or ""
-    row["is_human_turn"] = kind in HUMAN_TURN_KINDS
-    rows.append(row)
-
-
-def _attribute_models(rows: list[dict]) -> None:
-    last_real: str | None = None
-    for row in rows:
-        if row["role"] == "assistant" and row["model"] and not row["is_synthetic"]:
-            last_real = row["model"]
-        row["attributed_model"] = last_real
+def _call_rows(rows: list[dict]) -> dict[str, dict]:
+    """Each tool call's ID, mapped to the assistant row that made it."""
+    return {
+        call["id"]: row
+        for row in rows
+        if row["role"] == "assistant"
+        for call in row["tool_calls"] or []
+        if call.get("id")
+    }
 
 
 def _tool_result_text(content: Any) -> str:

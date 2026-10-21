@@ -25,15 +25,28 @@ CONVERTER_VERSION = "comprehension-analysis/claude-code-v1"
 
 
 def agent_run(session_id: str, rows: pd.DataFrame, revision: str) -> AgentRun:
-    """One agent run for a session: for now, its main transcript only."""
+    """One agent run for a session: the main transcript, then one per subagent run.
+
+    A subagent transcript's metadata links it to the tool call that launched it: the call's
+    ID, and the message that made it as a Docent block reference (`T0B3`: transcript 0,
+    message 3). It also says whether the run's result came back to that transcript
+    (`relayed`), and the launching call's `subagent_type` and `description`.
+    """
+    groups = [
+        (str(name), group.sort_values("position"))
+        for name, group in rows.groupby("transcript", sort=False)
+    ]
+    index = {name: i for i, (name, _) in enumerate(groups)}
+    calls = _calls(groups, index)
     transcripts = []
-    for name, transcript_rows in rows.groupby("transcript", sort=False):
-        ordered = transcript_rows.sort_values("position")
+    for name, ordered in groups:
+        records = ordered.to_dict("records")
         transcripts.append(
             Transcript(
-                name=str(name),
+                name=name,
                 created_at=_first_timestamp(ordered),
-                messages=[_message(row) for row in ordered.to_dict("records")],
+                messages=[_message(row) for row in records],
+                metadata=_subagent_metadata(records[0], calls) if name != "main" else {},
             )
         )
     return AgentRun(
@@ -86,6 +99,39 @@ def _message(row: dict[str, Any]):
             metadata=metadata,
         )
     return UserMessage(content=row["text"] or "", metadata=metadata)
+
+
+def _calls(groups, index) -> dict[str, dict[str, Any]]:
+    """Each tool call: where it was made, its input, and whether a result came back."""
+    calls: dict[str, dict[str, Any]] = {}
+    for name, ordered in groups:
+        for row in ordered.to_dict("records"):
+            if row["role"] == "assistant" and _present(row["tool_calls"]):
+                for call in json.loads(row["tool_calls"]):
+                    calls[call["id"]] = {
+                        "block": f"T{index[name]}B{row['position']}",
+                        "input": call["input"] if isinstance(call["input"], dict) else {},
+                        "transcript": name,
+                        "relayed": False,
+                    }
+    for name, ordered in groups:
+        for tool_use_id in ordered.loc[ordered["role"] == "tool", "tool_use_id"].dropna():
+            if tool_use_id in calls and calls[tool_use_id]["transcript"] == name:
+                calls[tool_use_id]["relayed"] = True
+    return calls
+
+
+def _subagent_metadata(first_row: dict[str, Any], calls: dict[str, dict]) -> dict[str, Any]:
+    parent = first_row["parent_tool_use_id"]
+    call = calls.get(parent) if isinstance(parent, str) else None
+    return {
+        "parent_tool_use_id": parent if isinstance(parent, str) else None,
+        "started_by": call["block"] if call else None,
+        "relayed": call["relayed"] if call else False,
+        "agent_id": None if _missing(first_row["agent_id"]) else first_row["agent_id"],
+        "subagent_type": (call or {}).get("input", {}).get("subagent_type"),
+        "description": (call or {}).get("input", {}).get("description"),
+    }
 
 
 def _missing(value: Any) -> bool:
