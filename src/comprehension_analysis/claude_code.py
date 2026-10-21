@@ -7,8 +7,10 @@ transcript file, so the rules below can be tested on small fixtures:
   assistant entries that share a `message.id` merge into one row, placed where the first one
   appears; tool results that arrive between the parts follow it.
 - A human turn is a top-level user entry the human typed (spec §3). Tool results, subagent
-  relays, interrupt notices, and text the agent product injects (skill bodies, caveats,
-  compaction summaries, plan approvals, task notifications, Conductor instructions) are not.
+  relays, interrupt notices, messages from other agents in an agent team, and text the agent
+  product injects (skill bodies, caveats, compaction summaries, plan approvals, task
+  notifications, Conductor instructions) are not. Conductor writes its instructions at the
+  start of the human's own message, so text typed after them is still a human turn.
   Every user row records its `kind`; HUMAN_TURN_KINDS says which kinds are human turns.
 - Each row carries its attributed model (spec §10, Model attribution). An assistant row takes
   its own model; any other row takes the model of the nearest earlier assistant row. A
@@ -56,8 +58,13 @@ _LEADING_TAG_KINDS = {
     "<task-notification>": "task_notification",
     "<system_instruction>": "system_instruction",
     "<system-instruction>": "system_instruction",
+    "<teammate-message>": "teammate_message",
+    "<ci-monitor-event>": "injected",
 }
-_LEADING_TAG = re.compile(r"<[A-Za-z_-]+>")
+_LEADING_TAG = re.compile(r"<([A-Za-z_-]+)[\s>]")
+# Conductor's instructions, written at the start of an entry that may go on with the human's
+# own message.
+_SYSTEM_INSTRUCTION = re.compile(r"\s*<(system[_-]instruction)>.*?</\1>", re.DOTALL)
 # Editor context an IDE extension adds to a prompt; a prompt that is only this is injected.
 _IDE_CONTEXT = re.compile(r"<(ide_[a-z_]+)>.*?</\1>", re.DOTALL)
 
@@ -180,8 +187,15 @@ def classify_user_text(text: str, record: dict[str, Any]) -> str:
             return "skill_body"
         return "injected"
     match = _LEADING_TAG.match(stripped)
-    if match and match.group(0) in _LEADING_TAG_KINDS:
-        return _LEADING_TAG_KINDS[match.group(0)]
+    kind = _LEADING_TAG_KINDS.get(f"<{match.group(1)}>") if match else None
+    if kind == "system_instruction":
+        rest = stripped
+        while block := _SYSTEM_INSTRUCTION.match(rest):
+            rest = rest[block.end() :]
+        if rest != stripped and _IDE_CONTEXT.sub("", rest).strip():
+            return classify_user_text(rest, record)  # what the human typed after them
+    if kind:
+        return kind
     if stripped.startswith("Implement the following plan:"):
         return "plan_approval"
     if not _IDE_CONTEXT.sub("", stripped).strip():

@@ -76,9 +76,10 @@ User rows have one kind each. The human-turn kinds are the ones the human typed.
 | `compact_summary` | no | The summary Claude Code writes when it compacts the context. |
 | `plan_approval` | no | `Implement the following plan:`, injected when the human approves a plan. |
 | `task_notification` | no | A background task's notice. |
-| `system_instruction` | no | Instructions an app injects, such as Conductor's `<system_instruction>`. |
+| `system_instruction` | no | Instructions an app injects, such as Conductor's `<system_instruction>`, with nothing typed after them. Conductor writes them at the start of the human's own message; such an entry takes the kind of the text after them, usually `prompt`. |
+| `teammate_message` | no | A message from another agent in a Claude Code agent team (`<teammate-message>`), or the team's own notices. |
 | `command_output` | no | Output and caveats from local commands and `!` commands. |
-| `injected` | no | Anything else the agent product adds: meta entries, hook feedback, notes beside tool results, IDE context on its own. |
+| `injected` | no | Anything else the agent product adds: meta entries, hook feedback, notes beside tool results, CI monitor events, IDE context on its own. |
 | `subagent_prompt` | no | The first row of a subagent transcript: the prompt its launching call sent. |
 
 Assistant rows have kind `response`; tool rows, `tool_result`.
