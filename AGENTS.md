@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Issues are tracked in GitHub Issues on rbodkin/comprehension-analysis, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues are tracked in GitHub Issues on readback-ai/comprehension-analysis, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
