@@ -34,6 +34,9 @@ from typing import Any
 
 MAIN_TRANSCRIPT = "main"
 SYNTHETIC_MODEL = "<synthetic>"
+# The tool result Claude Code writes when the human declines a permission prompt. Denials by
+# settings or hooks ("Permission to use … has been denied") are not the human's and don't match.
+PERMISSION_REJECTION = "The user doesn't want to proceed with this tool use"
 
 # User-row kinds that count as human turns. The rest are injected or not typed by the human.
 HUMAN_TURN_KINDS = frozenset({"prompt", "slash_command", "bash_input", "queued_prompt"})
@@ -75,6 +78,8 @@ ROW_COLUMNS = [
     "tool_use_id",
     "tool_name",
     "is_error",
+    "is_permission_rejection",
+    "tool_interrupted",
     "permission_mode",
     "parent_tool_use_id",
     "agent_id",
@@ -221,6 +226,8 @@ class _Transcript:
             "tool_use_id": None,
             "tool_name": None,
             "is_error": None,
+            "is_permission_rejection": False,
+            "tool_interrupted": None,
             "permission_mode": entry.get("permissionMode"),
             "parent_tool_use_id": self.parent_tool_use_id,
             "agent_id": self.agent_id,
@@ -273,6 +280,10 @@ class _Transcript:
             row["tool_name"] = tool_names.get(row["tool_use_id"])
             row["text"] = _tool_result_text(block.get("content"))
             row["is_error"] = block.get("is_error")  # None when the log leaves it out
+            row["is_permission_rejection"] = row["text"].startswith(PERMISSION_REJECTION)
+            result = entry.get("toolUseResult")
+            if isinstance(result, dict) and isinstance(result.get("interrupted"), bool):
+                row["tool_interrupted"] = result["interrupted"]
         if tool_results:
             # Text riding along with tool results is the agent product's (e.g. "Tool loaded.").
             if any(t.strip() for t in texts):

@@ -1,8 +1,8 @@
 # Intermediate format
 
-The converter (`uv run convert-sessions`) writes one Parquet file per session to
-`$CA_DATA_DIR/intermediate/messages/<session_id>.parquet`, outside git. Each row is one
-message. Metrics and statistics read these files; the Docent adapter renders them as agent
+The converter (`uv run convert-sessions`) writes two Parquet files per session, outside git:
+`$CA_DATA_DIR/intermediate/messages/<session_id>.parquet`, where each row is one message, and
+`$CA_DATA_DIR/intermediate/sessions/<session_id>.parquet`, one row of session fields. Metrics and statistics read these files; the Docent adapter renders them as agent
 runs, one Docent message per row at the same position.
 
 The source is the session's raw Claude Code transcript (`transcripts/*.jsonl`) in the pinned
@@ -32,6 +32,8 @@ backwards in places (parallel tool results finish out of order).
 | `tool_use_id` | string | Tool rows: the call this result answers. |
 | `tool_name` | string | Tool rows: the called tool's name. |
 | `is_error` | bool | Tool rows: the result's `is_error` flag. Empty when the log leaves it out, which is most results. |
+| `is_permission_rejection` | bool | Tool rows: the human declined the permission prompt for this call (the result starts "The user doesn't want to proceed with this tool use"; any feedback the human typed follows in `text`). Denials by settings or hooks are not rejections. |
+| `tool_interrupted` | bool | Tool rows: the log's `interrupted` flag for the call, when it records one. |
 | `permission_mode` | string | The permission mode on the user entry the row came from, when the log records one. |
 | `parent_tool_use_id` | string | Subagent rows: the tool call that launched the run (a `Task` or `Agent` call in `main`, or in another subagent for a nested run). Empty in `main`. |
 | `agent_id` | string | Subagent rows: Claude Code's ID for the subagent. A resumed subagent keeps its ID under a new launch, which gets its own transcript. |
@@ -81,6 +83,34 @@ User rows have one kind each. The human-turn kinds are the ones the human typed.
 
 Assistant rows have kind `response`; tool rows, `tool_result`.
 
+## Sessions
+
+One row per session, in `intermediate/sessions/`. Counts are over the main transcript, where
+each API response is one row, so a response logged as several entries counts once.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `session_id` | string | SWE-chat's session ID. |
+| `qualifies` | bool | At least one human turn after the first agent action (spec §3): the session is in the study population. |
+| `first_agent_action` | int | Position in `main` of the first assistant row with a tool call (an agent action, per the glossary). Empty if there is none. |
+| `human_turns` | int | Human turns in `main`. |
+| `human_turns_after_first_action` | int | Of those, the ones after `first_agent_action`. |
+| `messages` | int | Rows in all transcripts. |
+| `agent_messages` | int | Assistant rows in `main` that are not `<synthetic>`: API responses, each counted once. |
+| `agent_actions` | int | Tool calls in `main`. A subagent launch is one call, so a whole run counts once. |
+| `subagent_runs` | int | Subagent transcripts. |
+| `started_at`, `ended_at` | timestamp (UTC) | Earliest and latest timestamps in `main`. |
+| `models` | list of string | Real models in `main`, most messages first. |
+| `permission_mode_mix` | string (JSON) | Human turns per permission mode, e.g. `{"acceptEdits": 4, "default": 2}`, counting only turns that log a mode. |
+| `human_turns_without_permission_mode` | int | Human turns that log no mode; they are not counted as `default`. |
+| `permission_rejections` | int | Tool rows in `main` with `is_permission_rejection`. |
+| `interrupts` | int | Interrupt notices in `main`. |
+| `tool_errors` | int | Tool rows in `main` whose `is_error` is true. |
+| `tool_results_without_error_flag` | int | Tool rows in `main` whose `is_error` is empty. |
+| `pr_links` | int | `pr-link` records in the log (PR URLs and repository names are not kept). |
+| `checkpoints` | list of string | `checkpoint_pk` of every row in SWE-chat's checkpoints table that lists this session. Empty when the table wasn't read. |
+| `commit_shas` | list of string | The commits those checkpoints saved, sorted. Empty when the table wasn't read. |
+
 ## Docent runs
 
 `--docent` uploads one agent run per session: the transcript `main`, then one transcript per
@@ -91,4 +121,5 @@ Docent block reference: `T0B3` is transcript 0, message 3), `relayed` (whether t
 result came back to that transcript), `agent_id`, and the call's `subagent_type` and
 `description`. Message metadata carries `timestamp`, `model` (the attributed
 model), `kind` and `is_human_turn`; judges don't see message metadata unless a reading asks
-for it. Run metadata carries `session_id`, `swe_chat_revision` and the converter version.
+for it. Run metadata carries the session fields, plus `swe_chat_revision` and the converter
+version.
