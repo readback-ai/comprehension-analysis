@@ -27,6 +27,7 @@ from collections import Counter
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
 from huggingface_hub import hf_hub_download
 
 from comprehension_analysis.claude_code import (
@@ -90,13 +91,18 @@ def convert_transcript(path: Path) -> tuple[pd.DataFrame, dict[str, int]]:
 
 
 def session_frame(fields: dict) -> pd.DataFrame:
-    """One session's fields as a one-row DataFrame with fixed column types."""
+    """One session's fields as a one-row DataFrame with fixed column types. List columns are
+    lists of strings even when empty, so every session's file has the same schema."""
     frame = pd.DataFrame([fields], columns=SESSION_COLUMNS)
+    strings = pd.ArrowDtype(pa.list_(pa.string()))
     return frame.astype(
         {
             "first_agent_action": "Int64",
             "first_agent_message": "Int64",
+            "models": strings,
             "permission_mode_mix": "string",
+            "checkpoints": strings,
+            "commit_shas": strings,
             "rendered_chars": "Int64",
             "rendered_tokens": "Int64",
         }
@@ -159,11 +165,21 @@ def _inside_git_work_tree(path: Path) -> bool:
     return any((parent / ".git").exists() for parent in (path, *path.parents))
 
 
-def _write_parquet(frame: pd.DataFrame, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    frame.to_parquet(tmp, index=False)
-    tmp.replace(path)
+def _write_parquet(*outputs: tuple[pd.DataFrame, Path]) -> None:
+    """Write each frame to its path, all or none: every file is written to a temporary path
+    before any destination is replaced, so a failure leaves the old files as they were."""
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for frame, path in outputs:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            staged.append((path.with_suffix(".tmp"), path))
+            frame.to_parquet(staged[-1][0], index=False)
+    except BaseException:
+        for tmp, _ in staged:
+            tmp.unlink(missing_ok=True)
+        raise
+    for tmp, path in staged:
+        tmp.replace(path)
 
 
 class _Uploader:
@@ -278,8 +294,10 @@ def main() -> None:
             run = agent_run(session_id, frame, settings.swe_chat_revision)
             fields = session_fields(session_id, frame, skipped, links, rendered_size(run, encoding))
             add_session_metadata(run, fields)
-            _write_parquet(frame, out_dir / f"{session_id}.parquet")
-            _write_parquet(session_frame(fields), sessions_dir / f"{session_id}.parquet")
+            _write_parquet(
+                (frame, out_dir / f"{session_id}.parquet"),
+                (session_frame(fields), sessions_dir / f"{session_id}.parquet"),
+            )
         except Exception as exc:
             failed += 1
             entry["failure"] = f"{type(exc).__name__}: {str(exc)[:200]}"
@@ -294,7 +312,7 @@ def main() -> None:
             uploader.add(run)
 
     if args.all and not args.limit:
-        _write_parquet(pd.DataFrame(manifest), settings.intermediate_dir / "manifest.parquet")
+        _write_parquet((pd.DataFrame(manifest), settings.intermediate_dir / "manifest.parquet"))
     skipped_format = sum(
         1 for e in manifest if e["transcript_format"] not in (None, CLAUDE_CODE_FORMAT)
     )

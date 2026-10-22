@@ -9,9 +9,10 @@ import json
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
 import pytest
 
-from comprehension_analysis.converter import convert_transcript
+from comprehension_analysis.converter import convert_transcript, session_frame
 from comprehension_analysis.session_fields import commit_links, session_fields
 
 FIXTURE = Path(__file__).parent / "fixtures" / "claude_code_session_fields.jsonl"
@@ -56,3 +57,11 @@ def test_fields_the_log_leaves_out_stay_empty(converted):
     assert fields["tool_results_without_error_flag"] == 1  # not counted as "no error"
     assert fields["checkpoints"] is None and fields["commit_shas"] is None
     assert session_fields("s3", frame, skipped, links={})["commit_shas"] == []
+
+
+def test_session_files_share_one_schema_when_lists_are_empty(converted):
+    frame, skipped = converted
+    linked = session_frame(session_fields("s1", frame, skipped, links={"s1": (["cp"], ["c1"])}))
+    unlinked = session_frame(session_fields("s3", frame, skipped, links={}))
+
+    assert pa.Table.from_pandas(linked).schema == pa.Table.from_pandas(unlinked).schema
