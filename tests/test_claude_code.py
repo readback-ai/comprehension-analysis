@@ -43,7 +43,7 @@ def test_only_typed_messages_are_human_turns(rows):
         ("user", "compact_summary", False),
         ("user", "task_notification", False),
         ("user", "system_instruction", False),
-        ("user", "plan_approval", False),
+        ("user", "plan_approval", True),  # the human approved the plan
         ("assistant", "response", False),
         ("user", "bash_input", True),
         ("user", "prompt", True),  # IDE context plus a typed question

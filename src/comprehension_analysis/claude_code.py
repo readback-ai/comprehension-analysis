@@ -6,11 +6,13 @@ transcript file, so the rules below can be tested on small fixtures:
 - Each API response is one message. Claude Code writes one entry per content block, so
   assistant entries that share a `message.id` merge into one row, placed where the first one
   appears; tool results that arrive between the parts follow it.
-- A human turn is a top-level user entry the human typed (spec §3). Tool results, subagent
-  relays, interrupt notices, messages from other agents in an agent team, and text the agent
-  product injects (skill bodies, caveats, compaction summaries, plan approvals, task
-  notifications, Conductor instructions) are not. Conductor writes its instructions at the
-  start of the human's own message, so text typed after them is still a human turn.
+- A human turn is a top-level user entry the human typed (spec §3), or a plan the human
+  approved (Claude Code sends it as `Implement the following plan:`; the PI counts the
+  approval as a turn). Tool results, subagent relays, interrupt notices, messages from other
+  agents in an agent team, and text the agent product injects (skill bodies, caveats,
+  compaction summaries, task notifications, Conductor instructions) are not. Conductor writes
+  its instructions at the start of the human's own message, so text typed after them is still
+  a human turn.
   Every user row records its `kind`; HUMAN_TURN_KINDS says which kinds are human turns.
 - Each row carries its attributed model (spec §10, Model attribution). An assistant row takes
   its own model; any other row takes the model of the nearest earlier assistant row. A
@@ -41,8 +43,11 @@ SYNTHETIC_MODEL = "<synthetic>"
 # settings or hooks ("Permission to use … has been denied") are not the human's and don't match.
 PERMISSION_REJECTION = "The user doesn't want to proceed with this tool use"
 
-# User-row kinds that count as human turns. The rest are injected or not typed by the human.
-HUMAN_TURN_KINDS = frozenset({"prompt", "slash_command", "bash_input", "queued_prompt"})
+# User-row kinds that count as human turns: typed by the human, or (plan_approval) a plan the
+# human approved. The rest are injected or not the human's.
+HUMAN_TURN_KINDS = frozenset(
+    {"prompt", "slash_command", "bash_input", "queued_prompt", "plan_approval"}
+)
 
 # Injected wrappers recognized by their leading tag.
 _LEADING_TAG_KINDS = {

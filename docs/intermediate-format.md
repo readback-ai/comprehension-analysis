@@ -63,7 +63,7 @@ A field the log doesn't carry is left empty, not given a default.
 
 ## Kinds
 
-User rows have one kind each. The human-turn kinds are the ones the human typed.
+User rows have one kind each. The human-turn kinds are the ones the human typed, plus plan approvals.
 
 | Kind | Human turn | What it is |
 | --- | --- | --- |
@@ -74,7 +74,7 @@ User rows have one kind each. The human-turn kinds are the ones the human typed.
 | `interrupt` | no | An interrupt notice. M1 treats it and the next human turn as one turn. |
 | `skill_body` | no | The text of a skill the agent loaded. |
 | `compact_summary` | no | The summary Claude Code writes when it compacts the context. |
-| `plan_approval` | no | `Implement the following plan:`, injected when the human approves a plan. |
+| `plan_approval` | yes | `Implement the following plan:`, which Claude Code sends when the human approves a plan (often as the first message of a new session). The text is generated, but approving is the human's turn (PI decision). |
 | `task_notification` | no | A background task's notice. |
 | `system_instruction` | no | Instructions an app injects, such as Conductor's `<system_instruction>`, with nothing typed after them. Conductor writes them at the start of the human's own message; such an entry takes the kind of the text after them, usually `prompt`. |
 | `teammate_message` | no | A message from another agent in a Claude Code agent team (`<teammate-message>`), or the team's own notices. |
