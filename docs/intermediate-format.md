@@ -56,8 +56,11 @@ A field the log doesn't carry is left empty, not given a default.
   response ID like the main loop's. Only tool calls and tool results are logged for
   subagents: their text and thinking are not, and a run's final report reaches its parent
   transcript as the launching call's tool result. Subagent rows are never human turns.
-- **Left out.** `isSidechain` entries (an older way of logging subagents; counted, none in
-  the sample), other `progress` records, system records, file snapshots, queue bookkeeping
+- **Sidechains.** Older Claude Code versions (1.0.x) logged a subagent run in the main log as
+  a chain of `isSidechain` entries instead, text included. Each chain (linked by
+  `parentUuid`) becomes a subagent transcript the same way, linked to the launching call
+  whose prompt it starts with.
+- **Left out.** Other `progress` records, system records, file snapshots, queue bookkeeping
   and other attachments. The one attachment kept is `queued_command`, a message delivered
   mid-turn.
 
@@ -114,7 +117,7 @@ each API response is one row, so a response logged as several entries counts onc
 | `pr_links` | int | `pr-link` records in the log (PR URLs and repository names are not kept). |
 | `checkpoints` | list of string | `checkpoint_pk` of every row in SWE-chat's checkpoints table that lists this session. Empty when the table wasn't read. |
 | `commit_shas` | list of string | The commits those checkpoints saved, sorted. Empty when the table wasn't read. |
-| `sidechain_entries` | int | `isSidechain` entries left out. |
+| `sidechain_entries` | int | `isSidechain` entries: subagent messages in the format older Claude Code versions used, each chain converted into a subagent transcript. |
 | `untimestamped_subagent_messages` | int | Subagent messages with no timestamp of their own; their rows take the `progress` record's. |
 | `untimestamped_main_entries` | int | Main-loop user or assistant entries with no timestamp. |
 | `repaired_lines` | int | Damaged log lines read in full anyway: two records on one line (the newline between them is missing), or NUL bytes before or after a record. |

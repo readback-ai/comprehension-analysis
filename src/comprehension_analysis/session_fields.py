@@ -129,7 +129,7 @@ def session_fields(
         "pr_links": int(skipped.get("pr-link", 0)),
         "checkpoints": checkpoints,
         "commit_shas": commits,
-        "sidechain_entries": int(skipped.get("sidechain", 0)),
+        "sidechain_entries": int(skipped.get("quirk: sidechain entry", 0)),
         "untimestamped_subagent_messages": int(
             skipped.get("quirk: subagent message without its own timestamp", 0)
         ),

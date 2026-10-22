@@ -23,9 +23,11 @@ Each subagent run becomes its own transcript, `subagent-N`, numbered in order of
 appearance (spec §10, Ingest path). In this release a subagent's messages arrive as `progress`
 records (`agent_progress`) whose `parentToolUseID` names the tool call that launched the run;
 the run's first message is the prompt that call sent. A run launched by a call inside another
-subagent is linked to that call the same way. Subagent rows are never human turns. Sidechain
-entries (an older way of logging subagents) are left out and counted, as are system records,
-snapshots and queue bookkeeping, which are not messages.
+subagent is linked to that call the same way. Older Claude Code versions logged a subagent run
+as a chain of sidechain entries in the main log instead; each chain becomes a subagent
+transcript too, linked to the launching call whose prompt it starts with. Subagent rows are
+never human turns. System records, snapshots and queue bookkeeping, which are not messages,
+are left out and counted.
 """
 
 from __future__ import annotations
@@ -219,14 +221,27 @@ def session_rows(records: list[tuple[int, dict[str, Any]]]) -> tuple[list[dict],
     """
     tool_names: dict[str, str] = {}
     main = _Transcript(MAIN_TRANSCRIPT)
-    subagents: dict[str | None, _Transcript] = {}
+    subagents: dict[Any, _Transcript] = {}
     skipped: Counter = Counter()
+    launches: dict[str, list[str]] = {}  # a launching call's prompt -> its call IDs, in order
+    chain_root: dict[str, str] = {}  # a sidechain entry's uuid -> the uuid its chain starts at
 
     for line_no, record in records:
         rtype = record.get("type")
         data = record.get("data") or {}
         if record.get("isSidechain"):
-            skipped["sidechain"] += 1
+            # Older Claude Code logged each subagent run in the main log as a chain of sidechain
+            # entries. The chain starts at the prompt its launching call sent, which links it.
+            skipped["quirk: sidechain entry"] += 1
+            root = chain_root.get(record.get("parentUuid")) or record.get("uuid")
+            chain_root[record.get("uuid")] = root
+            if ("sidechain", root) not in subagents:
+                prompt = _text((record.get("message") or {}).get("content"))
+                parent = (launches.get(prompt) or [None]).pop(0)
+                subagents[("sidechain", root)] = _Transcript(
+                    f"subagent-{len(subagents) + 1}", parent
+                )
+            subagents[("sidechain", root)].add(line_no, record, tool_names)
         elif rtype == "progress" and data.get("type") == "agent_progress":
             parent = record.get("parentToolUseID")
             if parent not in subagents:
@@ -241,6 +256,8 @@ def session_rows(records: list[tuple[int, dict[str, Any]]]) -> tuple[list[dict],
         elif rtype in ("assistant", "user"):
             if not record.get("timestamp"):
                 skipped["quirk: main entry without a timestamp"] += 1
+            for call in _launching_calls(record):
+                launches.setdefault(_text(call["input"].get("prompt")), []).append(call["id"])
             if not main.add(line_no, record, tool_names):
                 skipped["empty user entry"] += 1
         elif (
@@ -411,6 +428,32 @@ class _Transcript:
         row = self._row("user", kind, line_no, record)
         row["text"] = prompt or ""
         row["is_human_turn"] = kind in HUMAN_TURN_KINDS
+
+
+def _launching_calls(record: dict[str, Any]) -> list[dict]:
+    """The subagent-launching tool calls (Task or Agent) in an assistant entry."""
+    content = (record.get("message") or {}).get("content")
+    if record.get("type") != "assistant" or not isinstance(content, list):
+        return []
+    return [
+        block
+        for block in content
+        if isinstance(block, dict)
+        and block.get("type") == "tool_use"
+        and block.get("name") in ("Task", "Agent")
+        and isinstance(block.get("input"), dict)
+        and block.get("id")
+    ]
+
+
+def _text(content: Any) -> str:
+    """A message's text: the string itself, or its text blocks joined."""
+    if isinstance(content, str):
+        return content
+    blocks = content if isinstance(content, list) else []
+    return "\n".join(
+        b.get("text") or "" for b in blocks if isinstance(b, dict) and b.get("type") == "text"
+    )
 
 
 def _call_rows(rows: list[dict]) -> dict[str, dict]:

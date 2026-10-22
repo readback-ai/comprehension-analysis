@@ -183,7 +183,8 @@ def report(
         f"{subagent_prompts:,} prompts.",
         "- Main-loop entries with no timestamp: "
         f"{int(fields['untimestamped_main_entries'].sum()):,}.",
-        f"- Sidechain entries (left out): {int(fields['sidechain_entries'].sum()):,} in "
+        f"- Sidechain entries (an older way of logging subagents, converted into subagent "
+        f"transcripts): {int(fields['sidechain_entries'].sum()):,} in "
         f"{int((fields['sidechain_entries'] > 0).sum()):,} sessions.",
         f"- Damaged log lines: {int(fields['repaired_lines'].sum()):,} repaired in "
         f"{int((fields['repaired_lines'] > 0).sum()):,} sessions (two records on one line, or "
