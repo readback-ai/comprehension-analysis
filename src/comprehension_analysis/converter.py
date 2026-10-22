@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pandas as pd
 import pyarrow as pa
+import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 
 from comprehension_analysis.claude_code import (
@@ -90,23 +91,25 @@ def convert_transcript(path: Path) -> tuple[pd.DataFrame, dict[str, int]]:
     return frame.astype(_DTYPES), dict(skipped)
 
 
-def session_frame(fields: dict) -> pd.DataFrame:
-    """One session's fields as a one-row DataFrame with fixed column types. List columns are
-    lists of strings even when empty, so every session's file has the same schema."""
-    frame = pd.DataFrame([fields], columns=SESSION_COLUMNS)
-    strings = pd.ArrowDtype(pa.list_(pa.string()))
-    return frame.astype(
+def session_table(fields: dict) -> pa.Table:
+    """One session's fields as a one-row table with fixed column types. List columns are lists
+    of strings even when empty, so every session's file has the same schema."""
+    frame = pd.DataFrame([fields], columns=SESSION_COLUMNS).astype(
         {
             "first_agent_action": "Int64",
             "first_agent_message": "Int64",
-            "models": strings,
             "permission_mode_mix": "string",
-            "checkpoints": strings,
-            "commit_shas": strings,
             "rendered_chars": "Int64",
             "rendered_tokens": "Int64",
         }
     )
+    schema = pa.Schema.from_pandas(frame, preserve_index=False)
+    for name in _LIST_COLUMNS:
+        schema = schema.set(schema.get_field_index(name), pa.field(name, pa.list_(pa.string())))
+    return pa.Table.from_pandas(frame, schema=schema, preserve_index=False)
+
+
+_LIST_COLUMNS = ("models", "checkpoints", "commit_shas")
 
 
 def load_commit_links(settings: Settings) -> dict[str, tuple[list[str], list[str]]]:
@@ -165,15 +168,18 @@ def _inside_git_work_tree(path: Path) -> bool:
     return any((parent / ".git").exists() for parent in (path, *path.parents))
 
 
-def _write_parquet(*outputs: tuple[pd.DataFrame, Path]) -> None:
-    """Write each frame to its path, all or none: every file is written to a temporary path
-    before any destination is replaced, so a failure leaves the old files as they were."""
+def _write_parquet(*outputs: tuple[pd.DataFrame | pa.Table, Path]) -> None:
+    """Write each frame or table to its path, all or none: every file is written to a temporary
+    path before any destination is replaced, so a failure leaves the old files as they were."""
     staged: list[tuple[Path, Path]] = []
     try:
-        for frame, path in outputs:
+        for data, path in outputs:
             path.parent.mkdir(parents=True, exist_ok=True)
             staged.append((path.with_suffix(".tmp"), path))
-            frame.to_parquet(staged[-1][0], index=False)
+            if isinstance(data, pa.Table):
+                pq.write_table(data, staged[-1][0])
+            else:
+                data.to_parquet(staged[-1][0], index=False)
     except BaseException:
         for tmp, _ in staged:
             tmp.unlink(missing_ok=True)
@@ -296,7 +302,7 @@ def main() -> None:
             add_session_metadata(run, fields)
             _write_parquet(
                 (frame, out_dir / f"{session_id}.parquet"),
-                (session_frame(fields), sessions_dir / f"{session_id}.parquet"),
+                (session_table(fields), sessions_dir / f"{session_id}.parquet"),
             )
         except Exception as exc:
             failed += 1

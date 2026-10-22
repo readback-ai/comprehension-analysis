@@ -2,7 +2,7 @@
 
 import json
 
-from comprehension_analysis.converter import convert_transcript, session_frame
+from comprehension_analysis.converter import convert_transcript, session_table
 from comprehension_analysis.session_fields import session_fields
 
 
@@ -33,7 +33,7 @@ def test_damaged_lines_and_a_session_with_no_response(tmp_path):
 
     frame, skipped = convert_transcript(log)
     fields = session_fields("s", frame, skipped, links=None)
-    session_frame(fields)  # the fields fit the session table's types
+    session_table(fields)  # the fields fit the session table's types
 
     assert list(frame["kind"]) == ["prompt"]
     assert skipped["system"] == 1  # the padded one; the overwritten one isn't read

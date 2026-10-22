@@ -9,10 +9,9 @@ import json
 from pathlib import Path
 
 import pandas as pd
-import pyarrow as pa
 import pytest
 
-from comprehension_analysis.converter import convert_transcript, session_frame
+from comprehension_analysis.converter import _write_parquet, convert_transcript, session_table
 from comprehension_analysis.session_fields import commit_links, session_fields
 
 FIXTURE = Path(__file__).parent / "fixtures" / "claude_code_session_fields.jsonl"
@@ -59,9 +58,12 @@ def test_fields_the_log_leaves_out_stay_empty(converted):
     assert session_fields("s3", frame, skipped, links={})["commit_shas"] == []
 
 
-def test_session_files_share_one_schema_when_lists_are_empty(converted):
+def test_session_files_share_one_schema_and_read_back(converted, tmp_path):
     frame, skipped = converted
-    linked = session_frame(session_fields("s1", frame, skipped, links={"s1": (["cp"], ["c1"])}))
-    unlinked = session_frame(session_fields("s3", frame, skipped, links={}))
+    linked = session_table(session_fields("s1", frame, skipped, links={"s1": (["cp"], ["c1"])}))
+    unlinked = session_table(session_fields("s3", frame, skipped, links={}))
+    _write_parquet((linked, tmp_path / "s1.parquet"), (unlinked, tmp_path / "s3.parquet"))
 
-    assert pa.Table.from_pandas(linked).schema == pa.Table.from_pandas(unlinked).schema
+    assert linked.schema == unlinked.schema  # an empty list is still a list of strings
+    back = pd.concat([pd.read_parquet(tmp_path / f"{s}.parquet") for s in ("s1", "s3")])
+    assert [list(shas) for shas in back["commit_shas"]] == [["c1"], []]
