@@ -24,13 +24,16 @@ from docent.data_models.chat import (
 CONVERTER_VERSION = "comprehension-analysis/claude-code-v1"
 
 
-def agent_run(session_id: str, rows: pd.DataFrame, revision: str) -> AgentRun:
+def agent_run(
+    session_id: str, rows: pd.DataFrame, revision: str, session: dict[str, Any] | None = None
+) -> AgentRun:
     """One agent run for a session: the main transcript, then one per subagent run.
 
     A subagent transcript's metadata links it to the tool call that launched it: the call's
     ID, and the message that made it as a Docent block reference (`T0B3`: transcript 0,
     message 3). It also says whether the run's result came back to that transcript
-    (`relayed`), and the launching call's `subagent_type` and `description`.
+    (`relayed`), and the launching call's `subagent_type` and `description`. Run metadata
+    carries the session fields, when given.
     """
     groups = [
         (str(name), group.sort_values("position"))
@@ -52,6 +55,7 @@ def agent_run(session_id: str, rows: pd.DataFrame, revision: str) -> AgentRun:
     return AgentRun(
         transcripts=transcripts,
         metadata={
+            **_session_metadata(session or {}),
             "session_id": session_id,
             "swe_chat_revision": revision,
             "converter": CONVERTER_VERSION,
@@ -99,6 +103,18 @@ def _message(row: dict[str, Any]):
             metadata=metadata,
         )
     return UserMessage(content=row["text"] or "", metadata=metadata)
+
+
+def _session_metadata(session: dict[str, Any]) -> dict[str, Any]:
+    """Session fields as JSON-ready values: timestamps as ISO text, the mode mix as a dict."""
+    metadata = {}
+    for key, value in session.items():
+        if isinstance(value, pd.Timestamp):
+            value = None if pd.isna(value) else value.isoformat()
+        elif key == "permission_mode_mix" and isinstance(value, str):
+            value = json.loads(value)
+        metadata[key] = value
+    return metadata
 
 
 def _calls(groups, index) -> dict[str, dict[str, Any]]:
