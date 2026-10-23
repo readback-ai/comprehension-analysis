@@ -166,18 +166,24 @@ def transcript_format(path: Path) -> str:
                 continue
             lines += 1
             try:
-                record = json.loads(line)
+                values = [json.loads(line)]
             except ValueError:
-                continue  # e.g. one line of a pretty-printed JSON document
-            if (
-                isinstance(record, dict)
-                and record.get("type") in ("user", "assistant")
-                and "uuid" in record
-                and "sessionId" in record
-                and isinstance(record.get("message"), dict)
-            ):
+                # A damaged line reads as read_records() reads it. A line of a pretty-printed
+                # JSON document (another agent's format) yields no entry.
+                values, _ = _decode_line(line)
+            if any(_is_claude_code_entry(value) for value in values):
                 return CLAUDE_CODE_FORMAT
     return "other" if lines else "empty"
+
+
+def _is_claude_code_entry(record: Any) -> bool:
+    return (
+        isinstance(record, dict)
+        and record.get("type") in ("user", "assistant")
+        and "uuid" in record
+        and "sessionId" in record
+        and isinstance(record.get("message"), dict)
+    )
 
 
 def classify_user_text(text: str, record: dict[str, Any]) -> str:

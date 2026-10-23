@@ -44,6 +44,9 @@ from comprehension_analysis.swe_chat import fetch_sessions_parquet
 
 SESSION_LOGS_FILE = "session_logs.parquet"
 CHECKPOINTS_FILE = "checkpoints.parquet"
+# The manifest's failure for a session SWE-chat lists without a transcript (a gap in the
+# release, not a conversion failure).
+NO_TRANSCRIPT = "no transcript in the release"
 
 
 # Fixed column types, so every session's file has the same schema whatever its nulls.
@@ -286,7 +289,7 @@ def main() -> None:
         manifest.append(entry)
         transcript = release.at[session_id, "transcript_path"] if known else None
         if known and not (isinstance(transcript, str) and transcript):
-            entry["failure"] = "no transcript in the release"  # a gap in the release, not a failure
+            entry["failure"] = NO_TRANSCRIPT
             missing += 1
             continue
         try:
@@ -333,12 +336,18 @@ def main() -> None:
         print(f"Skipped {missing:,} sessions with no transcript in the release")
     if encoding is None:
         print("Tokenizer unavailable: rendered size recorded in characters only")
-    if failed:
-        where = "manifest.parquet" if args.all and not args.limit else "the output above"
-        print(f"{failed:,} sessions failed; their IDs and reasons are in {where}", file=sys.stderr)
-        for e in manifest:
-            if e["failure"] and not (args.all and not args.limit):
-                print(f"  {e['session_id']}: {e['failure'].split(':')[0]}", file=sys.stderr)
+    if failed and args.all and not args.limit:
+        print(
+            f"{failed:,} sessions failed; their IDs and reasons are in manifest.parquet",
+            file=sys.stderr,
+        )
+    elif failed:
+        # No session IDs on the console (counts only): each failure by its place in the list.
+        print(f"{failed:,} sessions failed:", file=sys.stderr)
+        for place, e in enumerate(manifest, 1):
+            if e["failure"] and e["failure"] != NO_TRANSCRIPT:
+                reason = e["failure"].split(":")[0]
+                print(f"  session {place:,} of {len(session_ids):,}: {reason}", file=sys.stderr)
     if uploader:
         uploader.flush()
         if uploader.uploaded:

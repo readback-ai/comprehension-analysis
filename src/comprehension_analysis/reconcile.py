@@ -22,6 +22,7 @@ import pandas as pd
 from comprehension_analysis.claude_code import CLAUDE_CODE_FORMAT
 from comprehension_analysis.cluster_split import QUALIFYING_MIN_PROMPTS
 from comprehension_analysis.config import load_settings
+from comprehension_analysis.converter import NO_TRANSCRIPT
 from comprehension_analysis.swe_chat import CLAUDE_CODE_LABEL, fetch_sessions_parquet
 
 FRAME_CUT_TOKENS = 800_000
@@ -48,7 +49,13 @@ def report(
     # 1. Inventory: agent label against transcript format.
     out += ["## Transcript format and SWE-chat's agent label", ""]
     labels = manifest["agent_label"].fillna("(none)")
-    formats = manifest["transcript_format"].fillna("(no transcript)")
+    no_transcript = manifest["failure"] == NO_TRANSCRIPT
+    unread = manifest["transcript_format"].isna() & ~no_transcript  # e.g. a failed download
+    formats = (
+        manifest["transcript_format"]
+        .mask(no_transcript, "(no transcript)")
+        .mask(unread, "(unread)")
+    )
     table = pd.crosstab(labels, formats)
     out += [_markdown(table.reset_index().rename(columns={"agent_label": "Agent label"})), ""]
     cc_label = manifest["agent_label"] == CLAUDE_CODE_LABEL
@@ -63,21 +70,19 @@ def report(
     ]
 
     # 2. Conversion.
-    failures = manifest[cc_format & manifest["failure"].notna()]
+    failures = manifest[manifest["failure"].notna() & ~no_transcript]
     out += [
         "## Conversion",
         "",
         f"- Converted {len(converted):,} of {int(cc_format.sum()):,} Claude Code logs; "
-        f"{len(failures):,} failed (IDs and reasons in manifest.parquet).",
+        f"{int((cc_format & manifest['failure'].notna()).sum()):,} failed, and "
+        f"{int(unread.sum()):,} transcripts couldn't be read to tell their format (IDs and "
+        "reasons in manifest.parquet).",
     ]
     if len(failures):
         reasons = failures["failure"].str.split(":").str[0].value_counts()
         out += [f"  - {reason}: {n:,}" for reason, n in reasons.items()]
-    out += [
-        f"- Sessions with no transcript in the release: "
-        f"{int(manifest['transcript_format'].isna().sum()):,}.",
-        "",
-    ]
+    out += [f"- Sessions with no transcript in the release: {int(no_transcript.sum()):,}.", ""]
 
     # 3. Study population.
     out += [
