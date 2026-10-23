@@ -22,7 +22,7 @@ from pathlib import Path
 import pandas as pd
 from huggingface_hub import hf_hub_download
 
-from comprehension_analysis.claude_code import ROW_COLUMNS, main_transcript_rows, read_records
+from comprehension_analysis.claude_code import ROW_COLUMNS, read_records, session_rows
 from comprehension_analysis.config import Settings, load_settings
 from comprehension_analysis.swe_chat import labelled_claude_code_sessions
 
@@ -52,6 +52,7 @@ _DTYPES = {
             "tool_name",
             "permission_mode",
             "parent_tool_use_id",
+            "agent_id",
         )
     },
 }
@@ -59,7 +60,7 @@ _DTYPES = {
 
 def convert_transcript(path: Path) -> tuple[pd.DataFrame, dict[str, int]]:
     """A transcript file's rows as a DataFrame, plus counts of the records left out."""
-    rows, skipped = main_transcript_rows(read_records(path))
+    rows, skipped = session_rows(read_records(path))
     frame = pd.DataFrame(rows, columns=ROW_COLUMNS)
     frame["timestamp"] = pd.to_datetime(frame["timestamp"], utc=True, format="ISO8601")
     frame["tool_calls"] = frame["tool_calls"].map(
@@ -150,7 +151,7 @@ def main() -> None:
 
     paths = transcript_paths(settings, session_ids)
     runs, failed = [], 0
-    messages = human_turns = 0
+    messages = human_turns = subagents = 0
     for done, session_id in enumerate(session_ids, 1):
         try:
             frame, _ = convert_transcript(_download(settings, paths[session_id]))
@@ -161,6 +162,7 @@ def main() -> None:
             continue
         messages += len(frame)
         human_turns += int(frame["is_human_turn"].sum())
+        subagents += frame.loc[frame["transcript"] != "main", "transcript"].nunique()
         if args.docent:
             from comprehension_analysis.docent_runs import agent_run
 
@@ -169,7 +171,7 @@ def main() -> None:
     converted = len(session_ids) - failed
     print(
         f"Converted {converted} of {len(session_ids)} sessions: {messages:,} messages, "
-        f"{human_turns:,} human turns. Rows in {out_dir}"
+        f"{human_turns:,} human turns, {subagents:,} subagent transcripts. Rows in {out_dir}"
     )
     if runs:
         url = _upload(settings, runs, args.collection)

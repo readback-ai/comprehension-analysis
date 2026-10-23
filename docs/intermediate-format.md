@@ -15,7 +15,7 @@ backwards in places (parallel tool results finish out of order).
 
 | Column | Type | Meaning |
 | --- | --- | --- |
-| `transcript` | string | Where the message ran: `main` for the main loop. Subagent transcripts (`subagent-N`) come with #66. |
+| `transcript` | string | Where the message ran: `main` for the main loop, `subagent-N` for the Nth subagent run to appear in the log. |
 | `position` | int | 0-based position in its transcript. A message reference is (`transcript`, `position`). |
 | `role` | string | `user`, `assistant` or `tool`. |
 | `kind` | string | What the message is; see Kinds below. |
@@ -24,7 +24,7 @@ backwards in places (parallel tool results finish out of order).
 | `timestamp` | timestamp (UTC) | When the message was logged; for a merged response, its first entry. |
 | `model` | string | Assistant rows: the model the log names, including `<synthetic>`. Empty otherwise. |
 | `is_synthetic` | bool | Assistant rows whose model is `<synthetic>` (made by Claude Code, not a model). |
-| `attributed_model` | string | The row's attributed model (spec §10, Model attribution). Empty when no real model precedes the row: those units go in the unknown group. |
+| `attributed_model` | string | The row's attributed model (spec §10, Model attribution). Empty when no real model precedes the row: those units go in the unknown group. A subagent's prompt takes the model of the row that launched it. |
 | `api_message_id` | string | Assistant rows: the API response ID (`message.id`). |
 | `text` | string | Text content. Tool rows: the result text. Images appear as `[image]`. |
 | `reasoning` | string | Assistant rows: thinking text, if logged. |
@@ -33,7 +33,8 @@ backwards in places (parallel tool results finish out of order).
 | `tool_name` | string | Tool rows: the called tool's name. |
 | `is_error` | bool | Tool rows: the result's `is_error` flag. Empty when the log leaves it out, which is most results. |
 | `permission_mode` | string | The permission mode on the user entry the row came from, when the log records one. |
-| `parent_tool_use_id` | string | Subagent rows: the main-loop tool call that started the subagent (#66). Empty in `main`. |
+| `parent_tool_use_id` | string | Subagent rows: the tool call that launched the run (a `Task` or `Agent` call in `main`, or in another subagent for a nested run). Empty in `main`. |
+| `agent_id` | string | Subagent rows: Claude Code's ID for the subagent. A resumed subagent keeps its ID under a new launch, which gets its own transcript. |
 | `source_lines` | list of int | Line numbers in the raw transcript the row was built from. |
 
 A field the log doesn't carry is left empty, not given a default.
@@ -45,9 +46,18 @@ A field the log doesn't carry is left empty, not given a default.
   row, placed where the first one appears. Tool results that arrive between its parts follow
   it, so every tool result comes after the call it answers.
 - **Tool results.** Each `tool_result` block is its own `tool` row.
-- **Left out.** Subagent traffic (`progress` records, and `isSidechain` entries in older
-  versions), system records, file snapshots, queue bookkeeping and other attachments. The
-  one attachment kept is `queued_command`, a message delivered mid-turn.
+- **Subagent runs.** In this release a subagent's messages are logged as `progress` records
+  (`agent_progress`) in the session's file, each carrying the `parentToolUseID` of the call
+  that launched the run. Each launch becomes one transcript, numbered in order of first
+  appearance; parallel runs interleave in the log but not in their transcripts. Its first
+  row is the prompt the call sent (kind `subagent_prompt`), and its responses merge by API
+  response ID like the main loop's. Only tool calls and tool results are logged for
+  subagents: their text and thinking are not, and a run's final report reaches its parent
+  transcript as the launching call's tool result. Subagent rows are never human turns.
+- **Left out.** `isSidechain` entries (an older way of logging subagents; counted, none in
+  the sample), other `progress` records, system records, file snapshots, queue bookkeeping
+  and other attachments. The one attachment kept is `queued_command`, a message delivered
+  mid-turn.
 
 ## Kinds
 
@@ -67,12 +77,18 @@ User rows have one kind each. The human-turn kinds are the ones the human typed.
 | `system_instruction` | no | Instructions an app injects, such as Conductor's `<system_instruction>`. |
 | `command_output` | no | Output and caveats from local commands and `!` commands. |
 | `injected` | no | Anything else the agent product adds: meta entries, hook feedback, notes beside tool results, IDE context on its own. |
+| `subagent_prompt` | no | The first row of a subagent transcript: the prompt its launching call sent. |
 
 Assistant rows have kind `response`; tool rows, `tool_result`.
 
 ## Docent runs
 
-`--docent` uploads one agent run per session. Its main transcript is named `main` and holds
-one message per row, in order. Message metadata carries `timestamp`, `model` (the attributed
+`--docent` uploads one agent run per session: the transcript `main`, then one transcript per
+subagent run, each named after its `transcript` value and holding one message per row, in
+order. A subagent transcript starts (`created_at`) at its first message, and its metadata
+carries `parent_tool_use_id`, `started_by` (the message that made the launching call, as a
+Docent block reference: `T0B3` is transcript 0, message 3), `relayed` (whether the run's
+result came back to that transcript), `agent_id`, and the call's `subagent_type` and
+`description`. Message metadata carries `timestamp`, `model` (the attributed
 model), `kind` and `is_human_turn`; judges don't see message metadata unless a reading asks
 for it. Run metadata carries `session_id`, `swe_chat_revision` and the converter version.
