@@ -19,7 +19,7 @@ from comprehension_analysis.claude_code import MAIN_TRANSCRIPT
 
 SESSION_COLUMNS = [
     "session_id",
-    "qualifies",
+    "in_population",
     "first_agent_action",
     "human_turns",
     "human_turns_after_first_action",
@@ -105,7 +105,9 @@ def session_fields(
 
     return {
         "session_id": session_id,
-        "qualifies": len(after) > 0,
+        # Spec §3 (revised Oct 23): a human gave input and the agent answered. A session the
+        # human leaves after the agent's work is in; its last delivery's M1 response is none.
+        "in_population": len(human) > 0 and bool((~agent["is_synthetic"]).any()),
         "first_agent_action": first_action,
         "human_turns": len(human),
         "human_turns_after_first_action": len(after),

@@ -41,4 +41,4 @@ def test_damaged_lines_and_a_session_with_no_response(tmp_path):
     assert skipped["system"] == 1  # the padded one; the overwritten one isn't read
     assert (fields["repaired_lines"], fields["unreadable_lines"]) == (2, 2)
     assert (fields["agent_messages"], fields["agent_actions"]) == (0, 0)
-    assert not fields["qualifies"]
+    assert not fields["in_population"]  # the agent never answered

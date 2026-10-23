@@ -95,7 +95,7 @@ each API response is one row, so a response logged as several entries counts onc
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `session_id` | string | SWE-chat's session ID. |
-| `qualifies` | bool | At least one human turn after the first agent action (spec §3): the session is in the study population. |
+| `in_population` | bool | The session is in the study population (spec §3, revised Oct 23): at least one human turn and at least one agent message that isn't `<synthetic>`. A session the human leaves after the agent's work is in; `human_turns_after_first_action` is then 0, and its last delivery's M1 response is none. |
 | `first_agent_action` | int | Position in `main` of the first assistant row with a tool call (an agent action, per the glossary). Empty if there is none. |
 | `human_turns` | int | Human turns in `main`. |
 | `human_turns_after_first_action` | int | Of those, the ones after `first_agent_action`. |

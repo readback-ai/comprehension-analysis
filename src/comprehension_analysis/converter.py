@@ -272,7 +272,7 @@ def main() -> None:
     name = "Claude Code sessions (converter)" if args.all else "Converter scratch"
     uploader = _Uploader(settings, args.collection, name, args.batch) if args.docent else None
     manifest: list[dict] = []
-    converted = failed = missing = messages = human_turns = subagents = qualifying = 0
+    converted = failed = missing = messages = human_turns = subagents = population = 0
     for done, session_id in enumerate(session_ids, 1):
         if args.limit and converted >= args.limit:
             break
@@ -316,7 +316,7 @@ def main() -> None:
         messages += len(frame)
         human_turns += fields["human_turns"]
         subagents += fields["subagent_runs"]
-        qualifying += fields["qualifies"]
+        population += fields["in_population"]
         if uploader:
             uploader.add(run)
 
@@ -326,7 +326,8 @@ def main() -> None:
         1 for e in manifest if e["transcript_format"] not in (None, CLAUDE_CODE_FORMAT)
     )
     print(
-        f"Converted {converted:,} sessions ({qualifying:,} qualify): {messages:,} messages, "
+        f"Converted {converted:,} sessions ({population:,} in the study population): "
+        f"{messages:,} messages, "
         f"{human_turns:,} human turns, {subagents:,} subagent transcripts. "
         f"Files in {settings.intermediate_dir}"
     )

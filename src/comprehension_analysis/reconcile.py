@@ -6,10 +6,10 @@ run list (`$CA_DATA_DIR/transluce/raw/runs.json`, from `export-transluce`, if pr
 prints a Markdown report of counts only. The report is also written to
 `$CA_DATA_DIR/intermediate/reconciliation.md`.
 
-It compares the study population (sessions whose transcript is a Claude Code log with a human
-turn after the first agent action) with the parquet proxy (sessions labelled Claude Code
-with at least two prompts) and with Transluce's Claude Code runs, and reports the rendered
-sizes behind the 800k-token frame cut and the raw-data quirks the converter counted.
+It compares the study population (sessions whose transcript is a Claude Code log, with a human
+turn and an agent answer) with the parquet proxy (sessions labelled Claude Code with at least
+two prompts) and with Transluce's Claude Code runs, and reports the rendered sizes behind the
+800k-token frame cut and the raw-data quirks the converter counted.
 """
 
 from __future__ import annotations
@@ -43,8 +43,9 @@ def report(
     out: list[str] = ["# Converter reconciliation", ""]
     converted = manifest[manifest["converted"]]
     fields = fields[fields["session_id"].isin(converted["session_id"])]
-    ours = set(fields.loc[fields["qualifies"], "session_id"])
-    ours_by_message = set(fields.loc[fields["human_turns_after_first_message"] > 0, "session_id"])
+    ours = set(fields.loc[fields["in_population"], "session_id"])
+    pop = fields[fields["in_population"]]
+    out_of_pop = fields[~fields["in_population"]]
 
     # 1. Inventory: agent label against transcript format.
     out += ["## Transcript format and SWE-chat's agent label", ""]
@@ -85,13 +86,19 @@ def report(
     out += [f"- Sessions with no transcript in the release: {int(no_transcript.sum()):,}.", ""]
 
     # 3. Study population.
+    responded = int((pop["human_turns_after_first_action"] > 0).sum())
+    acted = pop["first_agent_action"].notna()
     out += [
         "## Study population",
         "",
-        f"- {len(ours):,} sessions qualify: a human turn after the first agent action (the "
-        "first main-loop tool call).",
-        f"- Anchoring on the first agent message instead gives {len(ours_by_message):,} "
-        f"({len(ours_by_message - ours):,} more, {len(ours - ours_by_message):,} fewer).",
+        f"- {len(ours):,} sessions are in the study population: a human turn and an agent answer.",
+        f"  - {responded:,} have a human turn after the first agent action.",
+        f"  - {int(acted.sum()) - responded:,} end without one: the human gave a task and left "
+        "after the agent acted (the last delivery's M1 response is none).",
+        f"  - {int((~acted).sum()):,} have no agent action: the agent answered in text only.",
+        f"- {len(out_of_pop):,} converted sessions are outside it: "
+        f"{int((out_of_pop['human_turns'] == 0).sum()):,} with no human turn, "
+        f"{int((out_of_pop['human_turns'] > 0).sum()):,} where the agent never answered.",
         "",
     ]
 
@@ -104,18 +111,14 @@ def report(
     )
     by_id = fields.set_index("session_id")
     proxy_only = proxy - ours
-    reasons = {
-        "not a converted Claude Code log": 0,
-        "no agent action": 0,
-        "no human turn after the first agent action": 0,
-    }
+    reasons = {"not a converted Claude Code log": 0, "no human turn": 0, "no agent answer": 0}
     for sid in proxy_only:
         if sid not in by_id.index:
             reasons["not a converted Claude Code log"] += 1
-        elif pd.isna(by_id.at[sid, "first_agent_action"]):
-            reasons["no agent action"] += 1
+        elif by_id.at[sid, "human_turns"] == 0:
+            reasons["no human turn"] += 1
         else:
-            reasons["no human turn after the first agent action"] += 1
+            reasons["no agent answer"] += 1
     ours_only = ours - proxy
     ours_only_label = sum(1 for sid in ours_only if swe["agent"].get(sid) != CLAUDE_CODE_LABEL)
     out += [
@@ -128,8 +131,8 @@ def report(
         *[f"  - {reason}: {n:,}" for reason, n in reasons.items()],
         f"- {len(ours_only):,} are in ours only: {ours_only_label:,} carry another agent label, "
         f"{len(ours_only) - ours_only_label:,} have prompt_count below "
-        f"{QUALIFYING_MIN_PROMPTS} (prompt counts differ from human turns: slash commands, "
-        "`!` commands and queued prompts are human turns, injected text is not).",
+        f"{QUALIFYING_MIN_PROMPTS} (the proxy needs two prompts; the population needs one human "
+        "turn and an agent answer).",
         "",
     ]
 
@@ -142,11 +145,11 @@ def report(
         cc_runs = set(runs.loc[runs["agent"] == CLAUDE_CODE_LABEL, "session_id"].dropna())
         out += [
             f"- Transluce has {len(cc_runs):,} Claude Code runs; {len(cc_runs & ours):,} of "
-            f"our {len(ours):,} qualifying sessions are among them.",
-            f"- {len(ours - cc_runs):,} qualifying sessions have no Transluce run.",
+            f"our {len(ours):,} sessions in the population are among them.",
+            f"- {len(ours - cc_runs):,} sessions in the population have no Transluce run.",
             f"- {len(cc_runs - set(converted['session_id'])):,} Transluce runs aren't converted "
             f"Claude Code logs here, and {len(cc_runs & (set(converted['session_id']) - ours)):,} "
-            "are converted but don't qualify.",
+            "are converted but outside the population.",
             "",
         ]
 
@@ -158,7 +161,7 @@ def report(
         over = q["rendered_tokens"] > FRAME_CUT_TOKENS
         over_1m = int((q["rendered_tokens"] > 1_000_000).sum())
         out += [
-            f"- {int(over.sum()):,} qualifying sessions render to more than "
+            f"- {int(over.sum()):,} sessions in the population render to more than "
             f"{FRAME_CUT_TOKENS:,} tokens (o200k_base), {over_1m:,} of them over 1M. Median "
             f"{int(q['rendered_tokens'].median()):,} tokens.",
             "",
@@ -168,8 +171,8 @@ def report(
             f"- Token counts are missing for {int(tokens.isna().sum()):,} sessions (no "
             "tokenizer). Median rendered size "
             f"{int(q['rendered_chars'].median()):,} characters; "
-            f"{int((q['rendered_chars'] > 4 * FRAME_CUT_TOKENS).sum()):,} qualifying sessions "
-            "exceed 3.2M characters (about 800k tokens at 4 characters a token).",
+            f"{int((q['rendered_chars'] > 4 * FRAME_CUT_TOKENS).sum()):,} sessions in the "
+            "population exceed 3.2M characters (about 800k tokens at 4 characters a token).",
             "",
         ]
 

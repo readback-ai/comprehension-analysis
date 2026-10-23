@@ -40,7 +40,7 @@ def test_responses_count_once_and_a_declined_prompt_is_a_rejection(converted):
     assert fields["tool_errors"] == 1
     assert fields["first_agent_action"] == 1
     assert (fields["human_turns"], fields["human_turns_after_first_action"]) == (3, 2)
-    assert fields["qualifies"]
+    assert fields["in_population"]
     assert fields["pr_links"] == 1
     assert (fields["checkpoints"], fields["commit_shas"]) == (["cp-a", "cp-b"], ["c1", "c2"])
     assert fields["models"] == ["claude-opus-4-6"]
@@ -67,3 +67,30 @@ def test_session_files_share_one_schema_and_read_back(converted, tmp_path):
     assert linked.schema == unlinked.schema  # an empty list is still a list of strings
     back = pd.concat([pd.read_parquet(tmp_path / f"{s}.parquet") for s in ("s1", "s3")])
     assert [list(shas) for shas in back["commit_shas"]] == [["c1"], []]
+
+
+def test_a_session_the_human_leaves_after_the_agent_works_is_in_the_population(tmp_path):
+    def entry(n, rtype, content, **message):
+        record = {"type": rtype, "uuid": f"e{n}", "sessionId": "s", "isSidechain": False}
+        record["timestamp"] = f"2026-02-03T12:00:0{n}Z"
+        record["message"] = {"role": rtype, "content": content, **message}
+        return json.dumps(record)
+
+    call = {"type": "tool_use", "id": "toolu_1", "name": "Edit", "input": {}}
+    log = tmp_path / "do_x_and_exit.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                entry(1, "user", "Add retries to the fetch helper"),
+                entry(2, "assistant", [call], id="msg_1", model="m"),
+                entry(3, "user", [{"type": "tool_result", "tool_use_id": "toolu_1"}]),
+                entry(4, "assistant", "Done: retries added.", id="msg_2", model="m"),
+            ]
+        )
+        + "\n"
+    )
+
+    fields = session_fields("s", *convert_transcript(log), links=None)
+
+    assert fields["in_population"]  # the human gave a task and left
+    assert fields["human_turns_after_first_action"] == 0
