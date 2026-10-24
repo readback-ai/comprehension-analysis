@@ -20,12 +20,13 @@ from pathlib import Path
 import pandas as pd
 
 from comprehension_analysis.claude_code import CLAUDE_CODE_FORMAT
-from comprehension_analysis.cluster_split import QUALIFYING_MIN_PROMPTS
 from comprehension_analysis.config import load_settings
 from comprehension_analysis.converter import NO_TRANSCRIPT
 from comprehension_analysis.swe_chat import CLAUDE_CODE_LABEL, fetch_sessions_parquet
 
 FRAME_CUT_TOKENS = 800_000
+# The parquet proxy's minimum prompt_count (spec §10, Validation scope: 3,857 sessions).
+PROXY_MIN_PROMPTS = 2
 
 
 def load_session_fields(sessions_dir: Path) -> pd.DataFrame:
@@ -105,9 +106,7 @@ def report(
     # 4. Against the parquet proxy.
     swe = swe_sessions.set_index("session_id")
     proxy = set(
-        swe.index[
-            (swe["agent"] == CLAUDE_CODE_LABEL) & (swe["prompt_count"] >= QUALIFYING_MIN_PROMPTS)
-        ]
+        swe.index[(swe["agent"] == CLAUDE_CODE_LABEL) & (swe["prompt_count"] >= PROXY_MIN_PROMPTS)]
     )
     by_id = fields.set_index("session_id")
     proxy_only = proxy - ours
@@ -124,14 +123,14 @@ def report(
     out += [
         "## Against the parquet proxy",
         "",
-        f"The proxy (labelled Claude Code, prompt_count of {QUALIFYING_MIN_PROMPTS} or more) "
+        f"The proxy (labelled Claude Code, prompt_count of {PROXY_MIN_PROMPTS} or more) "
         f"has {len(proxy):,} sessions; {len(proxy & ours):,} are in both.",
         "",
         f"- {len(proxy_only):,} are in the proxy only:",
         *[f"  - {reason}: {n:,}" for reason, n in reasons.items()],
         f"- {len(ours_only):,} are in ours only: {ours_only_label:,} carry another agent label, "
         f"{len(ours_only) - ours_only_label:,} have prompt_count below "
-        f"{QUALIFYING_MIN_PROMPTS} (the proxy needs two prompts; the population needs one human "
+        f"{PROXY_MIN_PROMPTS} (the proxy needs two prompts; the population needs one human "
         "turn and an agent answer).",
         "",
     ]
