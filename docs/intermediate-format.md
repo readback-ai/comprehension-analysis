@@ -56,14 +56,17 @@ A field the log doesn't carry is left empty, not given a default.
   response ID like the main loop's. Only tool calls and tool results are logged for
   subagents: their text and thinking are not, and a run's final report reaches its parent
   transcript as the launching call's tool result. Subagent rows are never human turns.
-- **Left out.** `isSidechain` entries (an older way of logging subagents; counted, none in
-  the sample), other `progress` records, system records, file snapshots, queue bookkeeping
+- **Sidechains.** Older Claude Code versions (1.0.x) logged a subagent run in the main log as
+  a chain of `isSidechain` entries instead, text included. Each chain (linked by
+  `parentUuid`) becomes a subagent transcript the same way, linked to the launching call
+  whose prompt it starts with.
+- **Left out.** Other `progress` records, system records, file snapshots, queue bookkeeping
   and other attachments. The one attachment kept is `queued_command`, a message delivered
   mid-turn.
 
 ## Kinds
 
-User rows have one kind each. The human-turn kinds are the ones the human typed.
+User rows have one kind each. The human-turn kinds are the ones the human typed, plus plan approvals.
 
 | Kind | Human turn | What it is |
 | --- | --- | --- |
@@ -74,11 +77,12 @@ User rows have one kind each. The human-turn kinds are the ones the human typed.
 | `interrupt` | no | An interrupt notice. M1 treats it and the next human turn as one turn. |
 | `skill_body` | no | The text of a skill the agent loaded. |
 | `compact_summary` | no | The summary Claude Code writes when it compacts the context. |
-| `plan_approval` | no | `Implement the following plan:`, injected when the human approves a plan. |
+| `plan_approval` | yes | `Implement the following plan:`, which Claude Code sends when the human approves a plan (often as the first message of a new session). The text is generated, but approving is the human's turn (PI decision). |
 | `task_notification` | no | A background task's notice. |
-| `system_instruction` | no | Instructions an app injects, such as Conductor's `<system_instruction>`. |
+| `system_instruction` | no | Instructions an app injects, such as Conductor's `<system_instruction>`, with nothing typed after them. Conductor writes them at the start of the human's own message; such an entry takes the kind of the text after them, usually `prompt`. |
+| `teammate_message` | no | A message from another agent in a Claude Code agent team (`<teammate-message>`), or the team's own notices. |
 | `command_output` | no | Output and caveats from local commands and `!` commands. |
-| `injected` | no | Anything else the agent product adds: meta entries, hook feedback, notes beside tool results, IDE context on its own. |
+| `injected` | no | Anything else the agent product adds: meta entries, hook feedback, notes beside tool results, CI monitor events, IDE context on its own. |
 | `subagent_prompt` | no | The first row of a subagent transcript: the prompt its launching call sent. |
 
 Assistant rows have kind `response`; tool rows, `tool_result`.
@@ -91,14 +95,17 @@ each API response is one row, so a response logged as several entries counts onc
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `session_id` | string | SWE-chat's session ID. |
-| `qualifies` | bool | At least one human turn after the first agent action (spec §3): the session is in the study population. |
+| `in_population` | bool | The session is in the study population (spec §3, revised Oct 23): at least one human turn and at least one agent message that isn't `<synthetic>`. A session the human leaves after the agent's work is in; `human_turns_after_first_action` is then 0, and its last delivery's M1 response is none. |
 | `first_agent_action` | int | Position in `main` of the first assistant row with a tool call (an agent action, per the glossary). Empty if there is none. |
 | `human_turns` | int | Human turns in `main`. |
 | `human_turns_after_first_action` | int | Of those, the ones after `first_agent_action`. |
+| `first_agent_message`, `human_turns_after_first_message` | int | The same anchored on the first assistant row instead, for comparison. |
 | `messages` | int | Rows in all transcripts. |
 | `agent_messages` | int | Assistant rows in `main` that are not `<synthetic>`: API responses, each counted once. |
 | `agent_actions` | int | Tool calls in `main`. A subagent launch is one call, so a whole run counts once. |
 | `subagent_runs` | int | Subagent transcripts. |
+| `nested_subagent_runs` | int | Of those, runs launched by a call inside another subagent. |
+| `unlinked_subagent_runs` | int | Of those, runs whose launching call isn't in the log. |
 | `started_at`, `ended_at` | timestamp (UTC) | Earliest and latest timestamps in `main`. |
 | `models` | list of string | Real models in `main`, most messages first. |
 | `permission_mode_mix` | string (JSON) | Human turns per permission mode, e.g. `{"acceptEdits": 4, "default": 2}`, counting only turns that log a mode. |
@@ -110,6 +117,26 @@ each API response is one row, so a response logged as several entries counts onc
 | `pr_links` | int | `pr-link` records in the log (PR URLs and repository names are not kept). |
 | `checkpoints` | list of string | `checkpoint_pk` of every row in SWE-chat's checkpoints table that lists this session. Empty when the table wasn't read. |
 | `commit_shas` | list of string | The commits those checkpoints saved, sorted. Empty when the table wasn't read. |
+| `sidechain_entries` | int | `isSidechain` entries: subagent messages in the format older Claude Code versions used, each chain converted into a subagent transcript. |
+| `untimestamped_subagent_messages` | int | Subagent messages with no timestamp of their own; their rows take the `progress` record's. |
+| `untimestamped_main_entries` | int | Main-loop user or assistant entries with no timestamp. |
+| `repaired_lines` | int | Damaged log lines read in full anyway: two records on one line (the newline between them is missing), or NUL bytes before or after a record. |
+| `unreadable_lines` | int | Log lines with a record that couldn't be read whole (cut off, garbled, or partly overwritten with NUL bytes), or with nothing but NUL bytes. The record is left out, not patched. |
+| `rendered_chars` | int | Length of the session's Docent run as rendered for a judge, metadata hidden, in characters. |
+| `rendered_tokens` | int | The same in tokens (tiktoken `o200k_base`), for the 800k-token frame cut. Empty when the tokenizer couldn't be loaded. A judge's own tokenizer may count differently. |
+
+## Manifest
+
+A full `--all` run also writes `intermediate/manifest.parquet`: one row per session in the
+release, whatever its agent.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `session_id` | string | SWE-chat's session ID. |
+| `agent_label` | string | SWE-chat's agent label (noisy; spec §3 goes by format). |
+| `transcript_format` | string | `claude_code` for a Claude Code log, `other` for another agent's, `empty`, or empty when there was no transcript to read. |
+| `converted` | bool | Whether the session was converted. |
+| `failure` | string | Why conversion failed: the error's type and message. `no transcript in the release` when SWE-chat lists the session but has no transcript for it. |
 
 ## Docent runs
 

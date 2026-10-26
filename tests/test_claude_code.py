@@ -7,7 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from comprehension_analysis.claude_code import main_transcript_rows, read_records
+from comprehension_analysis.claude_code import (
+    classify_user_text,
+    main_transcript_rows,
+    read_records,
+)
 
 FIXTURE = Path(__file__).parent / "fixtures" / "claude_code_session.jsonl"
 OPUS, SONNET = "claude-opus-4-6", "claude-sonnet-4-6"
@@ -39,7 +43,7 @@ def test_only_typed_messages_are_human_turns(rows):
         ("user", "compact_summary", False),
         ("user", "task_notification", False),
         ("user", "system_instruction", False),
-        ("user", "plan_approval", False),
+        ("user", "plan_approval", True),  # the human approved the plan
         ("assistant", "response", False),
         ("user", "bash_input", True),
         ("user", "prompt", True),  # IDE context plus a typed question
@@ -68,3 +72,12 @@ def test_rows_take_the_nearest_earlier_real_model(rows):
     assert set(attributed[3:17]) == {OPUS}  # including the <synthetic> message and after it
     assert attributed[17:] == [SONNET, SONNET, SONNET]
     assert rows[12]["model"] == "<synthetic>" and rows[12]["is_synthetic"]
+
+
+def test_text_typed_after_app_instructions_is_a_human_turn_and_teammates_are_not():
+    conductor = "<system_instruction>You are working inside Conductor.</system_instruction>\n\n"
+    teammate = '<teammate-message teammate_id="dev-agent">Tests pass.</teammate-message>'
+
+    assert classify_user_text(conductor, {}) == "system_instruction"
+    assert classify_user_text(conductor + "fix the failing tests", {}) == "prompt"
+    assert classify_user_text(teammate, {}) == "teammate_message"

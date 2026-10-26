@@ -6,9 +6,13 @@ transcript file, so the rules below can be tested on small fixtures:
 - Each API response is one message. Claude Code writes one entry per content block, so
   assistant entries that share a `message.id` merge into one row, placed where the first one
   appears; tool results that arrive between the parts follow it.
-- A human turn is a top-level user entry the human typed (spec §3). Tool results, subagent
-  relays, interrupt notices, and text the agent product injects (skill bodies, caveats,
-  compaction summaries, plan approvals, task notifications, Conductor instructions) are not.
+- A human turn is a top-level user entry the human typed (spec §3), or a plan the human
+  approved (Claude Code sends it as `Implement the following plan:`; the PI counts the
+  approval as a turn). Tool results, subagent relays, interrupt notices, messages from other
+  agents in an agent team, and text the agent product injects (skill bodies, caveats,
+  compaction summaries, task notifications, Conductor instructions) are not. Conductor writes
+  its instructions at the start of the human's own message, so text typed after them is still
+  a human turn.
   Every user row records its `kind`; HUMAN_TURN_KINDS says which kinds are human turns.
 - Each row carries its attributed model (spec §10, Model attribution). An assistant row takes
   its own model; any other row takes the model of the nearest earlier assistant row. A
@@ -19,9 +23,11 @@ Each subagent run becomes its own transcript, `subagent-N`, numbered in order of
 appearance (spec §10, Ingest path). In this release a subagent's messages arrive as `progress`
 records (`agent_progress`) whose `parentToolUseID` names the tool call that launched the run;
 the run's first message is the prompt that call sent. A run launched by a call inside another
-subagent is linked to that call the same way. Subagent rows are never human turns. Sidechain
-entries (an older way of logging subagents) are left out and counted, as are system records,
-snapshots and queue bookkeeping, which are not messages.
+subagent is linked to that call the same way. Older Claude Code versions logged a subagent run
+as a chain of sidechain entries in the main log instead; each chain becomes a subagent
+transcript too, linked to the launching call whose prompt it starts with. Subagent rows are
+never human turns. System records, snapshots and queue bookkeeping, which are not messages,
+are left out and counted.
 """
 
 from __future__ import annotations
@@ -33,13 +39,17 @@ from pathlib import Path
 from typing import Any
 
 MAIN_TRANSCRIPT = "main"
+CLAUDE_CODE_FORMAT = "claude_code"
 SYNTHETIC_MODEL = "<synthetic>"
 # The tool result Claude Code writes when the human declines a permission prompt. Denials by
 # settings or hooks ("Permission to use … has been denied") are not the human's and don't match.
 PERMISSION_REJECTION = "The user doesn't want to proceed with this tool use"
 
-# User-row kinds that count as human turns. The rest are injected or not typed by the human.
-HUMAN_TURN_KINDS = frozenset({"prompt", "slash_command", "bash_input", "queued_prompt"})
+# User-row kinds that count as human turns: typed by the human, or (plan_approval) a plan the
+# human approved. The rest are injected or not the human's.
+HUMAN_TURN_KINDS = frozenset(
+    {"prompt", "slash_command", "bash_input", "queued_prompt", "plan_approval"}
+)
 
 # Injected wrappers recognized by their leading tag.
 _LEADING_TAG_KINDS = {
@@ -55,8 +65,13 @@ _LEADING_TAG_KINDS = {
     "<task-notification>": "task_notification",
     "<system_instruction>": "system_instruction",
     "<system-instruction>": "system_instruction",
+    "<teammate-message>": "teammate_message",
+    "<ci-monitor-event>": "injected",
 }
-_LEADING_TAG = re.compile(r"<[A-Za-z_-]+>")
+_LEADING_TAG = re.compile(r"<([A-Za-z_-]+)[\s>]")
+# Conductor's instructions, written at the start of an entry that may go on with the human's
+# own message.
+_SYSTEM_INSTRUCTION = re.compile(r"\s*<(system[_-]instruction)>.*?</\1>", re.DOTALL)
 # Editor context an IDE extension adds to a prompt; a prompt that is only this is injected.
 _IDE_CONTEXT = re.compile(r"<(ide_[a-z_]+)>.*?</\1>", re.DOTALL)
 
@@ -87,14 +102,88 @@ ROW_COLUMNS = [
 ]
 
 
-def read_records(path: Path) -> list[tuple[int, dict[str, Any]]]:
-    """Parse a JSONL transcript into (line number, record) pairs, skipping blank lines."""
+def read_records(path: Path, quirks: Counter | None = None) -> list[tuple[int, dict[str, Any]]]:
+    """Parse a JSONL transcript into (line number, record) pairs, skipping blank lines.
+
+    A few logs in the release are damaged: two records share a line (the newline between
+    them is missing), NUL bytes pad a line, or a line is cut off, garbled or partly
+    overwritten with NUL bytes. Records sharing a line are split and padding is skipped,
+    which counts as a repaired line in `quirks`. A record that can't be read whole is left
+    out, never patched, and its line counts as unreadable (records read before it on the
+    same line are kept).
+    """
+    quirks = Counter() if quirks is None else quirks
     records = []
     with path.open(encoding="utf-8") as f:
         for line_no, line in enumerate(f, 1):
-            if line.strip():
-                records.append((line_no, json.loads(line)))
+            if not line.strip():
+                continue
+            try:
+                values, repaired, damaged = [json.loads(line)], False, False
+            except ValueError:
+                values, damaged = _decode_line(line)
+                repaired = not damaged
+            records += [(line_no, value) for value in values if isinstance(value, dict)]
+            if damaged or not values or not all(isinstance(value, dict) for value in values):
+                quirks["quirk: unreadable line"] += 1
+            elif repaired:
+                quirks["quirk: repaired line"] += 1
     return records
+
+
+_PADDING = " \t\r\n\x00"  # NUL bytes between records are padding; inside one they are damage
+
+
+def _decode_line(line: str) -> tuple[list[Any], bool]:
+    """The JSON values on one line, read left to right, and whether some of it was unreadable."""
+    decoder = json.JSONDecoder()
+    values: list[Any] = []
+    pos = 0
+    while True:
+        while pos < len(line) and line[pos] in _PADDING:
+            pos += 1
+        if pos == len(line):
+            return values, False
+        try:
+            value, pos = decoder.raw_decode(line, pos)
+        except ValueError:
+            return values, True
+        values.append(value)
+
+
+def transcript_format(path: Path) -> str:
+    """`claude_code` if the file is a Claude Code JSONL log, else `other` (or `empty`).
+
+    Spec §3 identifies a Claude Code session by its transcript format, not SWE-chat's agent
+    label. A Claude Code log has user or assistant entries with a `uuid`, a `sessionId` and a
+    `message`; other agents' logs (Codex rollouts, OpenCode and Gemini JSON documents, Cursor
+    and Copilot captures) have none.
+    """
+    lines = 0
+    with path.open(encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            lines += 1
+            try:
+                values = [json.loads(line)]
+            except ValueError:
+                # A damaged line reads as read_records() reads it. A line of a pretty-printed
+                # JSON document (another agent's format) yields no entry.
+                values, _ = _decode_line(line)
+            if any(_is_claude_code_entry(value) for value in values):
+                return CLAUDE_CODE_FORMAT
+    return "other" if lines else "empty"
+
+
+def _is_claude_code_entry(record: Any) -> bool:
+    return (
+        isinstance(record, dict)
+        and record.get("type") in ("user", "assistant")
+        and "uuid" in record
+        and "sessionId" in record
+        and isinstance(record.get("message"), dict)
+    )
 
 
 def classify_user_text(text: str, record: dict[str, Any]) -> str:
@@ -111,8 +200,15 @@ def classify_user_text(text: str, record: dict[str, Any]) -> str:
             return "skill_body"
         return "injected"
     match = _LEADING_TAG.match(stripped)
-    if match and match.group(0) in _LEADING_TAG_KINDS:
-        return _LEADING_TAG_KINDS[match.group(0)]
+    kind = _LEADING_TAG_KINDS.get(f"<{match.group(1)}>") if match else None
+    if kind == "system_instruction":
+        rest = stripped
+        while block := _SYSTEM_INSTRUCTION.match(rest):
+            rest = rest[block.end() :]
+        if rest != stripped and _IDE_CONTEXT.sub("", rest).strip():
+            return classify_user_text(rest, record)  # what the human typed after them
+    if kind:
+        return kind
     if stripped.startswith("Implement the following plan:"):
         return "plan_approval"
     if not _IDE_CONTEXT.sub("", stripped).strip():
@@ -121,21 +217,37 @@ def classify_user_text(text: str, record: dict[str, Any]) -> str:
 
 
 def session_rows(records: list[tuple[int, dict[str, Any]]]) -> tuple[list[dict], Counter]:
-    """Rows for every transcript in a session, plus counts of the records left out.
+    """Rows for every transcript in a session, plus counts of records left out and quirks.
+
+    The counts are keyed by record type for records left out, and by a description for
+    data quirks (entries with no timestamp of their own).
 
     The main transcript's rows come first, then each subagent transcript's, in order of first
     appearance. Positions count from 0 within each transcript.
     """
     tool_names: dict[str, str] = {}
     main = _Transcript(MAIN_TRANSCRIPT)
-    subagents: dict[str | None, _Transcript] = {}
+    subagents: dict[Any, _Transcript] = {}
     skipped: Counter = Counter()
+    launches: dict[str, list[str]] = {}  # a launching call's prompt -> its call IDs, in order
+    chain_root: dict[str, str] = {}  # a sidechain entry's uuid -> the uuid its chain starts at
 
     for line_no, record in records:
         rtype = record.get("type")
         data = record.get("data") or {}
         if record.get("isSidechain"):
-            skipped["sidechain"] += 1
+            # Older Claude Code logged each subagent run in the main log as a chain of sidechain
+            # entries. The chain starts at the prompt its launching call sent, which links it.
+            skipped["quirk: sidechain entry"] += 1
+            root = chain_root.get(record.get("parentUuid")) or record.get("uuid")
+            chain_root[record.get("uuid")] = root
+            if ("sidechain", root) not in subagents:
+                prompt = _text((record.get("message") or {}).get("content"))
+                parent = (launches.get(prompt) or [None]).pop(0)
+                subagents[("sidechain", root)] = _Transcript(
+                    f"subagent-{len(subagents) + 1}", parent
+                )
+            subagents[("sidechain", root)].add(line_no, record, tool_names)
         elif rtype == "progress" and data.get("type") == "agent_progress":
             parent = record.get("parentToolUseID")
             if parent not in subagents:
@@ -143,9 +255,15 @@ def session_rows(records: list[tuple[int, dict[str, Any]]]) -> tuple[list[dict],
                     f"subagent-{len(subagents) + 1}", parent, data.get("agentId")
                 )
             message = data.get("message") or {}
+            if not message.get("timestamp"):
+                skipped["quirk: subagent message without its own timestamp"] += 1
             entry = {**message, "timestamp": message.get("timestamp") or record.get("timestamp")}
             subagents[parent].add(line_no, entry, tool_names)
         elif rtype in ("assistant", "user"):
+            if not record.get("timestamp"):
+                skipped["quirk: main entry without a timestamp"] += 1
+            for call in _launching_calls(record):
+                launches.setdefault(_text(call["input"].get("prompt")), []).append(call["id"])
             if not main.add(line_no, record, tool_names):
                 skipped["empty user entry"] += 1
         elif (
@@ -316,6 +434,32 @@ class _Transcript:
         row = self._row("user", kind, line_no, record)
         row["text"] = prompt or ""
         row["is_human_turn"] = kind in HUMAN_TURN_KINDS
+
+
+def _launching_calls(record: dict[str, Any]) -> list[dict]:
+    """The subagent-launching tool calls (Task or Agent) in an assistant entry."""
+    content = (record.get("message") or {}).get("content")
+    if record.get("type") != "assistant" or not isinstance(content, list):
+        return []
+    return [
+        block
+        for block in content
+        if isinstance(block, dict)
+        and block.get("type") == "tool_use"
+        and block.get("name") in ("Task", "Agent")
+        and isinstance(block.get("input"), dict)
+        and block.get("id")
+    ]
+
+
+def _text(content: Any) -> str:
+    """A message's text: the string itself, or its text blocks joined."""
+    if isinstance(content, str):
+        return content
+    blocks = content if isinstance(content, list) else []
+    return "\n".join(
+        b.get("text") or "" for b in blocks if isinstance(b, dict) and b.get("type") == "text"
+    )
 
 
 def _call_rows(rows: list[dict]) -> dict[str, dict]:

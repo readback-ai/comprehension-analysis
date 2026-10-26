@@ -105,6 +105,11 @@ def _message(row: dict[str, Any]):
     return UserMessage(content=row["text"] or "", metadata=metadata)
 
 
+def add_session_metadata(run: AgentRun, session: dict[str, Any]) -> None:
+    """Put a session's fields into an existing run's metadata."""
+    run.metadata.update(_session_metadata(session))
+
+
 def _session_metadata(session: dict[str, Any]) -> dict[str, Any]:
     """Session fields as JSON-ready values: timestamps as ISO text, the mode mix as a dict."""
     metadata = {}
