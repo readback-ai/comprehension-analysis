@@ -7,20 +7,24 @@ requires-python = ">=3.11"
 license = { text = "Proprietary. All rights reserved; see LICENSE." }
 dependencies = [
     "docent>=0.1.88",
+    "fastapi>=0.115",
     "huggingface-hub>=0.34",
     "pandas>=2.3",
     "pyarrow>=17",
     "python-dotenv>=1.2",
+    "uvicorn>=0.30",
 ]
 
 [project.scripts]
 convert-sessions = "comprehension_analysis.converter:main"
 reconcile-converter = "comprehension_analysis.reconcile:main"
+rater-tool = "comprehension_analysis.rater_tool.app:main"
 export-transluce = "comprehension_analysis.transluce_export:main"
 cluster-split = "comprehension_analysis.cluster_split:main"
 
 [dependency-groups]
 dev = [
+    "httpx>=0.27",
     "pytest>=8.3",
     "ruff>=0.13",
 ]

@@ -1,0 +1,66 @@
+# Rater tool
+
+Our own labeling tool (spec §6): raters will label sessions in it, blind to judge output and
+to each other. This first slice (#71) is a transcript viewer and the page where the PI picks
+the 5 calibration sessions. Labeling and the rating queue (#88), and adjudication, come next
+on the same viewer.
+
+## Run it
+
+The tool reads the converter's intermediate files under `$CA_DATA_DIR/intermediate/`, so
+convert the sessions first. A full `uv run convert-sessions --all` covers every session; for
+just the calibration shortlist:
+
+```sh
+cut -d, -f1 sampling/calibration_shortlist.csv | tail -n +2 > /tmp/shortlist_ids.txt
+uv run convert-sessions --ids-file /tmp/shortlist_ids.txt
+```
+
+Then, from the repository root (your worktree):
+
+```sh
+uv run rater-tool
+```
+
+and open <http://127.0.0.1:8000/>. `--shortlist PATH` reads another shortlist and
+`--port N` uses another port. It listens on this machine only.
+
+## Pages
+
+**Shortlist** (`/`). The calibration shortlist (`sampling/calibration_shortlist.csv`) with each
+session's length tercile, prompt count, permission rejection and subagent flags, and
+Transluce's overselling flag as yes or no only: no explanation, severity or Docent link,
+because the PI also labels these sessions in calibration. Tick 5 and give each a one-line
+reason. The coverage check updates as you go and lists what's still needed: at least 2
+overselling-flagged sessions, a permission rejection, a subagent and every length tercile.
+**Save the pick** writes `sampling/calibration_pick.csv` (session IDs and reasons, no user
+identifiers) or, if something is missing, says what and writes nothing. Commit the file in a
+normal PR; the pilot draw reads it from there.
+
+**Session** (`/session/<session_id>`). One converted session:
+
+- Every message carries its reference, `transcript:position`, such as `main:42`: the
+  transcript's name in the session's Docent run (`main`, `subagent-N`) and the message's
+  index in it, the same reference labels use.
+- Human turns and agent text in full; reasoning collapsed.
+- Each tool call on one line (tool name and its main argument), expandable to the full input.
+  Tool results collapsed to their first line.
+- Subagent transcripts folded under the call that started them, nested runs inside their
+  parent's run. Some sessions' subagent messages aren't in SWE-chat's logs (later Claude Code
+  versions write them to separate files the release doesn't include); their launch call and
+  the report that came back still show in `main`.
+- Permission rejections, interrupts and tool errors flagged.
+- The time since the previous message, when it's over a minute.
+- An outline of human turns for jumping.
+- The mechanical delivery and move-on proposal (spec §6, Pass 1), read-only. Deliveries: in
+  `main`, the last agent message before each human turn and before the session ends,
+  skipping `<synthetic>` messages, and none for a human turn with no new agent message.
+  Move-ons: every human turn after the first agent message.
+  `rater_tool/proposal.py` holds the rule; the labeling slice reuses it.
+
+## Hosting plan
+
+The labeling slice deploys the tool with label storage: a private Hugging Face Space with
+Hugging Face login limited to Readback org members, reading session files from a private
+Hugging Face dataset. Nothing here blocks that: the app keeps no state besides the pick file
+and reads session files from one directory, which the Space will fill from the dataset.

@@ -1,0 +1,150 @@
+"""The rater tool's first slice (#71): the delivery proposal, the coverage check, saving the
+calibration pick, and the session page, on the converter's fixtures. No SWE-chat data."""
+
+import re
+from pathlib import Path
+
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+
+from comprehension_analysis.converter import convert_transcript
+from comprehension_analysis.rater_tool.app import create_app
+from comprehension_analysis.rater_tool.pick import load_shortlist, save_pick, unmet
+from comprehension_analysis.rater_tool.proposal import Proposal, propose
+
+FIXTURES = Path(__file__).parent / "fixtures"
+SESSIONS = ["claude_code_session", "claude_code_subagents", "claude_code_session_fields"]
+
+
+def _rows(name: str) -> pd.DataFrame:
+    return convert_transcript(FIXTURES / f"{name}.jsonl")[0]
+
+
+@pytest.mark.parametrize(
+    ("name", "deliveries", "move_ons"),
+    [
+        # main:12 is <synthetic>, so the delivery before the plan approval (main:16) is main:8.
+        ("claude_code_session", [3, 8, 17], [7, 16, 18, 19]),
+        ("claude_code_subagents", [1], [4]),  # subagent rows never count
+        ("claude_code_session_fields", [1, 6], [3, 7]),
+    ],
+)
+def test_delivery_proposal(name, deliveries, move_ons):
+    assert propose(_rows(name)) == Proposal(deliveries, move_ons)
+
+
+def test_delivery_proposal_on_the_table_worked_by_hand():
+    # The table in #71 was worked before plan approvals counted as human turns (#87).
+    rows = _rows("claude_code_session")
+    rows.loc[(rows["transcript"] == "main") & (rows["position"] == 16), "is_human_turn"] = False
+    assert propose(rows) == Proposal([3, 17], [7, 18, 19])
+    # Ending on an agent message makes it a delivery.
+    cut = _rows("claude_code_session_fields")
+    assert propose(cut[cut["position"] <= 6]) == Proposal([1, 6], [3])
+
+
+def _shortlist(tmp_path: Path, ids: list[str]) -> Path:
+    path = tmp_path / "sampling" / "calibration_shortlist.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        {
+            "session_id": ids,
+            "prompt_count": [2, 3, 6, 12, 40, 2],
+            "tercile": [1, 1, 2, 3, 3, 1],
+            "oversold": [True, False, True, False, False, True],
+            "severe": [False] * 6,
+            "permission_rejection": [False, True, False, False, False, False],
+            "subagent": [False, False, False, True, False, False],
+            "docent_url": ["https://docent.example/judge-reading"] * 6,
+        }
+    ).to_csv(path, index=False)
+    return path
+
+
+def test_coverage_check_names_what_is_missing(tmp_path):
+    shortlist = load_shortlist(_shortlist(tmp_path, ["s1", "s2", "s3", "s4", "s5", "s6"]))
+
+    def check(ids):
+        return unmet(shortlist[shortlist["session_id"].isin(ids)])
+
+    assert check(["s1", "s2", "s3", "s4", "s5"]) == []
+    assert check(["s1", "s2", "s4", "s5", "s6"]) == ["a session in length tercile 2"]
+    assert check(["s2", "s4", "s5", "s6"]) == [
+        "5 sessions (4 picked)",
+        "at least 2 overselling-flagged sessions (1 picked)",
+        "a session in length tercile 2",
+    ]
+
+
+def test_saving_the_pick(tmp_path):
+    shortlist = load_shortlist(_shortlist(tmp_path, ["s1", "s2", "s3", "s4", "s5", "s6"]))
+    reasons = {sid: f"Covers {sid}\nand more" for sid in ["s5", "s1", "s2", "s3", "s4"]}
+    path = tmp_path / "calibration_pick.csv"
+
+    assert save_pick(shortlist, {**reasons, "s5": " "}, path) == [
+        "a one-line reason for each pick (1 missing)"
+    ]
+    assert not path.exists()
+    assert save_pick(shortlist, reasons, path) == []
+    saved = pd.read_csv(path)
+    assert list(saved.columns) == ["session_id", "reason"]
+    assert list(saved["session_id"]) == ["s1", "s2", "s3", "s4", "s5"]  # shortlist order
+    assert saved["reason"][0] == "Covers s1 and more"  # one line
+
+
+def _message(page: str, ref: str) -> str:
+    """The HTML of one message on a session page, by its reference."""
+    transcript, position = ref.split(":")
+    match = re.search(
+        rf'<div class="msg [a-z]+" id="{transcript}-{position}">.*?(?=<div class="msg |$)',
+        page,
+        re.S,
+    )
+    assert match, ref
+    return match.group(0)
+
+
+@pytest.fixture
+def client(tmp_path):
+    messages = tmp_path / "intermediate" / "messages"
+    messages.mkdir(parents=True)
+    for name in SESSIONS:
+        _rows(name).to_parquet(messages / f"{name}.parquet", index=False)
+    shortlist = _shortlist(tmp_path, [*SESSIONS, "s4", "s5", "s6"])
+    return TestClient(create_app(tmp_path / "intermediate", shortlist))
+
+
+def test_session_page(client):
+    session = client.get("/session/claude_code_session").text
+    assert "main:0" in session and "main:19" in session
+    assert "proposed delivery" in _message(session, "main:3")
+    assert "proposed move-on" in _message(session, "main:7")
+    assert "interrupt" in _message(session, "main:6")
+    assert "tool error" in _message(session, "main:5")
+    assert 'href="#main-7"' in session  # the human-turn outline
+
+    fields = client.get("/session/claude_code_session_fields").text
+    assert "permission rejected" in fields
+
+    subagents = client.get("/session/claude_code_subagents").text
+    # Folded under the call that started it, a nested run inside its parent's run.
+    assert subagents.index('<details class=subagent id="subagent-1">') > subagents.index("main:1")
+    assert subagents.index('id="subagent-1"') < subagents.index('id="subagent-3"')
+    assert "subagent-1:0" in subagents
+    assert client.get("/session/not-converted").status_code == 404
+
+
+def test_shortlist_page_and_pick(client, tmp_path):
+    page = client.get("/").text
+    assert "claude_code_session" in page
+    assert "docent.example" not in page and "severe" not in page.lower()  # no judge output
+
+    ids = [*SESSIONS, "s4", "s5"]
+    assert client.post("/coverage", json={"session_ids": ids}).json() == {"unmet": []}
+    refused = client.post("/pick", json={"picks": [{"session_id": sid} for sid in ids[:4]]})
+    assert refused.status_code == 422
+    assert "5 sessions (4 picked)" in refused.json()["missing"]
+    saved = client.post("/pick", json={"picks": [{"session_id": s, "reason": "r"} for s in ids]})
+    assert saved.status_code == 200
+    assert (tmp_path / "sampling" / "calibration_pick.csv").exists()
