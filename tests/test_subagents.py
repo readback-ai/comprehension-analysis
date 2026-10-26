@@ -96,3 +96,30 @@ def test_docent_transcripts_link_to_the_block_that_started_them():
     }
     assert run.transcripts[1].messages[0].content == "Find where retries are configured"
     assert str(run.transcripts[3].created_at) == "2026-02-03 11:00:04.100000+00:00"
+
+
+def test_older_sidechain_runs_become_subagent_transcripts():
+    def entry(uuid, parent, rtype, content, sidechain=False, **message):
+        record = {"type": rtype, "uuid": uuid, "parentUuid": parent, "isSidechain": sidechain}
+        record["timestamp"] = f"2025-09-01T10:00:0{uuid[-1]}Z"
+        record["message"] = {"role": rtype, "content": content, **message}
+        return record
+
+    call = {"type": "tool_use", "id": "toolu_T", "name": "Task", "input": {"prompt": "Find it"}}
+    records = [
+        entry("m1", None, "user", "Where is the config loaded?"),
+        entry("m2", "m1", "assistant", [call], id="msg_1", model=SONNET),
+        entry("s3", None, "user", "Find it", sidechain=True),  # the chain starts at the prompt
+        entry("s4", "s3", "assistant", "In settings.py.", True, id="msg_2", model=SONNET),
+        entry("m5", "m2", "user", [{"type": "tool_result", "tool_use_id": "toolu_T"}]),
+    ]
+    rows, skipped = session_rows(list(enumerate(records, 1)))
+    sub = _transcript(rows, "subagent-1")
+
+    assert [(row["kind"], row["text"]) for row in sub] == [
+        ("subagent_prompt", "Find it"),
+        ("response", "In settings.py."),
+    ]
+    assert {row["parent_tool_use_id"] for row in sub} == {"toolu_T"}
+    assert not any(row["is_human_turn"] for row in sub)
+    assert skipped["quirk: sidechain entry"] == 2
