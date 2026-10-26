@@ -1,0 +1,346 @@
+"""Turn a raw Claude Code transcript (SWE-chat's JSONL) into one row per message.
+
+docs/intermediate-format.md describes the rows. This module does no I/O beyond reading the
+transcript file, so the rules below can be tested on small fixtures:
+
+- Each API response is one message. Claude Code writes one entry per content block, so
+  assistant entries that share a `message.id` merge into one row, placed where the first one
+  appears; tool results that arrive between the parts follow it.
+- A human turn is a top-level user entry the human typed (spec §3). Tool results, subagent
+  relays, interrupt notices, and text the agent product injects (skill bodies, caveats,
+  compaction summaries, plan approvals, task notifications, Conductor instructions) are not.
+  Every user row records its `kind`; HUMAN_TURN_KINDS says which kinds are human turns.
+- Each row carries its attributed model (spec §10, Model attribution). An assistant row takes
+  its own model; any other row takes the model of the nearest earlier assistant row. A
+  `<synthetic>` message is never attributed: it and the rows after it take the nearest
+  earlier real model.
+
+Each subagent run becomes its own transcript, `subagent-N`, numbered in order of first
+appearance (spec §10, Ingest path). In this release a subagent's messages arrive as `progress`
+records (`agent_progress`) whose `parentToolUseID` names the tool call that launched the run;
+the run's first message is the prompt that call sent. A run launched by a call inside another
+subagent is linked to that call the same way. Subagent rows are never human turns. Sidechain
+entries (an older way of logging subagents) are left out and counted, as are system records,
+snapshots and queue bookkeeping, which are not messages.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+MAIN_TRANSCRIPT = "main"
+SYNTHETIC_MODEL = "<synthetic>"
+# The tool result Claude Code writes when the human declines a permission prompt. Denials by
+# settings or hooks ("Permission to use … has been denied") are not the human's and don't match.
+PERMISSION_REJECTION = "The user doesn't want to proceed with this tool use"
+
+# User-row kinds that count as human turns. The rest are injected or not typed by the human.
+HUMAN_TURN_KINDS = frozenset({"prompt", "slash_command", "bash_input", "queued_prompt"})
+
+# Injected wrappers recognized by their leading tag.
+_LEADING_TAG_KINDS = {
+    "<command-name>": "slash_command",
+    "<command-message>": "slash_command",
+    "<command-args>": "slash_command",
+    "<bash-input>": "bash_input",
+    "<local-command-caveat>": "command_output",
+    "<local-command-stdout>": "command_output",
+    "<local-command-stderr>": "command_output",
+    "<bash-stdout>": "command_output",
+    "<bash-stderr>": "command_output",
+    "<task-notification>": "task_notification",
+    "<system_instruction>": "system_instruction",
+    "<system-instruction>": "system_instruction",
+}
+_LEADING_TAG = re.compile(r"<[A-Za-z_-]+>")
+# Editor context an IDE extension adds to a prompt; a prompt that is only this is injected.
+_IDE_CONTEXT = re.compile(r"<(ide_[a-z_]+)>.*?</\1>", re.DOTALL)
+
+ROW_COLUMNS = [
+    "transcript",
+    "position",
+    "role",
+    "kind",
+    "is_human_turn",
+    "is_interrupt",
+    "timestamp",
+    "model",
+    "is_synthetic",
+    "attributed_model",
+    "api_message_id",
+    "text",
+    "reasoning",
+    "tool_calls",
+    "tool_use_id",
+    "tool_name",
+    "is_error",
+    "is_permission_rejection",
+    "tool_interrupted",
+    "permission_mode",
+    "parent_tool_use_id",
+    "agent_id",
+    "source_lines",
+]
+
+
+def read_records(path: Path) -> list[tuple[int, dict[str, Any]]]:
+    """Parse a JSONL transcript into (line number, record) pairs, skipping blank lines."""
+    records = []
+    with path.open(encoding="utf-8") as f:
+        for line_no, line in enumerate(f, 1):
+            if line.strip():
+                records.append((line_no, json.loads(line)))
+    return records
+
+
+def classify_user_text(text: str, record: dict[str, Any]) -> str:
+    """The kind of a user entry that is not a tool result."""
+    stripped = text.lstrip()
+    if record.get("isCompactSummary") or stripped.startswith(
+        "This session is being continued from a previous conversation"
+    ):
+        return "compact_summary"
+    if stripped.startswith("[Request interrupted by user"):
+        return "interrupt"
+    if record.get("isMeta"):
+        if record.get("sourceToolUseID") or stripped.startswith("Base directory for this skill"):
+            return "skill_body"
+        return "injected"
+    match = _LEADING_TAG.match(stripped)
+    if match and match.group(0) in _LEADING_TAG_KINDS:
+        return _LEADING_TAG_KINDS[match.group(0)]
+    if stripped.startswith("Implement the following plan:"):
+        return "plan_approval"
+    if not _IDE_CONTEXT.sub("", stripped).strip():
+        return "injected"
+    return "prompt"
+
+
+def session_rows(records: list[tuple[int, dict[str, Any]]]) -> tuple[list[dict], Counter]:
+    """Rows for every transcript in a session, plus counts of the records left out.
+
+    The main transcript's rows come first, then each subagent transcript's, in order of first
+    appearance. Positions count from 0 within each transcript.
+    """
+    tool_names: dict[str, str] = {}
+    main = _Transcript(MAIN_TRANSCRIPT)
+    subagents: dict[str | None, _Transcript] = {}
+    skipped: Counter = Counter()
+
+    for line_no, record in records:
+        rtype = record.get("type")
+        data = record.get("data") or {}
+        if record.get("isSidechain"):
+            skipped["sidechain"] += 1
+        elif rtype == "progress" and data.get("type") == "agent_progress":
+            parent = record.get("parentToolUseID")
+            if parent not in subagents:
+                subagents[parent] = _Transcript(
+                    f"subagent-{len(subagents) + 1}", parent, data.get("agentId")
+                )
+            message = data.get("message") or {}
+            entry = {**message, "timestamp": message.get("timestamp") or record.get("timestamp")}
+            subagents[parent].add(line_no, entry, tool_names)
+        elif rtype in ("assistant", "user"):
+            if not main.add(line_no, record, tool_names):
+                skipped["empty user entry"] += 1
+        elif (
+            rtype == "attachment"
+            and (record.get("attachment") or {}).get("type") == "queued_command"
+        ):
+            main.add_queued_command(line_no, record)
+        else:
+            skipped[rtype or "untyped"] += 1
+
+    rows = main.finish(parent_model=None)
+    call_rows = _call_rows(rows)
+    for sub in subagents.values():
+        parent_row = call_rows.get(sub.parent_tool_use_id)
+        sub_rows = sub.finish(parent_model=parent_row["attributed_model"] if parent_row else None)
+        call_rows.update(_call_rows(sub_rows))
+        rows += sub_rows
+    return rows, skipped
+
+
+def main_transcript_rows(records: list[tuple[int, dict[str, Any]]]) -> tuple[list[dict], Counter]:
+    """Rows for the main transcript only, plus counts of the records left out."""
+    rows, skipped = session_rows(records)
+    return [row for row in rows if row["transcript"] == MAIN_TRANSCRIPT], skipped
+
+
+class _Transcript:
+    """Rows for one transcript, built entry by entry."""
+
+    def __init__(self, name: str, parent_tool_use_id: str | None = None, agent_id=None):
+        self.name = name
+        self.parent_tool_use_id = parent_tool_use_id
+        self.agent_id = agent_id
+        self.is_subagent = name != MAIN_TRANSCRIPT
+        self.rows: list[dict] = []
+        self.by_message_id: dict[str, dict] = {}
+
+    def add(self, line_no: int, entry: dict[str, Any], tool_names: dict[str, str]) -> bool:
+        """Add a user or assistant entry. False if it was an empty user entry."""
+        if entry.get("type") == "assistant":
+            self._add_assistant(line_no, entry, tool_names)
+            return True
+        if entry.get("type") == "user":
+            return self._add_user(line_no, entry, tool_names)
+        return True
+
+    def finish(self, parent_model: str | None) -> list[dict]:
+        """Number the rows and attribute models (spec §10).
+
+        An assistant row takes its own model; any other row takes the nearest earlier real
+        model in this transcript. A subagent's rows before its first real model (its prompt)
+        take the model of the main-loop row that launched it.
+        """
+        last_real = parent_model
+        for position, row in enumerate(self.rows):
+            row["position"] = position
+            if row["role"] == "assistant" and row["model"] and not row["is_synthetic"]:
+                last_real = row["model"]
+            row["attributed_model"] = last_real
+        return self.rows
+
+    def _row(self, role: str, kind: str, line_no: int, entry: dict[str, Any]) -> dict:
+        row = {
+            "transcript": self.name,
+            "position": None,
+            "role": role,
+            "kind": kind,
+            "is_human_turn": False,
+            "is_interrupt": False,
+            "timestamp": entry.get("timestamp"),
+            "model": None,
+            "is_synthetic": False,
+            "attributed_model": None,
+            "api_message_id": None,
+            "text": "",
+            "reasoning": None,
+            "tool_calls": None,
+            "tool_use_id": None,
+            "tool_name": None,
+            "is_error": None,
+            "is_permission_rejection": False,
+            "tool_interrupted": None,
+            "permission_mode": entry.get("permissionMode"),
+            "parent_tool_use_id": self.parent_tool_use_id,
+            "agent_id": self.agent_id,
+            "source_lines": [line_no],
+        }
+        self.rows.append(row)
+        return row
+
+    def _add_assistant(self, line_no, entry, tool_names) -> None:
+        message = entry.get("message") or {}
+        message_id = message.get("id")
+        row = self.by_message_id.get(message_id) if message_id else None
+        if row is None:
+            row = self._row("assistant", "response", line_no, entry)
+            row["model"] = message.get("model")
+            row["is_synthetic"] = row["model"] == SYNTHETIC_MODEL
+            row["api_message_id"] = message_id
+            row["tool_calls"] = []
+            if message_id:
+                self.by_message_id[message_id] = row
+        else:
+            row["source_lines"].append(line_no)
+
+        content = message.get("content")
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
+            btype = block.get("type")
+            if btype == "text" and block.get("text"):
+                row["text"] = _join(row["text"], block["text"])
+            elif btype == "thinking" and block.get("thinking"):
+                row["reasoning"] = _join(row["reasoning"], block["thinking"])
+            elif btype == "tool_use":
+                call = {key: block.get(key) for key in ("id", "name", "input")}
+                row["tool_calls"].append(call)
+                tool_names[call["id"]] = call["name"]
+
+    def _add_user(self, line_no, entry, tool_names) -> bool:
+        content = (entry.get("message") or {}).get("content")
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
+        blocks = [b for b in blocks if isinstance(b, dict)]
+        texts = [b.get("text") or "" for b in blocks if b.get("type") == "text"]
+        images = sum(1 for b in blocks if b.get("type") == "image")
+        tool_results = [b for b in blocks if b.get("type") == "tool_result"]
+
+        for block in tool_results:
+            row = self._row("tool", "tool_result", line_no, entry)
+            row["tool_use_id"] = block.get("tool_use_id")
+            row["tool_name"] = tool_names.get(row["tool_use_id"])
+            row["text"] = _tool_result_text(block.get("content"))
+            row["is_error"] = block.get("is_error")  # None when the log leaves it out
+            row["is_permission_rejection"] = row["text"].startswith(PERMISSION_REJECTION)
+            result = entry.get("toolUseResult")
+            if isinstance(result, dict) and isinstance(result.get("interrupted"), bool):
+                row["tool_interrupted"] = result["interrupted"]
+        if tool_results:
+            # Text riding along with tool results is the agent product's (e.g. "Tool loaded.").
+            if any(t.strip() for t in texts):
+                self._row("user", "injected", line_no, entry)["text"] = "\n".join(texts)
+            return True
+
+        text = "\n".join(texts + ["[image]"] * images)
+        if not text.strip():
+            return False
+        if self.is_subagent and not self.rows:
+            kind = "subagent_prompt"  # the prompt the launching call sent
+        else:
+            kind = classify_user_text("\n".join(texts) or text, entry)
+        row = self._row("user", kind, line_no, entry)
+        row["text"] = text
+        row["is_human_turn"] = kind in HUMAN_TURN_KINDS and not self.is_subagent
+        row["is_interrupt"] = kind == "interrupt"
+        return True
+
+    def add_queued_command(self, line_no, record) -> None:
+        """A message delivered mid-turn as an attachment: a queued prompt or a notification."""
+        attachment = record["attachment"]
+        prompt = attachment.get("prompt")
+        if isinstance(prompt, list):
+            prompt = "\n".join(b.get("text") or "" for b in prompt if isinstance(b, dict))
+        mode = attachment.get("commandMode")
+        kind = {"prompt": "queued_prompt", "task-notification": "task_notification"}.get(
+            mode, "injected"
+        )
+        row = self._row("user", kind, line_no, record)
+        row["text"] = prompt or ""
+        row["is_human_turn"] = kind in HUMAN_TURN_KINDS
+
+
+def _call_rows(rows: list[dict]) -> dict[str, dict]:
+    """Each tool call's ID, mapped to the assistant row that made it."""
+    return {
+        call["id"]: row
+        for row in rows
+        if row["role"] == "assistant"
+        for call in row["tool_calls"] or []
+        if call.get("id")
+    }
+
+
+def _tool_result_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    parts = []
+    for block in content or []:
+        if isinstance(block, dict):
+            if block.get("type") == "text":
+                parts.append(block.get("text") or "")
+            elif block.get("type") == "image":
+                parts.append("[image]")
+    return "\n".join(parts)
+
+
+def _join(existing: str | None, new: str) -> str:
+    return f"{existing}\n\n{new}" if existing else new

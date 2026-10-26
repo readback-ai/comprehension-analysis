@@ -4,13 +4,13 @@ How to get from "just joined" to picking up your first ticket or rating your fir
 
 ## 1. Sign the contributor agreement
 
-Before you submit anything (code, prompts, labels, documents, issues or review comments), sign the Project Elephant Individual Contributor Assignment Agreement. [`legal/CONTRIBUTOR_AGREEMENT.md`](legal/CONTRIBUTOR_AGREEMENT.md) explains what it does and how to sign. Students and employees: check your institution's IP policy first. [`CONTRIBUTING.md`](CONTRIBUTING.md) has the licensing rules.
+Before you submit anything (code, prompts, labels, documents, issues or review comments), sign the Readback Labs Individual Contributor Assignment Agreement. [`legal/CONTRIBUTOR_AGREEMENT.md`](legal/CONTRIBUTOR_AGREEMENT.md) explains what it does and how to sign. Students and employees: check your institution's IP policy first. [`CONTRIBUTING.md`](CONTRIBUTING.md) has the licensing rules.
 
 ## 2. Get access
 
 Ask the PI for:
 
-- **GitHub:** collaborator access to rbodkin/comprehension-analysis. The repository is private and unreleased; don't copy or share any part of it outside the Project.
+- **GitHub:** collaborator access to readback-ai/comprehension-analysis. The repository is private and unreleased; don't copy or share any part of it outside Readback Labs.
 - **Docent:** access to the project's collections. Raters label in a separate rater collection that has no judge readings.
 - **Keys:** the API keys you need, for your local `.env`.
 
@@ -28,7 +28,7 @@ These rules apply to everything you do in the project, including agent sessions 
 **Clone and worktrees.** Many people and agent sessions work at once, so give each piece of work its own git worktree:
 
 ```sh
-git clone --bare https://github.com/rbodkin/comprehension-analysis.git comprehension-analysis/.bare
+git clone --bare https://github.com/readback-ai/comprehension-analysis.git comprehension-analysis/.bare
 cd comprehension-analysis
 echo "gitdir: ./.bare" > .git
 git config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"
@@ -40,7 +40,7 @@ git worktree add main main
 - Never switch the branch of an existing worktree; another session may be using it.
 - Remove a worktree once its branch is merged: `git worktree remove <dir>`, then `git branch -D <branch>`.
 
-**Python environment and data.** The "Repo scaffold" ticket sets up the package, tests, lint, `.env` handling and data paths. Once it lands, its README section is the setup guide, with a smoke test that reads the pinned SWE-chat release and checks the Docent connection. Until then, the one fixed input is the dataset: SWE-chat on Hugging Face, pinned to revision `f66cca95`. Every count and result is reported against that revision.
+**Python environment and data.** The "Repo scaffold" ticket sets up the package, tests, lint, `.env` handling and data paths. Once it lands, its README section is the setup guide, ending with a check that converts one session from the pinned SWE-chat release and uploads it to Docent. Until then, the one fixed input is the dataset: SWE-chat on Hugging Face, pinned to revision `f66cca95`. Every count and result is reported against that revision.
 
 **Claude Code.** Contributors work with Claude Code. The repo's `AGENTS.md` and `docs/agents/` configure the issue tracker, triage labels and domain docs for agent sessions, and `.claude/settings.json` enables the skills the project uses.
 
@@ -50,7 +50,7 @@ In this order:
 
 1. [`GLOSSARY.md`](GLOSSARY.md) for the project's vocabulary. Use these terms in issues, PRs and code.
 2. [`comprehension-metrics-spec.md`](comprehension-metrics-spec.md): sections 1–7 for what is measured and how it is validated, then section 10 for the decisions behind it.
-3. The map, [Wayfinder: comprehension metrics spec v0.1 to build-ready v1.0](https://github.com/rbodkin/comprehension-analysis/issues/2): its Notes for how the project runs, and Decisions so far for links to each decision's full discussion.
+3. The map, [Wayfinder: comprehension metrics spec v0.1 to build-ready v1.0](https://github.com/readback-ai/comprehension-analysis/issues/2): its Notes for how the project runs, and Decisions so far for links to each decision's full discussion.
 4. [`docent-assessment.md`](docent-assessment.md) for why the project uses Docent and what it can and can't do.
 
 ## 6. Pick up a ticket

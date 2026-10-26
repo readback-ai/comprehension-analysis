@@ -34,15 +34,11 @@ def fetch_sessions_parquet(settings: Settings) -> Path:
     return Path(path)
 
 
-def read_agent_labels(sessions_parquet: Path) -> pd.Series:
-    """One agent label per session. Reads only that column, so no identifiers are loaded."""
-    return pd.read_parquet(sessions_parquet, columns=["agent"])["agent"]
+def labelled_claude_code_sessions(settings: Settings) -> list[str]:
+    """Session IDs whose SWE-chat agent label is exactly "Claude Code", sorted.
 
-
-def count_labelled_claude_code(agent_labels: pd.Series) -> int:
-    """Number of sessions whose SWE-chat agent label is exactly "Claude Code".
-
-    The label is noisy. Spec §3 identifies a Claude Code session by its transcript format, and
-    the converter applies that rule; this count is the dataset's own label, for the smoke test.
+    The label is noisy. Spec §3 identifies a Claude Code session by its transcript format;
+    the full-release run (#68) reconciles the two.
     """
-    return int((agent_labels == CLAUDE_CODE_LABEL).sum())
+    sessions = pd.read_parquet(fetch_sessions_parquet(settings), columns=["session_id", "agent"])
+    return sorted(sessions.loc[sessions["agent"] == CLAUDE_CODE_LABEL, "session_id"])

@@ -1,0 +1,111 @@
+"""Session fields (spec §3 and §4's session-level descriptors): one row per session.
+
+Built from the session's intermediate rows and SWE-chat's checkpoints table. Counts come from
+the main transcript. Rows are already one per API response, so each response counts once.
+A field SWE-chat doesn't carry is left empty, not defaulted: human turns logged without a
+permission mode are counted apart from the mix, and without the checkpoints table the commit
+links are empty rather than zero.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+from typing import Any
+
+import pandas as pd
+
+from comprehension_analysis.claude_code import MAIN_TRANSCRIPT
+
+SESSION_COLUMNS = [
+    "session_id",
+    "qualifies",
+    "first_agent_action",
+    "human_turns",
+    "human_turns_after_first_action",
+    "messages",
+    "agent_messages",
+    "agent_actions",
+    "subagent_runs",
+    "started_at",
+    "ended_at",
+    "models",
+    "permission_mode_mix",
+    "human_turns_without_permission_mode",
+    "permission_rejections",
+    "interrupts",
+    "tool_errors",
+    "tool_results_without_error_flag",
+    "pr_links",
+    "checkpoints",
+    "commit_shas",
+]
+
+
+def commit_links(checkpoints: pd.DataFrame) -> dict[str, tuple[list[str], list[str]]]:
+    """Each session's checkpoints and commits, from checkpoints.parquet.
+
+    A checkpoint lists the sessions it belongs to (`session_pks`) and the commits it saved
+    (`commit_shas`), both as JSON lists.
+    """
+    links: dict[str, tuple[set, set]] = defaultdict(lambda: (set(), set()))
+    for checkpoint, sessions, shas in zip(
+        checkpoints["checkpoint_pk"],
+        checkpoints["session_pks"],
+        checkpoints["commit_shas"],
+        strict=True,
+    ):
+        for session_id in json.loads(sessions):
+            linked_checkpoints, linked_commits = links[session_id]
+            linked_checkpoints.add(checkpoint)
+            linked_commits.update(json.loads(shas))
+    return {sid: (sorted(cps), sorted(shas)) for sid, (cps, shas) in links.items()}
+
+
+def session_fields(
+    session_id: str,
+    rows: pd.DataFrame,
+    skipped: dict[str, int],
+    links: dict[str, tuple[list[str], list[str]]] | None,
+) -> dict[str, Any]:
+    """One session's fields. `links` is commit_links() output, or None without the table."""
+    main = rows[rows["transcript"] == MAIN_TRANSCRIPT]
+    agent = main[main["role"] == "assistant"]
+    tools = main[main["role"] == "tool"]
+    calls = agent["tool_calls"].map(lambda calls: len(json.loads(calls)) if _present(calls) else 0)
+    actions = agent.loc[calls > 0, "position"]
+    first_action = int(actions.min()) if len(actions) else None
+    human = main[main["is_human_turn"]]
+    after = human[human["position"] > first_action] if first_action is not None else human[:0]
+    real = agent.loc[~agent["is_synthetic"], "model"].dropna()
+    modes = human["permission_mode"].dropna()
+    checkpoints, commits = (None, None) if links is None else links.get(session_id, ([], []))
+    subagents = rows.loc[rows["transcript"] != MAIN_TRANSCRIPT, "transcript"]
+
+    return {
+        "session_id": session_id,
+        "qualifies": len(after) > 0,
+        "first_agent_action": first_action,
+        "human_turns": len(human),
+        "human_turns_after_first_action": len(after),
+        "messages": len(rows),
+        "agent_messages": int((~agent["is_synthetic"]).sum()),
+        "agent_actions": int(calls.sum()),
+        "subagent_runs": int(subagents.nunique()),
+        "started_at": main["timestamp"].min(),
+        "ended_at": main["timestamp"].max(),
+        "models": list(real.value_counts().index),
+        "permission_mode_mix": json.dumps(modes.value_counts().to_dict(), sort_keys=True),
+        "human_turns_without_permission_mode": int(human["permission_mode"].isna().sum()),
+        "permission_rejections": int(tools["is_permission_rejection"].sum()),
+        "interrupts": int(main["is_interrupt"].sum()),
+        "tool_errors": int((tools["is_error"] == True).sum()),  # noqa: E712 (nullable boolean)
+        "tool_results_without_error_flag": int(tools["is_error"].isna().sum()),
+        "pr_links": int(skipped.get("pr-link", 0)),
+        "checkpoints": checkpoints,
+        "commit_shas": commits,
+    }
+
+
+def _present(value: Any) -> bool:
+    return isinstance(value, str) and value != ""
