@@ -11,7 +11,8 @@ Before you submit anything (code, prompts, labels, documents, issues or review c
 Ask the PI for:
 
 - **GitHub:** collaborator access to readback-ai/comprehension-analysis. The repository is private and unreleased; don't copy or share any part of it outside Readback Labs.
-- **Docent:** access to the project's collections. Raters label in a separate rater collection that has no judge readings.
+- **Docent:** access to the project's collections, for judge readings and replication runs.
+- **Rater tool:** a login, if you'll rate. Raters label in our own rater tool, which shows no judge output.
 - **Keys:** the API keys you need, for your local `.env`.
 
 ## 3. Handle data and secrets safely
@@ -78,4 +79,4 @@ All contributors are raters. Each session in the pilot and the full sample is la
 - **Disagreements.** In the pilot, a session's two raters resolve their disagreements together, and the PI decides when they can't agree. In the full sample, disagreements are adjudicated blind.
 - **Rater check.** After the pilot, each rater's labels are scored against the adjudicated labels. A rater below 0.5 re-reads the codebook and retests on 3 sessions; below 0.5 again, they stop rating (spec section 6).
 
-The codebook and the queue tooling are still being built (the "Codebook v0" and "Docent rater prototype" tickets). Once they land, this section will link to them.
+The codebook and the queue tooling are still being built (the "Codebook v0" and "Rater tool" tickets). Once they land, this section will link to them.
