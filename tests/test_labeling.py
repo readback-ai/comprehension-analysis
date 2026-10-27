@@ -174,7 +174,16 @@ def test_claims_are_released_after_a_week_without_pass_1(tmp_path):
 def test_queue_file(tmp_path):
     path = tmp_path / "rating_queue.csv"
     path.write_text("session_id,calibration\nb,false\nc,true\na,FALSE\n")
-    assert load_queue(path) == RatingQueue(("b", "a"), ("c",))
+    queue = load_queue(path)
+    assert (queue.order, queue.calibration) == (("b", "a"), ("c",))
+    assert [queue.sample(sid) for sid in "abc"] == ["pilot", "pilot", "calibration"]
+
+    path.write_text("session_id,calibration,sample\nb,false,full\nc,true,\na,false,pilot\n")
+    queue = load_queue(path)
+    assert (queue.blind("b"), queue.blind("a"), queue.sample("c")) == (True, False, "calibration")
+    path.write_text("session_id,sample\na,both\n")
+    with pytest.raises(ValueError, match="pilot or full"):
+        load_queue(path)
 
 
 def test_labeling_needs_a_rater(client):
@@ -227,7 +236,7 @@ def test_two_raters_label_blind(client):
     assert "ben" not in client.get("/label/s1", headers=_as("ana")).text
     # Until both finish pass 1, nobody sees the two side by side.
     _finish(client, "ana", "s1", 1)
-    assert "Nothing to agree yet" in client.get("/agree/s1", headers=_as("ana")).text
+    assert "Nothing to adjudicate yet" in client.get("/agree/s1", headers=_as("ana")).text
     assert "waiting for the second rater" in client.get("/label/s1", headers=_as("ana")).text
 
 
@@ -267,12 +276,11 @@ def test_boundaries_are_agreed_with_reasons_then_pass_2_opens(client, tmp_path):
     )
 
     page = client.get("/agree/s1", headers=_as("ron")).text
-    assert "ana: no · ben: yes" in page and "raters ana and ben" in page
+    assert "ana: no · ben: yes" in page and "Raters ana and ben" in page
     assert _decide(client, "ron", "main:8", "delivery", True, " ").status_code == 422
     assert _decide(client, "ron", "main:3", "delivery", True, "x").status_code == 422  # agreed
-    assert _decide(client, "ron", "main:8", "delivery", True, "Summarizes the change").json() == {
-        "undecided": 1
-    }
+    decided = _decide(client, "ron", "main:8", "delivery", True, "Summarizes the change")
+    assert decided.json()["undecided"] == 1
     assert _label(client, "ana", "s1", "m1", "main:8", "acceptance").status_code == 409
     _decide(client, "ron", "main:19", "move_on", False, "Same task: it opens the file to check")
 

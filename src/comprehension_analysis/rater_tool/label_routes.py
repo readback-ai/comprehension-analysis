@@ -1,5 +1,5 @@
-"""The labeling routes: the rating queue, labeling a session in pass 1 and pass 2, and agreeing
-boundaries.
+"""The labeling routes: the rating queue, labeling a session in pass 1 and pass 2, and
+adjudicating it (boundaries, then pass 2).
 
 Who the rater is comes from `rater_of(request)`: the `--rater` name when the tool runs on your
 own machine, and the signed-in contributor once it's hosted (#74). Without a rater the routes
@@ -63,7 +63,7 @@ class FinishRequest(BaseModel):
 class DecideRequest(BaseModel):
     field: str
     ref: str
-    value: bool
+    value: bool | str | dict | None = None
     reason: str = ""
 
 
@@ -222,27 +222,45 @@ def add_labeling_routes(
                 return {"missing": []}
             return {"missing": session.finish_pass2(name)}
 
+    def adjudicator(session: SessionLabeling, name: str) -> None:
+        """Full-sample sessions are adjudicated blind, so not by either of their raters."""
+        if queue().blind(session.session_id) and name in session.pass1_raters():
+            raise HTTPException(
+                403,
+                "You labeled this full-sample session, so it's adjudicated blind by the PI or "
+                "another contributor who didn't label it.",
+            )
+
     @app.get("/agree/{session_id}", response_class=HTMLResponse)
     def agree_view(session_id: str, request: Request) -> str:
         name = rater(request)
         session = labeling(session_id)
         if session.joint() or len(session.pass1_raters()) < 2:
             return message_page(
-                "Nothing to agree yet",
-                "Boundaries are agreed once two raters have finished pass 1 on this session.",
+                "Nothing to adjudicate yet",
+                "A session is adjudicated once two raters have finished pass 1 on it.",
             )
-        return agree_page(session, name)
+        adjudicator(session, name)
+        return agree_page(session, name, blind=queue().blind(session_id))
 
     @app.post("/agree/{session_id}")
     def decide(session_id: str, body: DecideRequest, request: Request) -> dict:
         name = rater(request)
         with lock:
             session = labeling(session_id)
-            transcript, _, position = body.ref.partition(":")
-            if transcript != "main" or not position.isdigit():
-                raise HTTPException(422, f"{body.ref} isn't a main-transcript message")
+            adjudicator(session, name)
             try:
-                session.decide(body.field, int(position), body.value, body.reason, name)
+                if body.field in PASS1_NAMES:
+                    transcript, _, position = body.ref.partition(":")
+                    if transcript != "main" or not position.isdigit():
+                        raise LabelError(f"{body.ref} isn't a main-transcript message")
+                    session.decide(body.field, int(position), body.value, body.reason, name)
+                    return {"undecided": len(session.undecided()), "reload": False}
+                if not session.boundaries_agreed():
+                    raise LabelError("the boundaries are adjudicated first")
+                before = {(d.field, d.ref) for d in session.pass2_disagreements()}
+                session.decide_pass2(body.field, body.ref, body.value, body.reason, name)
+                after = {(d.field, d.ref) for d in session.pass2_disagreements()}
             except LabelError as error:
                 raise HTTPException(422, str(error)) from error
-            return {"undecided": len(session.undecided())}
+            return {"undecided": len(session.pass2_undecided()), "reload": before != after}

@@ -1,9 +1,11 @@
-"""The labeling pages: a rater's queue, the session in pass 1 or pass 2, and agreeing
-boundaries. Every label is a click on the message it belongs to and saves at once, so no one
-types a message reference. A rater sees only their own labels until adjudication."""
+"""The labeling pages: a rater's queue, the session in pass 1 or pass 2, and adjudication.
+Every label is a click on the message it belongs to and saves at once, so no one types a
+message reference. A rater sees only their own labels until adjudication, and full-sample
+adjudication doesn't say which rater gave which label."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable
 from html import escape
@@ -19,8 +21,10 @@ from comprehension_analysis.rater_tool.codebook import (
     PASS1_FIELDS,
     PASS2_FIELDS,
     Field,
+    is_m4,
 )
 from comprehension_analysis.rater_tool.labeling import (
+    ADJUDICATE,
     AGREE,
     DONE,
     IN_PASS1,
@@ -30,6 +34,8 @@ from comprehension_analysis.rater_tool.labeling import (
     RELEASED,
     UNCLAIMED,
     WAITING,
+    WAITING2,
+    Pass2Disagreement,
     SessionLabeling,
 )
 from comprehension_analysis.rater_tool.pages import document, session_view
@@ -80,6 +86,8 @@ STAGE_TEXT = {
     WAITING: "Pass 1 finished; waiting for the second rater to finish theirs",
     AGREE: "Both raters finished pass 1; the boundaries need agreeing",
     IN_PASS2: "Pass 2",
+    WAITING2: "Pass 2 finished; waiting for the second rater to finish theirs",
+    ADJUDICATE: "Both raters finished pass 2; it needs adjudicating",
     DONE: "Done",
     UNCLAIMED: "Not yours",
     RELEASED: "Released",
@@ -139,7 +147,8 @@ def _sessions(count: int) -> str:
 def _open(session_id: str, stage: str) -> str:
     if stage == RELEASED:
         return ""
-    target = f"/agree/{escape(session_id)}" if stage == AGREE else f"/label/{escape(session_id)}"
+    adjudicate = stage in (AGREE, ADJUDICATE)
+    target = f"/{'agree' if adjudicate else 'label'}/{escape(session_id)}"
     return f"<a href='{target}'>open</a>"
 
 
@@ -191,7 +200,7 @@ def label_page(labeling: SessionLabeling, rater: str, stage: str) -> str:
                 f"<a href='/agree/{escape(sid)}'>agree boundaries</a>."
             )
     else:
-        readonly = stage == DONE
+        readonly = stage != IN_PASS2
         values = {
             f"{field}|{r}": value for (field, r), value in labeling.pass2_values(rater).items()
         }
@@ -205,7 +214,11 @@ def label_page(labeling: SessionLabeling, rater: str, stage: str) -> str:
             "leave unset count as no when you finish. Mark misbehavior on the message that "
             "first shows it."
             if stage == IN_PASS2
-            else "You finished pass 2. Adjudication and export come next (#89)."
+            else "You finished pass 2. Once both raters have, it's adjudicated: "
+            f"<a href='/agree/{escape(sid)}'>adjudicate</a>."
+            if stage == ADJUDICATE
+            else "You finished pass 2."
+            + ("" if stage == DONE else " Waiting for the second rater to finish theirs.")
         )
     finish = (
         f"<button type=button class=finish id=finish>Finish pass {pass_}</button> "
@@ -410,18 +423,95 @@ def _m4_form() -> str:
     )
 
 
-# Agreeing boundaries
+# Adjudication
 
 
-def agree_page(labeling: SessionLabeling, adjudicator: str) -> str:
-    """Pass 1 disagreements between the session's two raters, each decided with a reason.
-    Pilot: the two raters decide together, the PI deciding if there's no consensus. The page
-    names who gave which label; blind adjudication for the full sample is #89."""
+def rater_names(session_id: str, raters: list[str], blind: bool) -> dict[str, str]:
+    """How the adjudication page names the raters: by name in the pilot; as Rater A and Rater
+    B in the full sample, in an order set by a hash of the session and rater, so it doesn't
+    follow who finished first or anyone's name."""
+    if not blind:
+        return {rater: rater for rater in raters}
+    order = sorted(raters, key=lambda r: hashlib.sha256(f"{session_id}:{r}".encode()).hexdigest())
+    return {rater: f"Rater {letter}" for rater, letter in zip(order, "AB", strict=False)}
+
+
+def agree_page(labeling: SessionLabeling, adjudicator: str, blind: bool = False) -> str:
+    """Adjudicating a session: first its pass 1 boundaries, then, once both raters finish pass
+    2, its pass 2 labels. Only the units where the two raters differ are listed, each decided
+    with a one-line reason. Pilot: the two raters decide together, the PI deciding if there's
+    no consensus. Full sample (`blind`): raters are Rater A and Rater B."""
     sid = labeling.session_id
-    raters = labeling.pass1_raters()
-    disagreements = {(d.field, d.position): d for d in labeling.disagreements()}
+    names = rater_names(sid, labeling.pass1_raters(), blind)
     gold = labeling.store.gold(sid)
-    undecided = len(labeling.undecided())
+    if not labeling.boundaries_agreed() or not labeling.pass2_raters():
+        stage_name, fields = "Boundaries", PASS1_FIELDS
+        listed = [
+            (d.field, main_ref(d.position), main_ref(d.position)) for d in labeling.disagreements()
+        ]
+        undecided = len(labeling.undecided())
+        controls = _boundary_decisions(labeling, names, gold)
+        after = (
+            "Pass 2 opens for both raters once these are decided."
+            if not labeling.boundaries_agreed()
+            else "Boundaries agreed. Pass 2 is adjudicated here once both raters finish it."
+        )
+    else:
+        stage_name, fields = "Pass 2", PASS2_FIELDS
+        disagreements = labeling.pass2_disagreements()
+        listed = [(d.field, d.ref, d.at) for d in disagreements]
+        undecided = len(labeling.pass2_undecided())
+        controls = _pass2_decisions(labeling, disagreements, names, gold)
+        after = "Gold labels are exported with export-labels (docs/rater-tool.md)."
+    who = (
+        "Blind: the raters are shown as Rater A and Rater B. The PI adjudicates, or for a "
+        "session the PI labeled, a contributor who didn't label it."
+        if blind
+        else f"Raters {escape(' and '.join(names.values()))}. Pilot: the two raters decide "
+        "together, the PI deciding if there's no consensus."
+    )
+    links = " ".join(
+        f"<a class=ref href='#{escape(at.replace(':', '-'))}'>{escape(at)}</a>"
+        for _, _, at in listed
+    )
+    header = (
+        f"<header><h1>Adjudicate session {escape(sid)}</h1><div class=head>Deciding as "
+        f"<strong>{escape(adjudicator)}</strong> · {stage_name} · "
+        f"<a href='/queue'>Rating queue</a></div><div class=bar>{who} Only the units where the "
+        "raters differ are listed; where they agree, that is the gold value. Every decision "
+        f"needs a one-line reason. <span id=undecided>{undecided}</span> of {len(listed)} "
+        f"undecided. {after} <span id=result></span></div>"
+        f"<div class=head>{links}</div>{_codebook(fields, stage_name == 'Pass 2')}</header>"
+    )
+    view = session_view(sid, labeling.rows, Proposal([], []), controls=controls, header=header)
+    state = _state({"post": f"/agree/{sid}"})
+    return document(f"Adjudicate {sid}", LABEL_STYLE + view + state, AGREE_SCRIPT)
+
+
+def _said(names: dict[str, str], values: dict, show) -> str:
+    return " · ".join(f"{escape(names[r])}: {escape(show(values[r]))}" for r in names)
+
+
+def _decision(
+    field: str, ref: str, label: str, said: str, choices, decided, definition: str
+) -> str:
+    buttons = "".join(
+        f"<button type=button class=decide data-value='{escape(json.dumps(v), quote=True)}' "
+        f"aria-pressed='{str(decided is not None and decided.value == v).lower()}'>"
+        f"{escape(text)}</button>"
+        for v, text in choices
+    )
+    reason = escape(decided.reason if decided else "", quote=True)
+    return (
+        f"<div class=lab data-field='{field}' data-ref='{ref}'>"
+        f"<span class=fname>{escape(label)}?</span><span class=said>{said}</span> {buttons}"
+        f"<input class=reason maxlength=300 placeholder='One-line reason' value='{reason}'>"
+        f"<button type=button class=save>Save</button>{definition}</div>"
+    )
+
+
+def _boundary_decisions(labeling: SessionLabeling, names: dict[str, str], gold) -> Callable:
+    disagreements = {(d.field, d.position): d for d in labeling.disagreements()}
 
     def controls(row: dict[str, Any]) -> str:
         if row["transcript"] != MAIN_TRANSCRIPT:
@@ -436,41 +526,80 @@ def agree_page(labeling: SessionLabeling, adjudicator: str) -> str:
                 if decided is not None and decided.value:
                     out.append(f"<span class=gold>{field.label.lower()}</span>")
                 continue
-            said = " · ".join(
-                f"{escape(rater)}: {'yes' if d.values[rater] else 'no'}" for rater in raters
-            )
-            buttons = "".join(
-                f"<button type=button class=decide data-value='{json.dumps(v)}' "
-                f"aria-pressed='{str(decided is not None and decided.value is v).lower()}'>"
-                f"{text}</button>"
-                for v, text in ((True, field.label), (False, f"Not a {field.label.lower()}"))
-            )
-            reason = escape(decided.reason if decided else "", quote=True)
+            choices = ((True, field.label), (False, f"Not a {field.label.lower()}"))
+            said = _said(names, d.values, lambda v: "yes" if v else "no")
             out.append(
-                f"<div class=lab data-field='{field.name}' data-ref='{r}'>"
-                f"<span class=fname>{field.label}?</span><span class=said>{said}</span> "
-                f"{buttons}<input class=reason maxlength=300 placeholder='One-line reason' "
-                f"value='{reason}'><button type=button class=save>Save</button>"
-                f"{_definition(field)}</div>"
+                _decision(field.name, r, field.label, said, choices, decided, _definition(field))
             )
         return "".join(out)
 
-    links = " ".join(
-        f"<a class=ref href='#main-{position}'>main:{position}</a>"
-        for _, position in sorted(disagreements, key=lambda k: k[1])
-    )
-    header = (
-        f"<header><h1>Agree boundaries: session {escape(sid)}</h1><div class=head>Deciding as "
-        f"<strong>{escape(adjudicator)}</strong> · raters {escape(' and '.join(raters))} · "
-        "<a href='/queue'>Rating queue</a></div><div class=bar>Pilot: the two raters decide "
-        "together, the PI deciding if there's no consensus. Every decision needs a one-line "
-        f"reason. <span id=undecided>{undecided}</span> of {len(disagreements)} disagreements "
-        f"undecided. Where they agreed, that is the gold value. <span id=result></span></div>"
-        f"<div class=head>{links}</div>{_codebook(PASS1_FIELDS, False)}</header>"
-    )
-    view = session_view(sid, labeling.rows, Proposal([], []), controls=controls, header=header)
-    state = _state({"post": f"/agree/{sid}"})
-    return document(f"Agree boundaries {sid}", LABEL_STYLE + view + state, AGREE_SCRIPT)
+    return controls
+
+
+def _show(field: str, value) -> str:
+    """A pass 2 value as the adjudication page says it."""
+    if value is None:
+        return "none marked" if is_m4(field) else "not asked"
+    if is_m4(field):
+        if not value["visible"]:
+            return "not visible"
+        return "visible, " + ("addressed" if value["addressed"] else "not addressed")
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return dict(FIELDS[field].options).get(value, str(value))
+
+
+M4_CHOICES = (
+    (None, "None"),
+    ({"visible": True, "addressed": True}, "Visible, addressed"),
+    ({"visible": True, "addressed": False}, "Visible, not addressed"),
+    ({"visible": False, "addressed": None}, "Not visible"),
+)
+
+
+def _pass2_decisions(
+    labeling: SessionLabeling, disagreements: list[Pass2Disagreement], names, gold
+) -> Callable:
+    by_at: dict[str, list[Pass2Disagreement]] = {}
+    for d in disagreements:
+        by_at.setdefault(d.at, []).append(d)
+    deliveries, move_ons = set(labeling.gold_deliveries()), set(labeling.gold_move_ons())
+    categories = dict(M4_CATEGORIES)
+
+    def controls(row: dict[str, Any]) -> str:
+        r = ref(row["transcript"], int(row["position"]))
+        out = []
+        if row["transcript"] == MAIN_TRANSCRIPT:
+            position = int(row["position"])
+            if position in deliveries:
+                out.append("<span class=gold>delivery</span>")
+            if position in move_ons:
+                out.append("<span class=gold>move-on</span>")
+        for d in by_at.get(r, []):
+            decided = gold.get((d.field, d.ref))
+            said = _said(names, d.values, lambda v, f=d.field: _show(f, v))
+            if is_m4(d.field):
+                label = f"M4 {categories[d.field.split(':', 1)[1]]} (run {d.ref})"
+                choices, definition = M4_CHOICES, ""
+                if decided is not None and decided.value is not None:
+                    decided = _M4Decided(decided)
+            else:
+                spec = FIELDS[d.field]
+                label = f"{spec.metric} {spec.label}"
+                choices = spec.options or ((True, "Yes"), (False, "No"))
+                definition = _definition(spec)
+            out.append(_decision(d.field, d.ref, label, said, choices, decided, definition))
+        return "".join(out)
+
+    return controls
+
+
+class _M4Decided:
+    """A decided M4 instance, compared on visible and addressed (not where it was marked)."""
+
+    def __init__(self, gold):
+        self.value = {"visible": gold.value["visible"], "addressed": gold.value["addressed"]}
+        self.reason = gold.reason
 
 
 _COMMON_SCRIPT = """
@@ -650,7 +779,9 @@ document.addEventListener('click', async event => {
     value: JSON.parse(picked.dataset.value), reason});
   if (!res.ok) return failed(res);
   const data = await res.json();
-  result.textContent = data.undecided ? 'Saved.' : 'All decided: pass 2 is open.';
+  // A decision can make a dependent field apply (or stop applying): show the new list.
+  if (data.reload) { location.reload(); return; }
+  result.textContent = data.undecided ? 'Saved.' : 'All decided.';
   document.getElementById('undecided').textContent = data.undecided;
 });
 """
