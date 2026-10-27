@@ -37,8 +37,9 @@ overselling-flagged sessions, a permission rejection, a subagent and every lengt
 identifiers) or, if something is missing, says what and writes nothing. Commit the file in a
 normal PR; the pilot draw reads it from there.
 
-**Open** shows a session below the list, so the list stays on the page while you read it;
-open another to switch, or **Close** it. The page's address keeps the open session
+**Open** shows a session in a pane below the list, so the list stays on screen while you
+read it: the list keeps the top third of the screen and the session the rest, each scrolling
+on its own. Open another to switch, or **Close** it. The page's address keeps the open session
 (`/?session=<session_id>`). Cmd-click (Ctrl-click) opens the session on a page of its own
 instead.
 
@@ -50,9 +51,9 @@ session:
   index in it, the same reference labels use.
 - Human turns and agent text in full; reasoning collapsed. Human turns include the input the
   human gives through a tool result (#92): answers to the agent's questions, feedback typed
-  when declining a permission prompt, and plan approvals. They show as human turns, labeled
-  with the tool and the kind (such as `AskUserQuestion · question_answer`), and the outline
-  shows the human's part. Human actions, where the human acted through a tool's prompt
+  when declining a permission prompt, and plan approvals. They show as human turns with a
+  "human turn" badge, labeled with the tool and the kind (such as
+  `AskUserQuestion · question_answer`), and the outline shows the human's part. Human actions, where the human acted through a tool's prompt
   without words (a tool call declined without a word, "Chat about this", an empty answer),
   carry a "human action" badge but are not turns: no move-on, not in the outline.
 - Each tool call on one line (tool name and its main argument), expandable to the full input.

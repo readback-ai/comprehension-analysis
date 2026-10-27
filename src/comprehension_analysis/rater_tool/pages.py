@@ -1,6 +1,6 @@
 """The rater tool's pages: plain HTML with a little CSS, and a few lines of JavaScript on the
-shortlist page, which opens a session in a view below the list. Every value from a session is
-escaped."""
+shortlist page, which opens a session in a pane below the list, both on screen at once. Every
+value from a session is escaped."""
 
 from __future__ import annotations
 
@@ -60,6 +60,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f6f6f6; paddi
 .badge.interrupt, .badge.interrupted { background: #fff1d6; color: #8a5300; }
 .badge.delivery, .badge.move-on { background: #e4ecff; color: #1f4fae; }
 .badge.action { background: #eef3fb; color: #1f4fae; }
+.badge.human { background: #2f6fde; color: #fff; }
 .badge.synthetic { background: #eee; color: #777; }
 .call { font-family: ui-monospace, monospace; font-size: 12px; margin: 2px 0; }
 details.subagent { margin: 6px 0 6px 18px; border: 1px dashed #b9c7b9; padding: 4px 8px; }
@@ -71,10 +72,21 @@ td.id { font-family: ui-monospace, monospace; font-size: 12px; }
 input[type=text] { width: 320px; }
 #coverage li.met { color: #2d6a3e; }
 #coverage li.unmet { color: #9b1c1c; }
-tr.open td { background: #f3f7ff; }
-#viewer { border-top: 2px solid #2f6fde; margin-top: 24px; }
+tr.open td { background: #dbe7ff; }
 #viewer:empty { display: none; }
 #viewer header button { float: right; }
+/* A session open on the shortlist page: the list keeps the top of the screen and the session
+   fills the rest; each scrolls on its own. */
+body.split { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+body.split > header .head { display: none; }
+body.split > #list { flex: none; max-height: 34vh; overflow: auto; padding-bottom: 6px; }
+body.split > #list h2 { font-size: 14px; margin: 8px 0 2px; }
+body.split > #viewer { flex: 1; min-height: 0; display: flex; flex-direction: column;
+  border-top: 2px solid #2f6fde; }
+#viewer > header { flex: none; }
+body.split #viewer > .layout { flex: 1; min-height: 0; }
+body.split #viewer nav.outline { position: static; align-self: stretch; max-height: none; }
+body.split #viewer .layout > main { overflow: auto; }
 @media (max-width: 800px) { .layout { display: block; } nav.outline { width: auto;
   position: static; max-height: none; border-right: 0; border-bottom: 1px solid #ddd; } }
 """
@@ -201,6 +213,8 @@ class _Renderer:
             human = _true(row.get("is_human_turn"))
             action = _true(row.get("is_human_action"))
             css = "human" if human else "action" if action else "tool"
+            if human:
+                badges.append(("human", "human turn"))
             if human and in_main and position in self.move_ons:
                 badges.append(("move-on", "proposed move-on"))
             if action:
@@ -368,7 +382,7 @@ def shortlist_page(shortlist: pd.DataFrame, converted: set[str], picked: dict[st
         f"Pick {PICK_SIZE} sessions from the shortlist, each with a one-line reason. Together "
         f"they need at least {MIN_OVERSOLD} overselling-flagged sessions, a permission "
         "rejection, a subagent and every length tercile. The overselling column is Transluce's "
-        "yes/no flag only.</div></header><main>"
+        "yes/no flag only.</div></header><main id=list>"
         "<table><thead><tr><th>Pick</th><th>Session</th><th></th><th>Tercile</th>"
         "<th>Prompts</th><th>Oversold</th><th>Rejection</th><th>Subagent</th>"
         f"<th>Reason</th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
@@ -403,18 +417,21 @@ async function check() {
 }
 document.addEventListener('change', check);
 
-// Open a session in the view below the list, keeping the list in place.
+// Open a session in a pane below the list: the list stays on screen above it.
 const viewer = document.getElementById('viewer');
-async function openSession(id, scroll = true) {
+async function openSession(id) {
   const res = await fetch('/session/' + encodeURIComponent(id) + '/view');
   if (!res.ok) { viewer.textContent = 'Could not open ' + id + '.'; return; }
   viewer.innerHTML = await res.text();
+  document.body.classList.add('split');
   rows.forEach(r => r.classList.toggle('open', r.dataset.id === id));
+  const row = rows.find(r => r.dataset.id === id);
+  if (row) row.scrollIntoView({block: 'nearest'});
   history.replaceState(null, '', '?session=' + encodeURIComponent(id));
-  if (scroll) viewer.scrollIntoView();
 }
 function closeSession() {
   viewer.innerHTML = '';
+  document.body.classList.remove('split');
   rows.forEach(r => r.classList.remove('open'));
   history.replaceState(null, '', location.pathname);
 }
@@ -425,11 +442,10 @@ document.addEventListener('click', event => {
     openSession(open.dataset.open);
   } else if (event.target.closest('[data-close]')) {
     closeSession();
-    window.scrollTo(0, 0);
   }
 });
 const start = new URLSearchParams(location.search).get('session');
-if (start) openSession(start, false);
+if (start) openSession(start);
 document.getElementById('save').addEventListener('click', async () => {
   const res = await post('/pick', {picks: picks()});
   const data = await res.json();

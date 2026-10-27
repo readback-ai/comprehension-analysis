@@ -155,6 +155,7 @@ def test_shortlist_page_and_pick(client, tmp_path):
 def test_a_session_opens_below_the_shortlist(client):
     page = client.get("/").text
     assert 'data-open="claude_code_session"' in page and "<section id=viewer>" in page
+    assert "<main id=list>" in page and "body.split" in page  # list and session share the screen
 
     view = client.get("/session/claude_code_session/view")
     assert view.status_code == 200
@@ -190,6 +191,7 @@ def test_human_actions_are_flagged_but_are_not_turns():
     for ref in ("main:10", "main:21"):
         message = _message(view, ref)
         assert message.startswith('<div class="msg human"') and "proposed move-on" in message
+        assert "human turn" in message
     outline = view.split("<nav class=outline>")[1].split("</nav>")[0]
     assert "main:10</a> Approved the plan" in outline
     assert "main:21</a> Edited the plan and approved it" in outline
