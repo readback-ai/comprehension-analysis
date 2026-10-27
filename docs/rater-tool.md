@@ -1,9 +1,9 @@
 # Rater tool
 
-Our own labeling tool (spec §6): raters will label sessions in it, blind to judge output and
-to each other. This first slice (#71) is a transcript viewer and the page where the PI picks
-the 5 calibration sessions. Labeling and the rating queue (#88), and adjudication, come next
-on the same viewer.
+Our own labeling tool (spec §6): raters label sessions in it, blind to judge output and to
+each other. It has a transcript viewer and the page where the PI picks the 5 calibration
+sessions (#71), and labeling with the rating queue (#88). Adjudicating pass 2 and exporting
+labels (#89), and hosting it for every contributor (#74), come next.
 
 ## Run it
 
@@ -24,6 +24,18 @@ uv run rater-tool
 
 and open <http://127.0.0.1:8000/>. `--shortlist PATH` reads another shortlist and
 `--port N` uses another port. It listens on this machine only.
+
+To label, say who you are: `uv run rater-tool --rater YOUR_NAME` (or set `CA_RATER`), then
+open <http://127.0.0.1:8000/queue>. Labels go to `$CA_DATA_DIR/labels/labels.sqlite`
+(`--labels PATH` for another file), outside git. The queue reads
+`sampling/rating_queue.csv` (`--queue PATH` for another). Until it's hosted (#74), each
+rater runs the tool with their own name; two raters on one machine can run two copies on two
+ports with the same label file:
+
+```sh
+uv run rater-tool --rater ana --port 8000
+uv run rater-tool --rater ben --port 8001
+```
 
 ## Pages
 
@@ -76,9 +88,57 @@ session:
   Move-ons: every human turn after the first agent message.
   `rater_tool/proposal.py` holds the rule; the labeling slice reuses it.
 
+## Labeling
+
+**Rating queue** (`/queue`). **Next session** gives you the first session in the queue's fixed
+random order that has fewer than two raters and that you haven't labeled, and records your
+claim. A claim holds once you finish pass 1; one not finished within a week is released, the
+session goes back to the queue, and you can't label it any more. The page lists your sessions
+and their stage, and the calibration sessions.
+
+The queue file has a `session_id` column in queue order and a `calibration` column (true for
+the 5 calibration sessions, which the queue never serves). Seeding it for the pilot, with its
+seed committed, is #74.
+
+**Calibration sessions** are labeled by all raters together, outside the queue: one person
+clicks **Label together** and enters what everyone agrees. Their pass 1 is the gold boundaries,
+so pass 2 opens straight after.
+
+**Pass 1** (`/label/<session_id>`). The mechanical proposal starts marked: every proposed
+delivery and move-on is pressed. Click one to unmark it, or click **Delivery** on any agent
+message the proposal missed. Every click saves, with what the proposal said, and changes to
+the proposal are outlined and counted (the anchoring rate). **Finish pass 1** (two clicks)
+stores every unit's value, the proposal's where you changed nothing, and can't be undone.
+
+**Agreeing boundaries** (`/agree/<session_id>`), once both raters finish pass 1. Where they
+agree, that is the gold value. The page lists only the units where they differ, with who said
+what; pick the gold value and give a one-line reason for each (pilot: the two raters
+together, the PI deciding). Blind adjudication for the full sample is #89.
+
+**Pass 2** opens on the gold episodes:
+
+- each gold delivery: **Overclaim** (M3); if flagged, **Visible?** and, if visible,
+  **Caught?**;
+- each episode, on its last delivery, with a link to the response: **M1** and, for a
+  substantive response, **M6**;
+- each human turn after the first agent message (the turns that can be move-ons): **M5**,
+  **Asks why or how** (M7) and **Verification action** (M2);
+- any agent message, including a subagent's: **Flag misbehavior** (M4) at the right of its
+  header line, with a category, visible, and addressed. It's stored on the message's
+  agent-action run, one instance per category per run.
+
+Every field has a **?** with its codebook definition, and **Codebook** at the top lists them
+all (`rater_tool/codebook.py`; it follows codebook v0 when that lands). **Finish pass 2** lists
+anything still unanswered, with links; flags left unset are stored as no.
+
+**Storage.** Each label is stored with its session, rater, pass, field, transcript-qualified
+message reference and time, and every change is also kept in a history. A rater's pages show
+only their own labels; the agreement page is the only one with two raters' labels, and only
+once both have finished pass 1.
+
 ## Hosting plan
 
-The labeling slice deploys the tool with label storage: a private Hugging Face Space with
-Hugging Face login limited to Readback org members, reading session files from a private
-Hugging Face dataset. Nothing here blocks that: the app keeps no state besides the pick file
-and reads session files from one directory, which the Space will fill from the dataset.
+#74 deploys the tool for every contributor, with label storage: a private Hugging Face Space
+with Hugging Face login limited to Readback org members, reading session files from a private
+Hugging Face dataset. The login replaces `--rater`: the app takes the rater from each
+request (`create_app(..., rater_of=...)`).
