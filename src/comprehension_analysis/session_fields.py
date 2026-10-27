@@ -25,6 +25,7 @@ SESSION_COLUMNS = [
     "human_turns_after_first_action",
     "first_agent_message",
     "human_turns_after_first_message",
+    "human_actions",
     "messages",
     "agent_messages",
     "agent_actions",
@@ -113,6 +114,8 @@ def session_fields(
         "human_turns_after_first_action": len(after),
         "first_agent_message": first_message,
         "human_turns_after_first_message": len(after_message),
+        # Tool calls declined without a word and the like (#92): not turns.
+        "human_actions": int(main["is_human_action"].sum()),
         "messages": len(rows),
         "agent_messages": int((~agent["is_synthetic"]).sum()),
         "agent_actions": int(calls.sum()),

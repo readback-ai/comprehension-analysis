@@ -53,6 +53,7 @@ NO_TRANSCRIPT = "no transcript in the release"
 _DTYPES = {
     "position": "int64",
     "is_human_turn": "bool",
+    "is_human_action": "bool",
     "is_interrupt": "bool",
     "is_synthetic": "bool",
     "is_error": "boolean",

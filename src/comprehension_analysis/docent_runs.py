@@ -71,6 +71,7 @@ def _message(row: dict[str, Any]):
         "model": row["attributed_model"],
         "kind": row["kind"],
         "is_human_turn": bool(row["is_human_turn"]),
+        "is_human_action": bool(row["is_human_action"]),
     }
     if row["role"] == "assistant":
         content = []
