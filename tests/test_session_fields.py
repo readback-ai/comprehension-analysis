@@ -39,7 +39,8 @@ def test_responses_count_once_and_a_declined_prompt_is_a_rejection(converted):
     assert fields["permission_rejections"] == 1
     assert fields["tool_errors"] == 1
     assert fields["first_agent_action"] == 1
-    assert (fields["human_turns"], fields["human_turns_after_first_action"]) == (3, 2)
+    # The declined prompt's feedback is a human turn too (#92).
+    assert (fields["human_turns"], fields["human_turns_after_first_action"]) == (4, 3)
     assert fields["in_population"]
     assert fields["pr_links"] == 1
     assert (fields["checkpoints"], fields["commit_shas"]) == (["cp-a", "cp-b"], ["c1", "c2"])
@@ -52,7 +53,8 @@ def test_fields_the_log_leaves_out_stay_empty(converted):
     fields = session_fields("s1", frame, skipped, links=None)  # no checkpoints table
 
     assert json.loads(fields["permission_mode_mix"]) == {"acceptEdits": 1, "default": 1}
-    assert fields["human_turns_without_permission_mode"] == 1  # not counted as "default"
+    # The rejection feedback and the next prompt log no mode; not counted as "default".
+    assert fields["human_turns_without_permission_mode"] == 2
     assert fields["tool_results_without_error_flag"] == 1  # not counted as "no error"
     assert fields["checkpoints"] is None and fields["commit_shas"] is None
     assert session_fields("s3", frame, skipped, links={})["commit_shas"] == []

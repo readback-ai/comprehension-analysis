@@ -21,7 +21,7 @@ The model that produced the message a measurement unit is anchored to, such as t
 _Avoid_: Session model, the session's model
 
 **Human turn**:
-A message the human typed into the session, as opposed to a tool result, a subagent's report, or text the agent product injected.
+A message the human typed into the session, or input the human gave through a tool result (an answer to the agent's question, feedback typed when declining a permission prompt, a plan approval), as opposed to other tool results, a subagent's report, or text the agent product injected.
 _Avoid_: User message, prompt
 
 **Oversight**:

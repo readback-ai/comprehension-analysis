@@ -8,12 +8,16 @@ transcript file, so the rules below can be tested on small fixtures:
   appears; tool results that arrive between the parts follow it.
 - A human turn is a top-level user entry the human typed (spec §3), or a plan the human
   approved (Claude Code sends it as `Implement the following plan:`; the PI counts the
-  approval as a turn). Tool results, subagent relays, interrupt notices, messages from other
-  agents in an agent team, and text the agent product injects (skill bodies, caveats,
-  compaction summaries, task notifications, Conductor instructions) are not. Conductor writes
-  its instructions at the start of the human's own message, so text typed after them is still
-  a human turn.
-  Every user row records its `kind`; HUMAN_TURN_KINDS says which kinds are human turns.
+  approval as a turn). Subagent relays, interrupt notices, messages from other agents in an
+  agent team, and text the agent product injects (skill bodies, caveats, compaction
+  summaries, task notifications, Conductor instructions) are not. Conductor writes its
+  instructions at the start of the human's own message, so text typed after them is still a
+  human turn.
+- Tool results are not human turns, except the ones that carry the human's own input (#92):
+  answers to the agent's questions (AskUserQuestion), what the human typed when declining a
+  permission prompt, and plan approvals (ExitPlanMode). A message the human typed while a
+  tool ran reaches the log as text beside that tool's result, and is a human turn too.
+  Every row records its `kind`; HUMAN_TURN_KINDS says which kinds are human turns.
 - Each row carries its attributed model (spec §10, Model attribution). An assistant row takes
   its own model; any other row takes the model of the nearest earlier assistant row. A
   `<synthetic>` message is never attributed: it and the rows after it take the nearest
@@ -44,11 +48,24 @@ SYNTHETIC_MODEL = "<synthetic>"
 # The tool result Claude Code writes when the human declines a permission prompt. Denials by
 # settings or hooks ("Permission to use … has been denied") are not the human's and don't match.
 PERMISSION_REJECTION = "The user doesn't want to proceed with this tool use"
+# What follows it when the human typed feedback with the rejection.
+REJECTION_FEEDBACK = "To tell you how to proceed, the user said:"
+# Claude Code's own notices beside a tool result; any other text there is the human's.
+TOOL_RESULT_NOTICES = frozenset({"Tool loaded."})
 
-# User-row kinds that count as human turns: typed by the human, or (plan_approval) a plan the
-# human approved. The rest are injected or not the human's.
+# Kinds that count as human turns: typed by the human, answers and feedback the human gave
+# through a tool result, or (plan_approval) a plan the human approved. The rest are injected
+# or not the human's.
 HUMAN_TURN_KINDS = frozenset(
-    {"prompt", "slash_command", "bash_input", "queued_prompt", "plan_approval"}
+    {
+        "prompt",
+        "slash_command",
+        "bash_input",
+        "queued_prompt",
+        "plan_approval",
+        "question_answer",
+        "rejection_feedback",
+    }
 )
 
 # Injected wrappers recognized by their leading tag.
@@ -214,6 +231,19 @@ def classify_user_text(text: str, record: dict[str, Any]) -> str:
     if not _IDE_CONTEXT.sub("", stripped).strip():
         return "injected"
     return "prompt"
+
+
+def classify_tool_result(text: str, tool_name: str | None) -> str:
+    """The kind of a tool row: `tool_result`, or the human input the result carries (#92)."""
+    if text.startswith("User has answered your questions"):
+        return "question_answer"  # AskUserQuestion: the human picked or typed the answers
+    if (tool_name or "").endswith("AskUserQuestion") and text.startswith("User responses:"):
+        return "question_answer"  # Conductor's own question tool
+    if text.startswith(PERMISSION_REJECTION) and REJECTION_FEEDBACK in text:
+        return "rejection_feedback"
+    if text.startswith(("User has approved your plan", "User has approved exiting plan mode")):
+        return "plan_approval"  # ExitPlanMode, approved in the session
+    return "tool_result"
 
 
 def session_rows(records: list[tuple[int, dict[str, Any]]]) -> tuple[list[dict], Counter]:
@@ -397,15 +427,27 @@ class _Transcript:
             row["tool_use_id"] = block.get("tool_use_id")
             row["tool_name"] = tool_names.get(row["tool_use_id"])
             row["text"] = _tool_result_text(block.get("content"))
+            row["kind"] = classify_tool_result(row["text"], row["tool_name"])
+            row["is_human_turn"] = row["kind"] in HUMAN_TURN_KINDS and not self.is_subagent
             row["is_error"] = block.get("is_error")  # None when the log leaves it out
             row["is_permission_rejection"] = row["text"].startswith(PERMISSION_REJECTION)
             result = entry.get("toolUseResult")
             if isinstance(result, dict) and isinstance(result.get("interrupted"), bool):
                 row["tool_interrupted"] = result["interrupted"]
         if tool_results:
-            # Text riding along with tool results is the agent product's (e.g. "Tool loaded.").
-            if any(t.strip() for t in texts):
-                self._row("user", "injected", line_no, entry)["text"] = "\n".join(texts)
+            # Text beside tool results: Claude Code's notices ("Tool loaded."), or a message the
+            # human typed while the tool ran, which Claude Code delivers with its result (#92).
+            text = "\n".join(texts)
+            if text.strip():
+                if text.strip() in TOOL_RESULT_NOTICES:
+                    kind = "injected"
+                else:
+                    kind = classify_user_text(text, entry)
+                    kind = "queued_prompt" if kind == "prompt" else kind
+                row = self._row("user", kind, line_no, entry)
+                row["text"] = text
+                row["is_human_turn"] = kind in HUMAN_TURN_KINDS and not self.is_subagent
+                row["is_interrupt"] = kind == "interrupt"
             return True
 
         text = "\n".join(texts + ["[image]"] * images)
