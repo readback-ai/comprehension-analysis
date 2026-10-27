@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -68,6 +68,13 @@ CREATE TABLE IF NOT EXISTS gold (
 """
 
 AGREED = "agreed"  # decided_by for a gold value both raters gave
+ACTIVE_CLAIMS = """
+SELECT COUNT(*) FROM claims AS c
+WHERE c.session_id = ?
+  AND (c.joint = 1 OR c.claimed_at > ? OR EXISTS (
+      SELECT 1 FROM passes AS p
+      WHERE p.session_id = c.session_id AND p.rater = c.rater AND p.pass = 1))
+"""
 
 
 @dataclass(frozen=True)
@@ -122,8 +129,26 @@ class LabelStore:
         finally:
             db.close()
 
-    def _stamp(self) -> str:
-        return self.now().astimezone(UTC).isoformat()
+    @contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        """A transaction that takes the write lock before reading, so a check and the write
+        that depends on it can't interleave with another process's writes."""
+        db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        try:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                yield db
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+            db.execute("COMMIT")
+        finally:
+            db.close()
+
+    def _stamp(self, when: datetime | None = None) -> str:
+        # Fixed width, so stored times compare as text in SQL.
+        return (when or self.now()).astimezone(UTC).isoformat(timespec="microseconds")
 
     # Labels
 
@@ -216,14 +241,54 @@ class LabelStore:
 
     # Claims
 
-    def claim(self, session_id: str, rater: str, joint: bool = False) -> None:
-        """Record a claim, or renew a released one."""
-        with self._db() as db:
-            db.execute(
-                "INSERT INTO claims VALUES (?, ?, ?, ?) ON CONFLICT (session_id, rater) DO "
-                "UPDATE SET claimed_at = excluded.claimed_at, joint = excluded.joint",
-                (session_id, rater, self._stamp(), int(joint)),
-            )
+    def claim_first(
+        self,
+        session_ids: Iterable[str],
+        rater: str,
+        *,
+        limit: int,
+        active_since: datetime,
+        available: Callable[[str], bool],
+    ) -> str | None:
+        """Claim the first session the rater has never claimed or labeled and that has fewer
+        than `limit` active claims (joint, finished pass 1, or made after `active_since`), all
+        in one write transaction. Returns it, or None."""
+        since = self._stamp(active_since)
+        with self._write() as db:
+            for session_id in session_ids:
+                if not available(session_id):
+                    continue
+                mine = (session_id, rater)
+                if (
+                    db.execute(
+                        "SELECT 1 FROM claims WHERE session_id = ? AND rater = ?", mine
+                    ).fetchone()
+                    or db.execute(
+                        "SELECT 1 FROM labels WHERE session_id = ? AND rater = ? LIMIT 1", mine
+                    ).fetchone()
+                ):
+                    continue
+                (active,) = db.execute(ACTIVE_CLAIMS, (session_id, since)).fetchone()
+                if active >= limit:
+                    continue
+                db.execute(
+                    "INSERT INTO claims VALUES (?, ?, ?, 0)", (session_id, rater, self._stamp())
+                )
+                return session_id
+        return None
+
+    def claim_joint(self, session_id: str, rater: str) -> str:
+        """Start a session labeled jointly, unless someone already has: returns who enters
+        its labels."""
+        with self._write() as db:
+            first = db.execute(
+                "SELECT rater FROM claims WHERE session_id = ? ORDER BY claimed_at LIMIT 1",
+                (session_id,),
+            ).fetchone()
+            if first:
+                return first[0]
+            db.execute("INSERT INTO claims VALUES (?, ?, ?, 1)", (session_id, rater, self._stamp()))
+            return rater
 
     def claims(self, session_id: str | None = None, rater: str | None = None) -> list[Claim]:
         query, params = "SELECT * FROM claims WHERE 1 = 1", ()
