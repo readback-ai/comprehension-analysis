@@ -47,6 +47,7 @@ main { flex: 1; min-width: 0; padding: 12px 20px 60px; }
 .msg.human { border-color: #2f6fde; background: #f3f7ff; }
 .msg.agent { border-color: #3a9a5b; }
 .msg.tool { border-color: #bbb; font-size: 13px; }
+.msg.action { border-color: #8fb0ea; font-size: 13px; }
 .msg.injected { border-color: #e0e0e0; color: #666; font-size: 13px; }
 .head { font-size: 12px; color: #666; }
 .ref { font-family: ui-monospace, monospace; color: #1d1d1f; font-weight: 600; }
@@ -58,6 +59,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f6f6f6; paddi
 .badge.rejected, .badge.error { background: #fde2e1; color: #9b1c1c; }
 .badge.interrupt, .badge.interrupted { background: #fff1d6; color: #8a5300; }
 .badge.delivery, .badge.move-on { background: #e4ecff; color: #1f4fae; }
+.badge.action { background: #eef3fb; color: #1f4fae; }
 .badge.synthetic { background: #eee; color: #777; }
 .call { font-family: ui-monospace, monospace; font-size: 12px; margin: 2px 0; }
 details.subagent { margin: 6px 0 6px 18px; border: 1px dashed #b9c7b9; padding: 4px 8px; }
@@ -193,15 +195,19 @@ class _Renderer:
             for call in json.loads(row["tool_calls"]) if _value(row.get("tool_calls")) else []:
                 inner += self.call(call)
         elif row["role"] == "tool":
-            # A tool result can carry the human's input: an answer, feedback with a rejection,
-            # a plan approval (#92). It shows as a human turn.
+            # A tool result can carry explicit feedback or approval (an answer, feedback with a
+            # rejection, a plan approval), which shows as a human turn, or a human action without
+            # words (a rejection with nothing typed), which is flagged but isn't a turn (#92).
             human = _true(row.get("is_human_turn"))
-            css = "human" if human else "tool"
+            action = _true(row.get("is_human_action"))
+            css = "human" if human else "action" if action else "tool"
             if human and in_main and position in self.move_ons:
                 badges.append(("move-on", "proposed move-on"))
+            if action:
+                badges.append(("action", "human action"))
             if _true(row.get("is_permission_rejection")):
                 badges.append(("rejected", "permission rejected"))
-            if _true(row.get("is_error")) and not human:
+            if _true(row.get("is_error")) and not (human or action):
                 badges.append(("error", "tool error"))
             if _true(row.get("tool_interrupted")):
                 badges.append(("interrupted", "interrupted"))
@@ -273,6 +279,8 @@ def _turn_text(row: dict[str, Any]) -> str:
         answers = re.sub(r"^(User has answered your questions:|User responses:)\s*", "", text)
         answers = answers.split(". You can now continue with the user's answers", 1)[0]
         return "Answered: " + answers.strip()
+    if row["kind"] == "edited_plan_approval":
+        return "Edited the plan and approved it"
     if row["kind"] == "plan_approval":
         return "Approved the plan"
     return text

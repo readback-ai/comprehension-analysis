@@ -28,7 +28,8 @@ def _rows(name: str) -> pd.DataFrame:
         # main:12 is <synthetic>, so the delivery before the plan approval (main:16) is main:8.
         ("claude_code_session", [3, 8, 17], [7, 16, 18, 19]),
         ("claude_code_subagents", [1], [4]),  # subagent rows never count
-        ("claude_code_session_fields", [1, 6], [3, 7]),
+        # main:2 declines the edit with feedback, a human turn since #92.
+        ("claude_code_session_fields", [1, 6], [2, 3, 7]),
     ],
 )
 def test_delivery_proposal(name, deliveries, move_ons):
@@ -42,7 +43,7 @@ def test_delivery_proposal_on_the_table_worked_by_hand():
     assert propose(rows) == Proposal([3, 17], [7, 18, 19])
     # Ending on an agent message makes it a delivery.
     cut = _rows("claude_code_session_fields")
-    assert propose(cut[cut["position"] <= 6]) == Proposal([1, 6], [3])
+    assert propose(cut[cut["position"] <= 6]) == Proposal([1, 6], [2, 3])
 
 
 def _shortlist(tmp_path: Path, ids: list[str]) -> Path:
@@ -164,10 +165,8 @@ def test_a_session_opens_below_the_shortlist(client):
 
 
 def test_human_input_in_a_tool_result_shows_as_a_human_turn():
-    # As the converter marks it since #92: the human declined the edit and said what to do.
+    # The human declined the edit and said what to do instead (#92).
     rows = _rows("claude_code_session_fields")
-    declined = (rows["transcript"] == "main") & (rows["position"] == 2)
-    rows.loc[declined, ["kind", "is_human_turn"]] = ["rejection_feedback", True]
 
     view = session_view("s", rows, propose(rows))
     message = _message(view, "main:2")
@@ -175,3 +174,23 @@ def test_human_input_in_a_tool_result_shows_as_a_human_turn():
     assert "Edit · rejection_feedback" in message and "proposed move-on" in message
     assert "permission rejected" in message and "tool error" not in message
     assert '<a class=ref href="#main-2">main:2</a> Declined: use snake_case</li>' in view
+
+
+def test_human_actions_are_flagged_but_are_not_turns():
+    # Converted as is: a rejection without words (main:6), "Chat about this" (main:23) and an
+    # empty answer (main:25) are human actions; plan approvals (main:10, and main:21 after the
+    # human edited the plan) are human turns (#92).
+    rows = _rows("claude_code_human_input")
+    view = session_view("s", rows, propose(rows))
+
+    for ref in ("main:6", "main:23", "main:25"):
+        message = _message(view, ref)
+        assert message.startswith('<div class="msg action"') and "human action" in message
+        assert "proposed move-on" not in message and "tool error" not in message
+    for ref in ("main:10", "main:21"):
+        message = _message(view, ref)
+        assert message.startswith('<div class="msg human"') and "proposed move-on" in message
+    outline = view.split("<nav class=outline>")[1].split("</nav>")[0]
+    assert "main:10</a> Approved the plan" in outline
+    assert "main:21</a> Edited the plan and approved it" in outline
+    assert ">main:6<" not in outline and ">main:23<" not in outline

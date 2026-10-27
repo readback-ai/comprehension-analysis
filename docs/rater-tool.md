@@ -52,7 +52,9 @@ session:
   human gives through a tool result (#92): answers to the agent's questions, feedback typed
   when declining a permission prompt, and plan approvals. They show as human turns, labeled
   with the tool and the kind (such as `AskUserQuestion · question_answer`), and the outline
-  shows the human's part.
+  shows the human's part. Human actions, where the human acted through a tool's prompt
+  without words (a tool call declined without a word, "Chat about this", an empty answer),
+  carry a "human action" badge but are not turns: no move-on, not in the outline.
 - Each tool call on one line (tool name and its main argument), expandable to the full input.
   Tool results collapsed to their first line.
 - Subagent transcripts folded under the call that started them, nested runs inside their
