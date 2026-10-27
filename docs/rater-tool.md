@@ -136,7 +136,8 @@ together, the PI deciding). Blind adjudication for the full sample is #89.
   agent-action run, one instance per category per run.
 
 Every field has a **?** with its codebook definition, and **Codebook** at the top lists them
-all (`rater_tool/codebook.py`; it follows codebook v0 when that lands). **Finish pass 2** lists
+all. The definitions come from [the codebook](codebook.md), which the tool reads when it
+starts; it won't start if a field's definition is missing. **Finish pass 2** lists
 anything still unanswered, with links; flags left unset are stored as no.
 
 **Storage.** Each label is stored with its session, rater, pass, field, transcript-qualified

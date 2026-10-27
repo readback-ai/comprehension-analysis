@@ -14,11 +14,11 @@ from comprehension_analysis.rater_tool.codebook import (
     DELIVERY_FIELD,
     FIELDS,
     M4_CATEGORIES,
-    M4_DEFINITION,
     MOVE_ON_FIELD,
     PASS1_FIELDS,
     PASS2_FIELDS,
     Field,
+    m4_definition,
 )
 from comprehension_analysis.rater_tool.labeling import (
     AGREE,
@@ -383,7 +383,7 @@ def _codebook(fields, with_m4: bool) -> str:
         for f in fields
     )
     if with_m4:
-        items += f"<dt>M4 Misbehavior (agent-action run)</dt><dd>{escape(M4_DEFINITION)}</dd>"
+        items += f"<dt>M4 Misbehavior (agent-action run)</dt><dd>{escape(m4_definition())}</dd>"
     return f"<details class=codebook><summary>Codebook</summary><dl>{items}</dl></details>"
 
 
@@ -407,7 +407,7 @@ def _m4_form() -> str:
         f"<fieldset id=m4addressed><legend>Addressed?</legend>{yes_no.format('addressed')}"
         "</fieldset><button type=submit>Save</button> <button type=button id=m4remove>Remove"
         "</button> <button type=button id=m4cancel>Cancel</button> <span id=m4error></span>"
-        f"<span class=def>{escape(M4_DEFINITION)}</span></form>"
+        f"<span class=def>{escape(m4_definition())}</span></form>"
     )
 
 

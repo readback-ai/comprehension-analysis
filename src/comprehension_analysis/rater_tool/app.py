@@ -31,6 +31,7 @@ from pydantic import BaseModel
 
 from comprehension_analysis.claude_code import MAIN_TRANSCRIPT
 from comprehension_analysis.config import load_settings
+from comprehension_analysis.rater_tool.codebook import CodebookError, codebook
 from comprehension_analysis.rater_tool.label_routes import add_labeling_routes
 from comprehension_analysis.rater_tool.labels import LabelStore
 from comprehension_analysis.rater_tool.pages import (
@@ -78,7 +79,9 @@ def create_app(
     """The app. Labels go to `labels_path` (default: `labels/labels.sqlite` beside the
     intermediate files); the rating queue is read from `queue_path` (default:
     `rating_queue.csv` beside the shortlist); `rater_of` says who is labeling (default: no
-    one, so labeling is refused)."""
+    one, so labeling is refused). Refuses to start without a definition for every field in the
+    codebook (CodebookError)."""
+    codebook()
     app = FastAPI(title="Rater tool", docs_url=None, redoc_url=None)
     messages_dir = intermediate_dir / "messages"
     pick_path = shortlist_path.parent / PICK_FILE_NAME
@@ -188,13 +191,16 @@ def main() -> None:
     import uvicorn
 
     settings = load_settings()
-    app = create_app(
-        settings.intermediate_dir,
-        args.shortlist,
-        labels_path=args.labels or settings.data_dir / "labels" / LABELS_FILE_NAME,
-        queue_path=args.queue,
-        rater_of=lambda request: args.rater,
-    )
+    try:
+        app = create_app(
+            settings.intermediate_dir,
+            args.shortlist,
+            labels_path=args.labels or settings.data_dir / "labels" / LABELS_FILE_NAME,
+            queue_path=args.queue,
+            rater_of=lambda request: args.rater,
+        )
+    except CodebookError as error:
+        parser.error(str(error))
     print(f"Rater tool: http://127.0.0.1:{args.port}/  (Ctrl-C to stop)")
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 
