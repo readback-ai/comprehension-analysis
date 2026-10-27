@@ -19,7 +19,7 @@ backwards in places (parallel tool results finish out of order).
 | `position` | int | 0-based position in its transcript. A message reference is (`transcript`, `position`). |
 | `role` | string | `user`, `assistant` or `tool`. |
 | `kind` | string | What the message is; see Kinds below. |
-| `is_human_turn` | bool | Whether the human typed it (spec §3). True only for the human-turn kinds below. |
+| `is_human_turn` | bool | Whether the row is the human's input (spec §3): typed by the human, or given through a tool result (an answer to the agent's question, feedback with a declined permission prompt, a plan approval). True only for the human-turn kinds below, and never in a subagent transcript. |
 | `is_interrupt` | bool | An interrupt notice (`[Request interrupted by user…]`). |
 | `timestamp` | timestamp (UTC) | When the message was logged; for a merged response, its first entry. |
 | `model` | string | Assistant rows: the model the log names, including `<synthetic>`. Empty otherwise. |
@@ -32,7 +32,7 @@ backwards in places (parallel tool results finish out of order).
 | `tool_use_id` | string | Tool rows: the call this result answers. |
 | `tool_name` | string | Tool rows: the called tool's name. |
 | `is_error` | bool | Tool rows: the result's `is_error` flag. Empty when the log leaves it out, which is most results. |
-| `is_permission_rejection` | bool | Tool rows: the human declined the permission prompt for this call (the result starts "The user doesn't want to proceed with this tool use"; any feedback the human typed follows in `text`). Denials by settings or hooks are not rejections. |
+| `is_permission_rejection` | bool | Tool rows: the human declined the permission prompt for this call (the result starts "The user doesn't want to proceed with this tool use"; any feedback the human typed follows in `text`, and the row's kind is then `rejection_feedback`). Denials by settings or hooks are not rejections. |
 | `tool_interrupted` | bool | Tool rows: the log's `interrupted` flag for the call, when it records one. |
 | `permission_mode` | string | The permission mode on the user entry the row came from, when the log records one. |
 | `parent_tool_use_id` | string | Subagent rows: the tool call that launched the run (a `Task` or `Agent` call in `main`, or in another subagent for a nested run). Empty in `main`. |
@@ -47,7 +47,9 @@ A field the log doesn't carry is left empty, not given a default.
   text, each tool call). Entries that share an API response ID (`message.id`) become one
   row, placed where the first one appears. Tool results that arrive between its parts follow
   it, so every tool result comes after the call it answers.
-- **Tool results.** Each `tool_result` block is its own `tool` row.
+- **Tool results.** Each `tool_result` block is its own `tool` row. Text in the same entry
+  follows as a `user` row: Claude Code's notice "Tool loaded.", or a message the human typed
+  while the tool ran.
 - **Subagent runs.** In this release a subagent's messages are logged as `progress` records
   (`agent_progress`) in the session's file, each carrying the `parentToolUseID` of the call
   that launched the run. Each launch becomes one transcript, numbered in order of first
@@ -66,14 +68,17 @@ A field the log doesn't carry is left empty, not given a default.
 
 ## Kinds
 
-User rows have one kind each. The human-turn kinds are the ones the human typed, plus plan approvals.
+Every row has one kind. The human-turn kinds are the human's input: what the human typed, plus
+plan approvals, and the answers and feedback the human gives through a tool result (#92).
+
+User rows:
 
 | Kind | Human turn | What it is |
 | --- | --- | --- |
 | `prompt` | yes | Text the human typed, with any pasted images or IDE context. |
 | `slash_command` | yes | A slash command the human ran, such as `/clear` or a custom command. |
 | `bash_input` | yes | A shell command the human ran with `!` (spec §4, M2). |
-| `queued_prompt` | yes | A prompt typed while the agent worked, delivered mid-turn. |
+| `queued_prompt` | yes | A prompt typed while the agent worked, delivered mid-turn: as its own entry, or as text beside the result of the tool that was running. |
 | `interrupt` | no | An interrupt notice. M1 treats it and the next human turn as one turn. |
 | `skill_body` | no | The text of a skill the agent loaded. |
 | `compact_summary` | no | The summary Claude Code writes when it compacts the context. |
@@ -82,10 +87,17 @@ User rows have one kind each. The human-turn kinds are the ones the human typed,
 | `system_instruction` | no | Instructions an app injects, such as Conductor's `<system_instruction>`, with nothing typed after them. Conductor writes them at the start of the human's own message; such an entry takes the kind of the text after them, usually `prompt`. |
 | `teammate_message` | no | A message from another agent in a Claude Code agent team (`<teammate-message>`), or the team's own notices. |
 | `command_output` | no | Output and caveats from local commands and `!` commands. |
-| `injected` | no | Anything else the agent product adds: meta entries, hook feedback, notes beside tool results, CI monitor events, IDE context on its own. |
+| `injected` | no | Anything else the agent product adds: meta entries, hook feedback, Claude Code's notices beside tool results ("Tool loaded."), CI monitor events, IDE context on its own. |
 | `subagent_prompt` | no | The first row of a subagent transcript: the prompt its launching call sent. |
 
-Assistant rows have kind `response`; tool rows, `tool_result`.
+Assistant rows have kind `response`. Tool rows:
+
+| Kind | Human turn | What it is |
+| --- | --- | --- |
+| `tool_result` | no | A tool's result. This includes a permission prompt the human declined without typing anything (`is_permission_rejection`): the human's next message is the turn. |
+| `question_answer` | yes | The human's answers to the agent's questions: an `AskUserQuestion` result (`User has answered your questions: …`), or Conductor's question tool (`User responses: …`). A question that failed or that the human cancelled is a `tool_result`. |
+| `rejection_feedback` | yes | A permission prompt the human declined with feedback: the result goes on `To tell you how to proceed, the user said:` and what the human typed. |
+| `plan_approval` | yes | An `ExitPlanMode` result where the human approved the plan in the session (`User has approved your plan…`), the same approval as the user-row kind. |
 
 ## Sessions
 
