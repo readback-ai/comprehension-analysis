@@ -493,6 +493,16 @@ LABEL_SCRIPT = (
     _COMMON_SCRIPT
     + """
 const key = (field, ref) => field + '|' + ref;
+// Saves still on their way to the server: finishing waits for them, so a last click isn't
+// overtaken by the finish.
+const pending = new Set();
+function save(body) {
+  const request = post(S.post, body);
+  pending.add(request);
+  const done = () => pending.delete(request);
+  request.then(done, done);
+  return request;
+}
 function current(field, ref) {
   const k = key(field, ref);
   if (k in S.values) return S.values[k];
@@ -520,7 +530,7 @@ document.addEventListener('click', async event => {
   if (!b || S.readonly || b.disabled) return;
   const field = b.dataset.field, ref = b.dataset.ref;
   const value = 'toggle' in b.dataset ? current(field, ref) !== true : JSON.parse(b.dataset.value);
-  const res = await post(S.post, {field, ref, value});
+  const res = await save({field, ref, value});
   if (!res.ok) return failed(res);
   result.textContent = '';
   S.values[key(field, ref)] = value;
@@ -533,6 +543,15 @@ if (finish) finish.addEventListener('click', async () => {
   if (!finish.dataset.armed) {
     finish.dataset.armed = '1';
     finish.textContent = 'Click again to finish pass ' + S.pass + " (you can't change it after)";
+    return;
+  }
+  finish.disabled = true;
+  const saves = await Promise.allSettled([...pending]);
+  finish.disabled = false;
+  if (saves.some(s => s.status === 'rejected' || !s.value.ok)) {
+    finish.textContent = 'Finish pass ' + S.pass; delete finish.dataset.armed;
+    result.textContent = "A change didn't save, so pass " + S.pass
+      + " isn't finished. Check it and finish again.";
     return;
   }
   const res = await post(S.post + '/finish', {pass: S.pass});
@@ -592,7 +611,7 @@ function showAddressed() {
   document.getElementById('m4addressed').hidden = !(visible && visible.value === 'true');
 }
 async function saveM4(category, run, value) {
-  const res = await post(S.post, {field: 'm4:' + category, ref: run, value});
+  const res = await save({field: 'm4:' + category, ref: run, value});
   if (!res.ok) { await failed(res); return false; }
   S.m4 = S.m4.filter(m => !(m.category === category && m.run === run));
   if (value) S.m4.push({category, run, ...value});
