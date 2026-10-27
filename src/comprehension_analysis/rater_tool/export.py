@@ -93,7 +93,15 @@ def export_tables(
     store: LabelStore, queue: RatingQueue, session_rows: Callable[[str], pd.DataFrame | None]
 ) -> dict[str, pd.DataFrame]:
     """The four tables. `session_rows` gives a session's converted rows, or None when it isn't
-    converted here (its gold labels are then left out, since adjudication can't be checked)."""
+    converted here (its gold labels are then left out, since adjudication can't be checked).
+    Every labeled session must be in the queue, which says its sample."""
+    labeled = {label.session_id for label in store.all_labels()}
+    unknown = sorted(labeled - set(queue.samples))
+    if unknown:
+        raise ValueError(
+            f"{len(unknown)} labeled sessions aren't in the rating queue, so their sample "
+            "(pilot, full or calibration) is unknown"
+        )
     finished = store.all_finished()
     rows: dict[str, list[dict]] = {name: [] for name in TABLES}
     for label in store.all_labels():
@@ -192,7 +200,9 @@ def _labeling(store, session_id, session_rows) -> SessionLabeling | None:
     rows = session_rows(session_id)
     if rows is None:
         return None
-    return SessionLabeling(store, session_id, rows, session_units(rows))
+    session = SessionLabeling(store, session_id, rows, session_units(rows))
+    session.settle()
+    return session
 
 
 def _resolution(gold) -> str:
@@ -237,14 +247,22 @@ def main() -> None:
     if not labels.exists():
         parser.error(f"no label database at {labels}")
     out = args.out or settings.data_dir / "labels" / "export"
-    queue = load_queue(args.queue) if args.queue.exists() else RatingQueue((), ())
+    if not args.queue.exists():
+        parser.error(
+            f"no rating queue at {args.queue}: the export needs it to tell pilot, full-sample "
+            "and calibration sessions apart (--queue PATH)"
+        )
+    queue = load_queue(args.queue)
     messages = settings.intermediate_dir / "messages"
 
     def session_rows(session_id: str) -> pd.DataFrame | None:
         path = messages / f"{session_id}.parquet"
         return pd.read_parquet(path) if path.exists() else None
 
-    tables = export_tables(LabelStore(labels), queue, session_rows)
+    try:
+        tables = export_tables(LabelStore(labels), queue, session_rows)
+    except ValueError as error:
+        parser.error(str(error))
     write_tables(tables, out)
     counts = ", ".join(f"{len(table):,} {name}" for name, table in tables.items())
     print(f"Wrote {counts} to {out}")

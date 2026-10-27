@@ -394,6 +394,23 @@ class SessionLabeling:
             key=lambda d: (position_of(d.ref), order.index(d.field) if d.field in order else 99),
         )
 
+    def settle(self) -> None:
+        """Bring the gold labels up to date with finished passes: a calibration session's pass 2
+        as entered, or the agreed pass 2 values once both raters have finished. Finishing does
+        this too; calling it again changes nothing, and fills in a pass finished before gold
+        was kept for it (a label database from before #89)."""
+        if self.joint():
+            raters = self.store.finished_raters(self.session_id, PASS2)
+            if raters:
+                gold = self.store.gold(self.session_id)
+                for (field, ref), value in self.pass2_values(raters[0]).items():
+                    if (field, ref) not in gold:
+                        self.store.set_gold(
+                            self.session_id, field, ref, value, JOINT_REASON, raters[0]
+                        )
+        else:
+            self.settle_pass2()
+
     def settle_pass2(self) -> None:
         """Store the agreed pass 2 values as gold, and drop gold values that no longer apply
         after a decision changed what they depend on."""

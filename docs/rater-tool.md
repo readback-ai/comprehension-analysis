@@ -166,7 +166,8 @@ uv run export-labels
 writes four tables to `$CA_DATA_DIR/labels/export/`, each as Parquet and CSV (`--out DIR` for
 another folder, `--labels` and `--queue` as for the tool). Every row carries `session_id` and
 a message reference, and `sample`: `pilot`, `full` or `calibration` (left out of agreement
-figures and frame estimates).
+figures and frame estimates). The sample comes from the rating queue, so the export refuses
+to run without the queue file, or if a labeled session isn't in it.
 
 | Table | One row per | Columns besides session_id and sample |
 | --- | --- | --- |

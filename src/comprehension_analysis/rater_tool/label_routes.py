@@ -89,7 +89,9 @@ def add_labeling_routes(
 
     def labeling(session_id: str) -> SessionLabeling:
         rows = session_rows(session_id)
-        return SessionLabeling(store, session_id, rows, session_units(rows))
+        session = SessionLabeling(store, session_id, rows, session_units(rows))
+        session.settle()
+        return session
 
     def has_active_claim(session_id: str, name: str) -> bool:
         claims = store.claims(session_id, name)

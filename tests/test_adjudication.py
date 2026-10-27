@@ -4,6 +4,7 @@ run; full-sample sessions are adjudicated blind; every decided gold value has a 
 export reproduces both raters' labels and the gold labels in tables of a fixed shape."""
 
 import re
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -12,7 +13,9 @@ from fastapi.testclient import TestClient
 
 from comprehension_analysis.converter import convert_transcript
 from comprehension_analysis.rater_tool.app import create_app
+from comprehension_analysis.rater_tool.codebook import PASS2_FIELDS
 from comprehension_analysis.rater_tool.export import TABLES, export_tables, write_tables
+from comprehension_analysis.rater_tool.export import main as export_main
 from comprehension_analysis.rater_tool.labeling import (
     ADJUDICATE,
     DONE,
@@ -21,7 +24,7 @@ from comprehension_analysis.rater_tool.labeling import (
     SessionLabeling,
 )
 from comprehension_analysis.rater_tool.labels import LabelStore
-from comprehension_analysis.rater_tool.rating_queue import load_queue
+from comprehension_analysis.rater_tool.rating_queue import RatingQueue, load_queue
 from comprehension_analysis.rater_tool.units import session_units
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -308,3 +311,49 @@ def test_pass_2_stays_open_for_the_second_rater(pilot, tmp_path):
     _both_label(pilot)
     _finish(pilot, A, 2)
     assert _labeling(tmp_path).stage(B, True) == IN_PASS2
+
+
+def _drop_pass2_gold(store, sid):
+    """Make the database look like one from before #89: pass 2 finished, no gold kept."""
+    for field, ref in list(store.gold(sid)):
+        if field not in ("delivery", "move_on"):
+            store.delete_gold(sid, field, ref)
+
+
+def test_gold_is_filled_in_for_passes_finished_before_it_was_kept(pilot, tmp_path):
+    _both_label(pilot)
+    _finish(pilot, A, 2), _finish(pilot, B, 2)
+    store = _store(tmp_path)
+    _drop_pass2_gold(store, "s1")
+    assert not _labeling(tmp_path).pass2_adjudicated()
+
+    page = pilot.get("/agree/s1", headers=_as(PI)).text  # opening the session fills it in
+    assert store.gold("s1")[("m1", "main:8")].value == "acceptance"
+    assert page.count("class=save") == 5
+
+    # A calibration session's pass 2 is gold as entered; the export fills it in too.
+    pilot.post("/calibration/cal", headers=_as(PI))
+    _finish(pilot, PI, 1, sid="cal")
+    cal = _labeling(tmp_path, "cal")
+    for spec in PASS2_FIELDS:
+        if spec.options and spec.when is None:
+            for ref in cal.pass2_refs(spec.unit):
+                _label(pilot, PI, spec.name, ref, spec.options[-1][0], sid="cal")
+    assert _finish(pilot, PI, 2, sid="cal") == {"missing": []}
+    _drop_pass2_gold(store, "cal")
+    queue = load_queue(tmp_path / "sampling" / "rating_queue.csv")
+    gold = export_tables(store, queue, lambda sid: _rows(SESSIONS[sid]))["gold_labels"]
+    cal_gold = gold[gold["session_id"] == "cal"]
+    assert set(cal_gold["pass"]) == {1, 2} and set(cal_gold["resolution"]) == {"joint"}
+
+
+def test_the_export_needs_the_queue_to_know_each_sample(pilot, tmp_path, monkeypatch):
+    _both_label(pilot)
+    with pytest.raises(ValueError, match="aren't in the rating queue"):
+        export_tables(_store(tmp_path), RatingQueue((), ()), lambda sid: _rows(SESSIONS[sid]))
+
+    monkeypatch.setenv("CA_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["export-labels", "--queue", str(tmp_path / "none.csv")])
+    with pytest.raises(SystemExit):
+        export_main()
+    assert not (tmp_path / "labels" / "export").exists()
