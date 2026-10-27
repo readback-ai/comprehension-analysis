@@ -3,6 +3,9 @@ proposal, agreeing boundaries, and pass 2 on the gold episodes. Converter fixtur
 
 import json
 import re
+import sqlite3
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -169,6 +172,46 @@ def test_claims_are_released_after_a_week_without_pass_1(tmp_path):
     assert serve("cy") is None  # nobody has b now, but cy labeled it: she isn't served it
     assert store.claims("b", "cy")[0].claimed_at < clock["now"]
     assert serve("ana") == "b"
+
+
+def test_a_released_claim_isnt_served_again(tmp_path):
+    clock = {"now": datetime(2026, 11, 2, tzinfo=UTC)}
+    store = LabelStore(tmp_path / "labels.sqlite", now=lambda: clock["now"])
+    queue = RatingQueue(("x", "y"), ())
+
+    def serve(rater):
+        return next_session(queue, store, rater, lambda sid: True)
+
+    assert serve("eve") == "x"
+    clock["now"] += timedelta(days=8)  # released without a label
+    assert serve("eve") == "y"  # not x again, which would reset her week
+    assert serve("fay") == "x"  # x went back to the queue for others
+
+
+def test_claiming_is_atomic_across_copies_of_the_tool(tmp_path):
+    """Another process holds the write lock and fills x's two places while this copy is
+    claiming: the claim waits for it, then sees x is full."""
+    path = tmp_path / "labels.sqlite"
+    store = LabelStore(path)
+    other = sqlite3.connect(path, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    result = {}
+    claiming = threading.Thread(
+        target=lambda: result.update(
+            sid=next_session(RatingQueue(("x", "y"), ()), store, "cy", lambda sid: True)
+        )
+    )
+    claiming.start()
+    time.sleep(0.3)  # long enough for an unguarded claim to read x as empty
+    for rater in ("ana", "ben"):
+        other.execute(
+            "INSERT INTO claims VALUES ('x', ?, ?, 0)",
+            (rater, datetime.now(UTC).isoformat(timespec="microseconds")),
+        )
+    other.execute("COMMIT")
+    claiming.join(10)
+    assert result["sid"] == "y"
+    assert [c.rater for c in store.claims(session_id="x")] == ["ana", "ben"]
 
 
 def test_queue_file(tmp_path):

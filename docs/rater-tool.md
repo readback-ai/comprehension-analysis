@@ -91,10 +91,12 @@ session:
 ## Labeling
 
 **Rating queue** (`/queue`). **Next session** gives you the first session in the queue's fixed
-random order that has fewer than two raters and that you haven't labeled, and records your
-claim. A claim holds once you finish pass 1; one not finished within a week is released, the
-session goes back to the queue, and you can't label it any more. The page lists your sessions
-and their stage, and the calibration sessions.
+random order that has fewer than two raters and that you haven't claimed or labeled, and
+records your claim. A claim holds once you finish pass 1; one not finished within a week is
+released, the session goes back to the queue, and you can't label it or be given it again.
+Checking a session's raters and claiming it happen in one database transaction, so copies of
+the tool sharing a label file can't give a session a third rater. The page lists your
+sessions and their stage, and the calibration sessions.
 
 The queue file has a `session_id` column in queue order and a `calibration` column (true for
 the 5 calibration sessions, which the queue never serves). Seeding it for the pilot, with its

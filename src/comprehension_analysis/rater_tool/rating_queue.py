@@ -6,9 +6,10 @@ order and a `calibration` column marking the sessions all raters label together,
 queue. Seeding it for the pilot is #74.
 
 **Next session** gives a rater the first session in the order that has fewer than two raters
-and that they haven't labeled, and records their claim. A claim counts until the rater
-finishes pass 1; one not finished within a week is released, and the session goes back to
-the queue. A rater whose claim was released can't label that session any more.
+and that they haven't claimed or labeled, and records their claim. A claim counts until the
+rater finishes pass 1; one not finished within a week is released, and the session goes back
+to the queue. A rater whose claim was released can't label that session any more, and isn't
+given it again.
 """
 
 from __future__ import annotations
@@ -66,17 +67,16 @@ def next_session(
 ) -> str | None:
     """Claim and return the rater's next session, or None when no session needs them.
 
-    `available` says whether a session can be opened (it has been converted)."""
-    now = store.now()
-    for session_id in queue.order:
-        if not available(session_id) or store.has_labels(session_id, rater):
-            continue
-        raters = active_raters(store, session_id, now)
-        if rater in raters or len(raters) >= RATERS_PER_SESSION:
-            continue
-        store.claim(session_id, rater)
-        return session_id
-    return None
+    `available` says whether a session can be opened (it has been converted). Checking and
+    claiming are one transaction, so copies of the tool sharing a label file can't overfill a
+    session."""
+    return store.claim_first(
+        queue.order,
+        rater,
+        limit=RATERS_PER_SESSION,
+        active_since=store.now() - timedelta(days=CLAIM_DAYS),
+        available=available,
+    )
 
 
 def claim_calibration(queue: RatingQueue, store: LabelStore, session_id: str, rater: str) -> str:
@@ -84,8 +84,4 @@ def claim_calibration(queue: RatingQueue, store: LabelStore, session_id: str, ra
     returns who that is."""
     if session_id not in queue.calibration:
         raise ValueError(f"{session_id} isn't a calibration session")
-    claims = store.claims(session_id=session_id)
-    if claims:
-        return claims[0].rater
-    store.claim(session_id, rater, joint=True)
-    return rater
+    return store.claim_joint(session_id, rater)
