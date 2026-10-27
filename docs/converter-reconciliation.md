@@ -21,11 +21,12 @@ differences.
 
 - The release has 5,851 sessions. 4,922 have a Claude Code log, and all 4,922 convert.
 - **4,862 sessions are in the study population**: a human gave input and the agent answered.
-  That includes 733 where the human gave a task and left after the agent's work, whose last
+  That includes 734 where the human gave a task and left after the agent's work, whose last
   delivery's M1 response is none.
-- 2,772 human turns, in 854 sessions, reach the log inside tool results: answers to the
+- 2,633 human turns, in 845 sessions, reach the log inside tool results: answers to the
   agent's questions, feedback typed when declining a permission prompt, plan approvals, and
-  messages typed while a tool ran (#92).
+  messages typed while a tool ran. Another 1,574 rows, in 932 sessions, are human actions
+  without words, which are not turns (#92).
 - The parquet proxy has 3,857 sessions, and 3,839 of them are in the population. Most of the
   difference is the proxy's two-prompt minimum and SWE-chat's agent labels.
 - Transluce has 4,845 Claude Code runs, and every one has a converted session here. 4,785 of
@@ -80,13 +81,15 @@ session where the human says "do X" and exits belongs in it. The human presumabl
 work without much review, though the log can't show that; its last delivery's M1 response is
 none, and it scores zero for M2, M3 and M4.
 
-- 4,077 have a human turn after the first agent action.
-- 733 end without one: the human gave a task and left after the agent acted.
+- 4,076 have a human turn after the first agent action.
+- 734 end without one: the human gave a task and left after the agent acted.
 - 52 have no agent action: the agent answered in text only.
 
-They hold 43,730 human turns: 32,525 prompts, 7,055 slash commands, 1,677 answers to the
-agent's questions, 1,267 plan approvals, 607 rejections with feedback, 347 `!` commands and
-252 messages typed while the agent worked.
+They hold 43,591 human turns: 32,525 prompts, 7,055 slash commands, 1,624 answers to the
+agent's questions, 1,267 plan approvals (882 that start a session, 380 in the session and 5 of
+plans the human edited first), 521 rejections with feedback, 347 `!` commands and 252 messages
+typed while the agent worked. They also hold 1,574 human actions: 1,435 plain rejections, 86
+"Chat about this" choices and 53 empty answers.
 
 60 converted sessions are outside the population: 49 with no human turn at all (47 agent-team
 members driven only by other agents, 2 holding Conductor instructions alone) and 11 where the
@@ -107,24 +110,36 @@ calibration shortlist found human input inside tool results (#92):
   Code sends it as `Implement the following plan:`, usually to start a new session. The text
   is generated, but approving is the human's turn: 882 entries in 878 sessions. An approval
   in the same session reaches the log as the `ExitPlanMode` result instead (below).
-- **Human input inside tool results is a human turn** (#92). Claude Code returns some of the
-  human's input to the agent as a tool result, which the converter had counted as the
-  agent's. In the main transcript:
-  - 1,677 answers to the agent's questions in 499 sessions: `AskUserQuestion` results
-    (1,638) and Conductor's own question tool (39). The 47 questions that failed and one the
-    human cancelled carry no answer and stay tool results.
-  - 607 rejections with feedback in 302 sessions: the human declined a permission prompt
-    and typed what to do instead, most often on `ExitPlanMode` (196), `Bash` (151), `Edit`
-    (147) and `AskUserQuestion` (86). The 1,435 rejections with nothing typed stay tool
-    results; the human's next message is the turn.
-  - 385 plan approvals in 260 sessions, as `ExitPlanMode` results.
+- **Human input inside tool results** (#92; PI decision, Oct 26). Claude Code returns some
+  of the human's input to the agent as a tool result, which the converter had counted as the
+  agent's. In the main transcript, explicit feedback and approvals are human turns (spec §3,
+  revised Oct 26):
+  - 1,624 answers to the agent's questions in 494 sessions: `AskUserQuestion` results
+    (1,585) and Conductor's own question tool (39).
+  - 521 rejections with feedback in 267 sessions: the human declined a permission prompt
+    and typed what to do instead, most often on `ExitPlanMode` (196), `Bash` (151) and
+    `Edit` (147).
+  - 385 plan approvals in 260 sessions, as `ExitPlanMode` results: 380 of the plan as
+    written and 5 of a plan the human edited first (kind `edited_plan_approval`).
   - 103 messages in 47 sessions the human typed while a tool ran, which Claude Code delivers
     as text beside that tool's result. The only other text there is Claude Code's
     `Tool loaded.` (579), which stays injected.
 
-  All 854 sessions with one were already in the population; 76 of them had no human turn
-  after the first agent action before and have one now. Subagent transcripts hold 6 more answers (to Conductor's
-  question tool), which stay out like every subagent row.
+  All 845 sessions with one were already in the population; 75 of them had no human turn
+  after the first agent action before and have one now. Acting through a tool's prompt
+  without words is a human action instead (`is_human_action`, session field
+  `human_actions`; PI decision, Oct 26): raters see it and it counts as oversight, but it is
+  not a turn. There are 1,574 in 932 sessions:
+  - 1,435 permission prompts declined without a word. The human's next message is the turn.
+  - 86 "Chat about this" choices on the agent's questions. Claude Code reports them as
+    declined prompts with a template where feedback would go (`The user wants to clarify
+    these questions…`), so they would otherwise read as typed feedback; the human's next
+    message carries their words.
+  - 53 questions submitted with no answer, in 8 sessions.
+
+  The 47 questions that failed and the one the human cancelled carry no input and stay tool
+  results. Subagent transcripts hold 6 more answers (to Conductor's question tool), which stay
+  out like every subagent row.
 
 ## Against the parquet proxy
 

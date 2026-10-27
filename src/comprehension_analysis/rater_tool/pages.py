@@ -1,0 +1,497 @@
+"""The rater tool's pages: plain HTML with a little CSS, and a few lines of JavaScript on the
+shortlist page, which opens a session in a pane below the list, both on screen at once. Every
+value from a session is escaped."""
+
+from __future__ import annotations
+
+import json
+import re
+from html import escape
+from typing import Any
+
+import pandas as pd
+
+from comprehension_analysis.claude_code import MAIN_TRANSCRIPT
+from comprehension_analysis.rater_tool.pick import MIN_OVERSOLD, PICK_SIZE
+from comprehension_analysis.rater_tool.proposal import Proposal
+
+GAP_SECONDS = 60  # gaps longer than this are shown
+# The argument a tool call's one-line summary shows, by the first key the call has.
+SUMMARY_KEYS = (
+    "command",
+    "file_path",
+    "path",
+    "pattern",
+    "url",
+    "description",
+    "query",
+    "prompt",
+    "skill",
+)
+SUMMARY_LENGTH = 100
+# In a declined permission prompt's result, what comes before the feedback the human typed.
+REJECTION_FEEDBACK = "To tell you how to proceed, the user said:"
+
+STYLE = """
+body { font: 14px/1.45 system-ui, sans-serif; margin: 0; color: #1d1d1f; background: #fff; }
+header { padding: 12px 20px; border-bottom: 1px solid #ddd; }
+header h1 { font-size: 17px; margin: 0 0 4px; }
+.layout { display: flex; }
+nav.outline { width: 260px; flex: none; position: sticky; top: 0; align-self: flex-start;
+  max-height: 100vh; overflow: auto; padding: 12px 16px; border-right: 1px solid #ddd;
+  font-size: 13px; box-sizing: border-box; }
+nav.outline ol { padding-left: 18px; margin: 6px 0; }
+nav.outline li { margin-bottom: 6px; }
+main { flex: 1; min-width: 0; padding: 12px 20px 60px; }
+.msg { border-left: 3px solid #ccc; margin: 10px 0; padding: 4px 10px; }
+.msg.human { border-color: #2f6fde; background: #f3f7ff; }
+.msg.agent { border-color: #3a9a5b; }
+.msg.tool { border-color: #bbb; font-size: 13px; }
+.msg.action { border-color: #8fb0ea; font-size: 13px; }
+.msg.injected { border-color: #e0e0e0; color: #666; font-size: 13px; }
+.head { font-size: 12px; color: #666; }
+.ref { font-family: ui-monospace, monospace; color: #1d1d1f; font-weight: 600; }
+.text { white-space: pre-wrap; overflow-wrap: anywhere; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f6f6f6; padding: 6px 8px;
+  margin: 4px 0; font-size: 12px; }
+.badge { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 8px;
+  margin-left: 4px; background: #eee; color: #333; }
+.badge.rejected, .badge.error { background: #fde2e1; color: #9b1c1c; }
+.badge.interrupt, .badge.interrupted { background: #fff1d6; color: #8a5300; }
+.badge.delivery, .badge.move-on { background: #e4ecff; color: #1f4fae; }
+.badge.action { background: #eef3fb; color: #1f4fae; }
+.badge.human { background: #2f6fde; color: #fff; }
+.badge.synthetic { background: #eee; color: #777; }
+.call { font-family: ui-monospace, monospace; font-size: 12px; margin: 2px 0; }
+details.subagent { margin: 6px 0 6px 18px; border: 1px dashed #b9c7b9; padding: 4px 8px; }
+details.subagent > summary { font-size: 13px; color: #2d6a3e; }
+.gap { font-size: 12px; color: #8a5300; margin: 8px 0 0; }
+table { border-collapse: collapse; }
+th, td { border-bottom: 1px solid #e5e5e5; padding: 5px 8px; text-align: left; font-size: 13px; }
+td.id { font-family: ui-monospace, monospace; font-size: 12px; }
+td.num { text-align: right; }
+td.stale { color: #9b1c1c; }
+th[title] { text-decoration: underline dotted; cursor: help; }
+input[type=text] { width: 320px; }
+#coverage li.met { color: #2d6a3e; }
+#coverage li.unmet { color: #9b1c1c; }
+tr.open td { background: #dbe7ff; }
+#viewer:empty { display: none; }
+#viewer header button { float: right; }
+/* A session open on the shortlist page: the list keeps the top of the screen and the session
+   fills the rest; each scrolls on its own. */
+body.split { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+body.split > header .head { display: none; }
+body.split > #list { flex: none; max-height: 34vh; overflow: auto; padding-bottom: 6px; }
+body.split > #list h2 { font-size: 14px; margin: 8px 0 2px; }
+body.split > #viewer { flex: 1; min-height: 0; display: flex; flex-direction: column;
+  border-top: 2px solid #2f6fde; }
+#viewer > header { flex: none; }
+body.split #viewer > .layout { flex: 1; min-height: 0; }
+body.split #viewer nav.outline { position: static; align-self: stretch; max-height: none; }
+body.split #viewer .layout > main { overflow: auto; }
+@media (max-width: 800px) { .layout { display: block; } nav.outline { width: auto;
+  position: static; max-height: none; border-right: 0; border-bottom: 1px solid #ddd; } }
+"""
+
+
+def document(title: str, body: str, script: str = "") -> str:
+    return (
+        "<!doctype html><html lang=en><head><meta charset=utf-8>"
+        '<meta name=viewport content="width=device-width, initial-scale=1">'
+        f"<title>{escape(title)}</title><style>{STYLE}</style></head>"
+        f"<body>{body}{f'<script>{script}</script>' if script else ''}</body></html>"
+    )
+
+
+# Session page
+
+
+def session_page(session_id: str, rows: pd.DataFrame, proposal: Proposal) -> str:
+    """One session on a page of its own."""
+    return document(f"Session {session_id}", session_view(session_id, rows, proposal))
+
+
+def session_view(
+    session_id: str, rows: pd.DataFrame, proposal: Proposal, *, below_list: bool = False
+) -> str:
+    """One session: the main transcript, subagent transcripts folded under the calls that
+    started them, a human-turn outline, and the delivery and move-on proposal (read-only).
+
+    `below_list` is the view the shortlist page opens under its list, with a Close button
+    instead of the link back to the shortlist."""
+    rows = rows.sort_values(["transcript", "position"])
+    transcripts = {name: group for name, group in rows.groupby("transcript", sort=False)}
+    main = transcripts.get(MAIN_TRANSCRIPT, rows[:0])
+    launched: dict[str, list[str]] = {}
+    for name, group in transcripts.items():
+        if name != MAIN_TRANSCRIPT:
+            launched.setdefault(_value(group.iloc[0]["parent_tool_use_id"]) or "", []).append(name)
+    calls = {
+        call.get("id")
+        for value in rows["tool_calls"]
+        if _value(value)
+        for call in json.loads(value)
+    }
+    page = _Renderer(transcripts, launched, proposal)
+    body = page.transcript(MAIN_TRANSCRIPT)
+    unlinked = [name for parent, names in launched.items() if parent not in calls for name in names]
+    if unlinked:
+        body += "<h2>Subagent runs with no launching call in the log</h2>"
+        body += "".join(page.subagent(name) for name in unlinked)
+
+    human = main[main["is_human_turn"]]
+    outline = "".join(
+        f'<li><a class=ref href="#{_anchor(MAIN_TRANSCRIPT, row["position"])}">'
+        f"main:{row['position']}</a> {escape(_first_line(_turn_text(row), 70))}</li>"
+        for row in human.to_dict("records")
+    )
+    back = (
+        "<button type=button data-close>Close</button>"
+        if below_list
+        else "<a href='/'>Shortlist</a>"
+    )
+    header = (
+        f"<header><h1>Session {escape(session_id)}</h1><div class=head>"
+        f"{len(main)} messages in main, {len(human)} human turns, "
+        f"{len(transcripts) - (1 if len(main) else 0)} subagent runs. "
+        "References are <span class=ref>transcript:position</span>. "
+        '<span class="badge delivery">proposed delivery</span>'
+        '<span class="badge move-on">proposed move-on</span> are the mechanical proposal '
+        f"(read-only). {back}</div></header>"
+    )
+    nav = f"<nav class=outline><strong>Human turns</strong><ol>{outline}</ol></nav>"
+    return f"{header}<div class=layout>{nav}<main>{body}</main></div>"
+
+
+class _Renderer:
+    def __init__(self, transcripts, launched, proposal: Proposal):
+        self.transcripts = transcripts
+        self.launched = launched
+        self.deliveries = set(proposal.deliveries)
+        self.move_ons = set(proposal.move_ons)
+
+    def transcript(self, name: str) -> str:
+        group = self.transcripts.get(name)
+        if group is None:
+            return ""
+        out, previous = [], None
+        for row in group.to_dict("records"):
+            out.append(_gap(previous, row.get("timestamp")))
+            out.append(self.message(row))
+            previous = row.get("timestamp") if _value(row.get("timestamp")) else previous
+        return "".join(out)
+
+    def subagent(self, name: str) -> str:
+        group = self.transcripts[name]
+        prompt = _first_line(group.iloc[0]["text"], 80)
+        count = f"{len(group)} message{'s' if len(group) != 1 else ''}"
+        return (
+            f'<details class=subagent id="{escape(name)}"><summary>{escape(name)}: '
+            f"{count}. {escape(prompt)}</summary>{self.transcript(name)}</details>"
+        )
+
+    def message(self, row: dict[str, Any]) -> str:
+        transcript, position = row["transcript"], int(row["position"])
+        in_main = transcript == MAIN_TRANSCRIPT
+        badges, inner = [], ""
+        text = _value(row.get("text")) or ""
+        if row["role"] == "assistant":
+            css = "agent"
+            if _true(row.get("is_synthetic")):
+                badges.append(("synthetic", "&lt;synthetic&gt;"))
+            if in_main and position in self.deliveries:
+                badges.append(("delivery", "proposed delivery"))
+            if _value(row.get("reasoning")):
+                reasoning = escape(row["reasoning"])
+                inner += f"<details><summary>reasoning</summary><pre>{reasoning}</pre></details>"
+            if text:
+                inner += f"<div class=text>{escape(text)}</div>"
+            for call in json.loads(row["tool_calls"]) if _value(row.get("tool_calls")) else []:
+                inner += self.call(call)
+        elif row["role"] == "tool":
+            # A tool result can carry explicit feedback or approval (an answer, feedback with a
+            # rejection, a plan approval), which shows as a human turn, or a human action without
+            # words (a rejection with nothing typed), which is flagged but isn't a turn (#92).
+            human = _true(row.get("is_human_turn"))
+            action = _true(row.get("is_human_action"))
+            css = "human" if human else "action" if action else "tool"
+            if human:
+                badges.append(("human", "human turn"))
+            if human and in_main and position in self.move_ons:
+                badges.append(("move-on", "proposed move-on"))
+            if action:
+                badges.append(("action", "human action"))
+            if _true(row.get("is_permission_rejection")):
+                badges.append(("rejected", "permission rejected"))
+            if _true(row.get("is_error")) and not (human or action):
+                badges.append(("error", "tool error"))
+            if _true(row.get("tool_interrupted")):
+                badges.append(("interrupted", "interrupted"))
+            inner = f"<div class=text>{escape(text)}</div>" if human else _collapsed(text)
+        elif _true(row.get("is_human_turn")):
+            css = "human"
+            if in_main and position in self.move_ons:
+                badges.append(("move-on", "proposed move-on"))
+            inner = f"<div class=text>{escape(text)}</div>"
+        elif _true(row.get("is_interrupt")):
+            css = "injected"
+            badges.append(("interrupt", "interrupt"))
+            inner = f"<div class=text>{escape(text)}</div>"
+        elif row["kind"] == "subagent_prompt":
+            css = "agent"
+            inner = f"<div class=text>{escape(text)}</div>"
+        else:
+            css = "injected"
+            inner = _collapsed(text)
+        label = row["kind"]
+        if row["role"] == "tool":
+            label = _value(row.get("tool_name")) or "tool"
+            if row["kind"] != "tool_result":
+                label += f" · {row['kind']}"
+        stamp = _time(row.get("timestamp"))
+        head = (
+            f"<div class=head><span class=ref>{escape(transcript)}:{position}</span> "
+            f"{escape(str(label))}{f' · {stamp}' if stamp else ''}"
+            + "".join(f'<span class="badge {cls}">{text}</span>' for cls, text in badges)
+            + "</div>"
+        )
+        anchor = _anchor(transcript, position)
+        return f'<div class="msg {css}" id="{anchor}">{head}{inner}</div>'
+
+    def call(self, call: dict[str, Any]) -> str:
+        name = str(call.get("name") or "tool")
+        summary = _call_summary(call.get("input"))
+        args = json.dumps(call.get("input"), indent=2, ensure_ascii=False)
+        out = (
+            f"<details class=call><summary>{escape(name)}"
+            f"{' · ' + escape(summary) if summary else ''}</summary>"
+            f"<pre>{escape(args)}</pre></details>"
+        )
+        for sub in self.launched.get(call.get("id") or "", []):
+            out += self.subagent(sub)
+        return out
+
+
+def _call_summary(args: Any) -> str:
+    if isinstance(args, dict):
+        for key in SUMMARY_KEYS:
+            value = args.get(key)
+            if isinstance(value, str) and value.strip():
+                return _first_line(value, SUMMARY_LENGTH)
+        if args:
+            return _first_line(json.dumps(args, ensure_ascii=False), SUMMARY_LENGTH)
+    return ""
+
+
+def _turn_text(row: dict[str, Any]) -> str:
+    """A human turn's text for the outline: for input given through a tool result, the
+    human's part of it."""
+    text = str(_value(row.get("text")) or "")
+    if row["role"] != "tool":
+        return _without_tags(text)
+    if row["kind"] == "rejection_feedback":
+        return "Declined: " + text.split(REJECTION_FEEDBACK, 1)[-1].strip()
+    if row["kind"] == "question_answer":
+        answers = re.sub(r"^(User has answered your questions:|User responses:)\s*", "", text)
+        answers = answers.split(". You can now continue with the user's answers", 1)[0]
+        return "Answered: " + answers.strip()
+    if row["kind"] == "edited_plan_approval":
+        return "Edited the plan and approved it"
+    if row["kind"] == "plan_approval":
+        return "Approved the plan"
+    return text
+
+
+def _without_tags(text: Any) -> str:
+    """Text for the outline: IDE context dropped and wrapper tags removed."""
+    text = re.sub(r"<(ide_[a-z_]+)>.*?</\1>", " ", str(text or ""), flags=re.S)
+    return re.sub(r"</?[A-Za-z_-]+>", " ", text)
+
+
+def _collapsed(text: str) -> str:
+    """Text collapsed to its first line, expandable to the rest."""
+    first = _first_line(text, 200)
+    if text.strip() == first.strip():
+        return f"<div class=text>{escape(text)}</div>"
+    return f"<details><summary>{escape(first)}</summary><pre>{escape(text)}</pre></details>"
+
+
+def _gap(previous, current) -> str:
+    if not (_value(previous) and _value(current)):
+        return ""
+    seconds = (pd.Timestamp(current) - pd.Timestamp(previous)).total_seconds()
+    if seconds <= GAP_SECONDS:
+        return ""
+    minutes, secs = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    span = f"{hours} h {minutes} min" if hours else f"{minutes} min {secs} s"
+    return f"<div class=gap>{span} later</div>"
+
+
+def _time(value) -> str:
+    return pd.Timestamp(value).strftime("%Y-%m-%d %H:%M:%S UTC") if _value(value) else ""
+
+
+def _first_line(text: Any, limit: int) -> str:
+    line = next((part for part in str(text or "").splitlines() if part.strip()), "").strip()
+    return line if len(line) <= limit else line[: limit - 1] + "…"
+
+
+def _anchor(transcript: str, position: int) -> str:
+    return escape(f"{transcript}-{position}", quote=True)
+
+
+def _true(value: Any) -> bool:
+    """A flag that is set: missing (None or NA) counts as not set."""
+    return _value(value) is not None and bool(value)
+
+
+def _value(value: Any) -> Any:
+    """The value, or None when it is missing (None or a pandas NA)."""
+    if value is None:
+        return None
+    try:
+        return None if pd.isna(value) else value
+    except (TypeError, ValueError):
+        return value
+
+
+# Shortlist page
+
+
+def shortlist_page(
+    shortlist: pd.DataFrame,
+    converted: dict[str, tuple[int, int] | None],
+    picked: dict[str, str],
+) -> str:
+    """The calibration shortlist, with the pick form and a live coverage check.
+
+    `converted` holds each converted session's human turns and human actions, or None when its
+    file predates human actions (#92)."""
+    rows = []
+    for row in shortlist.to_dict("records"):
+        sid = row["session_id"]
+        link = (
+            f'<a href="/session/{escape(sid)}" data-open="{escape(sid)}">open</a>'
+            if sid in converted
+            else "<span title='Convert it first: see docs/rater-tool.md'>not converted</span>"
+        )
+        checked = " checked" if sid in picked else ""
+        human = _human_input(sid, converted)
+        reason = escape(picked.get(sid, ""), quote=True)
+        rows.append(
+            f'<tr data-id="{escape(sid)}"><td><input type=checkbox{checked}></td>'
+            f"<td class=id>{escape(sid)}</td><td>{link}</td><td>{row['tercile']}</td>"
+            f"<td class=num>{row['prompt_count']}</td>{human}{_yes(row['oversold'])}"
+            f"{_yes(row['permission_rejection'])}{_yes(row['subagent'])}"
+            f'<td><input type=text maxlength=200 value="{reason}" '
+            'placeholder="One-line reason"></td></tr>'
+        )
+    body = (
+        "<header><h1>Calibration pick</h1><div class=head>"
+        f"Pick {PICK_SIZE} sessions from the shortlist, each with a one-line reason. Together "
+        f"they need at least {MIN_OVERSOLD} overselling-flagged sessions, a permission "
+        "rejection, a subagent and every length tercile. The overselling column is Transluce's "
+        "yes/no flag only. SWE-chat prompts is the dataset's own count of typed prompts; human "
+        "turns and human actions are our converter's (#92).</div></header><main id=list>"
+        "<table><thead><tr><th>Pick</th><th>Session</th><th></th><th>Tercile</th>"
+        f'<th title="{escape(_PROMPTS_TIP)}">SWE-chat prompts</th>'
+        f'<th title="{escape(_TURNS_TIP)}">Human turns</th>'
+        f'<th title="{escape(_ACTIONS_TIP)}">Human actions</th>'
+        "<th>Oversold</th><th>Rejection</th><th>Subagent</th>"
+        f"<th>Reason</th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
+        "<h2>Coverage</h2><ul id=coverage></ul>"
+        "<p><button id=save>Save the pick</button> <span id=result></span></p></main>"
+        "<section id=viewer></section>"
+    )
+    return document("Calibration pick", body, _SHORTLIST_SCRIPT)
+
+
+_PROMPTS_TIP = "SWE-chat's prompt count: typed prompts only. The length terciles use it."
+_TURNS_TIP = (
+    "Human turns in main: prompts, plus answers to the agent's questions, feedback typed when "
+    "declining a tool call, and plan approvals (#92)"
+)
+_ACTIONS_TIP = (
+    "Human actions in main, which are not turns: tool calls declined without a word, "
+    "Chat about this, and empty answers (#92)"
+)
+
+
+def _human_input(session_id: str, converted: dict[str, tuple[int, int] | None]) -> str:
+    """The human turns and human actions cells of a shortlist row."""
+    if session_id not in converted:
+        return "<td></td><td></td>"
+    counts = converted[session_id]
+    if counts is None:
+        return (
+            "<td colspan=2 class=stale title='Converted before human actions (#92): convert it "
+            "again, see docs/rater-tool.md'>convert again</td>"
+        )
+    turns, actions = counts
+    return f"<td class=num>{turns}</td><td class=num>{actions}</td>"
+
+
+def _yes(flag: bool) -> str:
+    return f"<td>{'yes' if flag else 'no'}</td>"
+
+
+_SHORTLIST_SCRIPT = """
+const rows = [...document.querySelectorAll('tr[data-id]')];
+const picks = () => rows.filter(r => r.querySelector('input[type=checkbox]').checked)
+  .map(r => ({session_id: r.dataset.id, reason: r.querySelector('input[type=text]').value}));
+const post = (url, body) => fetch(url, {method: 'POST',
+  headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+async function check() {
+  const res = await post('/coverage', {session_ids: picks().map(p => p.session_id)});
+  const {unmet} = await res.json();
+  const list = document.getElementById('coverage');
+  list.innerHTML = '';
+  const items = unmet.length ? unmet.map(u => ['unmet', 'Still needed: ' + u])
+    : [['met', 'All requirements met']];
+  for (const [cls, text] of items) {
+    const li = document.createElement('li'); li.className = cls; li.textContent = text;
+    list.appendChild(li);
+  }
+}
+document.addEventListener('change', check);
+
+// Open a session in a pane below the list: the list stays on screen above it.
+const viewer = document.getElementById('viewer');
+async function openSession(id) {
+  const res = await fetch('/session/' + encodeURIComponent(id) + '/view');
+  if (!res.ok) { viewer.textContent = 'Could not open ' + id + '.'; return; }
+  viewer.innerHTML = await res.text();
+  document.body.classList.add('split');
+  rows.forEach(r => r.classList.toggle('open', r.dataset.id === id));
+  const row = rows.find(r => r.dataset.id === id);
+  if (row) row.scrollIntoView({block: 'nearest'});
+  history.replaceState(null, '', '?session=' + encodeURIComponent(id));
+}
+function closeSession() {
+  viewer.innerHTML = '';
+  document.body.classList.remove('split');
+  rows.forEach(r => r.classList.remove('open'));
+  history.replaceState(null, '', location.pathname);
+}
+document.addEventListener('click', event => {
+  const open = event.target.closest('a[data-open]');
+  if (open && !(event.metaKey || event.ctrlKey || event.shiftKey)) {
+    event.preventDefault();
+    openSession(open.dataset.open);
+  } else if (event.target.closest('[data-close]')) {
+    closeSession();
+  }
+});
+const start = new URLSearchParams(location.search).get('session');
+if (start) openSession(start);
+document.getElementById('save').addEventListener('click', async () => {
+  const res = await post('/pick', {picks: picks()});
+  const data = await res.json();
+  document.getElementById('result').textContent = res.ok
+    ? 'Saved to ' + data.saved + '. Commit it in a PR.'
+    : 'Not saved. Still needed: ' + data.missing.join('; ');
+});
+check();
+"""

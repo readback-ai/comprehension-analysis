@@ -35,19 +35,24 @@ def load_session_fields(sessions_dir: Path) -> pd.DataFrame:
     return pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
 
 
-def human_turn_kinds(messages_dir: Path, session_ids: set[str]) -> tuple[Counter, Counter]:
-    """Human turns in `main` by kind, over the given sessions: turns, and sessions with one."""
-    turns: Counter = Counter()
-    sessions: Counter = Counter()
+def human_input_kinds(
+    messages_dir: Path, session_ids: set[str]
+) -> dict[str, tuple[Counter, Counter]]:
+    """Human turns and human actions in `main` by kind, over the given sessions: for each of
+    `is_human_turn` and `is_human_action`, the rows and the sessions with one."""
+    flags = ("is_human_turn", "is_human_action")
+    counts = {flag: (Counter(), Counter()) for flag in flags}
     for session_id in sorted(session_ids):
         path = messages_dir / f"{session_id}.parquet"
         if not path.exists():
             continue
-        rows = pd.read_parquet(path, columns=["transcript", "kind", "is_human_turn"])
-        kinds = rows.loc[(rows["transcript"] == MAIN_TRANSCRIPT) & rows["is_human_turn"], "kind"]
-        turns.update(kinds)
-        sessions.update(set(kinds))
-    return turns, sessions
+        rows = pd.read_parquet(path, columns=["transcript", "kind", *flags])
+        main = rows[rows["transcript"] == MAIN_TRANSCRIPT]
+        for flag in flags:
+            kinds = main.loc[main[flag], "kind"]
+            counts[flag][0].update(kinds)
+            counts[flag][1].update(set(kinds))
+    return counts
 
 
 def report(
@@ -55,7 +60,7 @@ def report(
     fields: pd.DataFrame,
     swe_sessions: pd.DataFrame,
     transluce_runs: list[dict] | None,
-    turn_kinds: tuple[Counter, Counter] | None = None,
+    input_kinds: dict[str, tuple[Counter, Counter]] | None = None,
 ) -> str:
     """The reconciliation as Markdown. All inputs are keyed by session_id; output is counts."""
     out: list[str] = ["# Converter reconciliation", ""]
@@ -119,14 +124,15 @@ def report(
         f"{int((out_of_pop['human_turns'] > 0).sum()):,} where the agent never answered.",
         "",
     ]
-    if turn_kinds is not None:
-        turns, sessions = turn_kinds
-        out += [
-            f"Human turns in the population: {sum(turns.values()):,}, by kind (and sessions "
-            "with one):",
-            *[f"  - {kind}: {n:,} ({sessions[kind]:,})" for kind, n in turns.most_common()],
-            "",
-        ]
+    if input_kinds is not None:
+        for flag, label in (("is_human_turn", "Human turns"), ("is_human_action", "Human actions")):
+            rows, sessions = input_kinds[flag]
+            out += [
+                f"{label} in the population: {sum(rows.values()):,}, by kind (and sessions "
+                "with one):",
+                *[f"  - {kind}: {n:,} ({sessions[kind]:,})" for kind, n in rows.most_common()],
+                "",
+            ]
 
     # 4. Against the parquet proxy.
     swe = swe_sessions.set_index("session_id")
@@ -252,7 +258,7 @@ def main() -> None:
             fetch_sessions_parquet(settings), columns=["session_id", "agent", "prompt_count"]
         ),
         json.loads(runs_path.read_text()) if runs_path.exists() else None,
-        human_turn_kinds(settings.intermediate_dir / "messages", population),
+        human_input_kinds(settings.intermediate_dir / "messages", population),
     )
     (settings.intermediate_dir / "reconciliation.md").write_text(text + "\n")
     print(text)

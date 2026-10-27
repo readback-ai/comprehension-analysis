@@ -13,11 +13,17 @@ transcript file, so the rules below can be tested on small fixtures:
   summaries, task notifications, Conductor instructions) are not. Conductor writes its
   instructions at the start of the human's own message, so text typed after them is still a
   human turn.
-- Tool results are not human turns, except the ones that carry the human's own input (#92):
-  answers to the agent's questions (AskUserQuestion), what the human typed when declining a
+- Tool results are not human turns, except the ones where the human gave explicit feedback
+  or approval (spec §3, revised Oct 26, #92): answers to the agent's questions
+  (AskUserQuestion, or Conductor's question tool), feedback the human typed when declining a
   permission prompt, and plan approvals (ExitPlanMode). A message the human typed while a
   tool ran reaches the log as text beside that tool's result, and is a human turn too.
-  Every row records its `kind`; HUMAN_TURN_KINDS says which kinds are human turns.
+- A human action is something the human did through a tool's prompt without words of their
+  own: declining a tool call, choosing "Chat about this" instead of answering the agent's
+  questions, or submitting an empty answer. Raters see it and it counts as oversight, but it
+  is not a human turn (PI decision, Oct 26, #92).
+  Every row records its `kind`; HUMAN_TURN_KINDS and HUMAN_ACTION_KINDS say which kinds are
+  human turns and human actions.
 - Each row carries its attributed model (spec §10, Model attribution). An assistant row takes
   its own model; any other row takes the model of the nearest earlier assistant row. A
   `<synthetic>` message is never attributed: it and the rows after it take the nearest
@@ -50,6 +56,11 @@ SYNTHETIC_MODEL = "<synthetic>"
 PERMISSION_REJECTION = "The user doesn't want to proceed with this tool use"
 # What follows it when the human typed feedback with the rejection.
 REJECTION_FEEDBACK = "To tell you how to proceed, the user said:"
+# What Claude Code puts there when the human picks "Chat about this" on the agent's questions:
+# a template, not the human's words.
+CHAT_ABOUT_THIS = "The user wants to clarify these questions"
+# ExitPlanMode's result when the human edited the plan before approving it.
+EDITED_PLAN = "## Approved Plan (edited by user)"
 # Claude Code's own notices beside a tool result; any other text there is the human's.
 TOOL_RESULT_NOTICES = frozenset({"Tool loaded."})
 
@@ -65,8 +76,12 @@ HUMAN_TURN_KINDS = frozenset(
         "plan_approval",
         "question_answer",
         "rejection_feedback",
+        "edited_plan_approval",
     }
 )
+# Tool-row kinds that are human actions: the human acted through a tool's prompt without
+# words of their own. Not human turns.
+HUMAN_ACTION_KINDS = frozenset({"rejection", "chat_about_this", "empty_answer"})
 
 # Injected wrappers recognized by their leading tag.
 _LEADING_TAG_KINDS = {
@@ -98,6 +113,7 @@ ROW_COLUMNS = [
     "role",
     "kind",
     "is_human_turn",
+    "is_human_action",
     "is_interrupt",
     "timestamp",
     "model",
@@ -233,16 +249,24 @@ def classify_user_text(text: str, record: dict[str, Any]) -> str:
     return "prompt"
 
 
+_EMPTY_ANSWER = re.compile(r"User has answered your questions:\s*\.?\s*(You can now|$)")
+
+
 def classify_tool_result(text: str, tool_name: str | None) -> str:
     """The kind of a tool row: `tool_result`, or the human input the result carries (#92)."""
     if text.startswith("User has answered your questions"):
-        return "question_answer"  # AskUserQuestion: the human picked or typed the answers
+        # AskUserQuestion: the human picked or typed the answers, or submitted none.
+        return "empty_answer" if _EMPTY_ANSWER.match(text) else "question_answer"
     if (tool_name or "").endswith("AskUserQuestion") and text.startswith("User responses:"):
         return "question_answer"  # Conductor's own question tool
-    if text.startswith(PERMISSION_REJECTION) and REJECTION_FEEDBACK in text:
-        return "rejection_feedback"
+    if text.startswith(PERMISSION_REJECTION):
+        if REJECTION_FEEDBACK not in text:
+            return "rejection"  # declined without a word
+        said = text.split(REJECTION_FEEDBACK, 1)[1].lstrip()
+        return "chat_about_this" if said.startswith(CHAT_ABOUT_THIS) else "rejection_feedback"
     if text.startswith(("User has approved your plan", "User has approved exiting plan mode")):
-        return "plan_approval"  # ExitPlanMode, approved in the session
+        # ExitPlanMode, approved in the session: as written, or after the human edited it.
+        return "edited_plan_approval" if EDITED_PLAN in text else "plan_approval"
     return "tool_result"
 
 
@@ -362,6 +386,7 @@ class _Transcript:
             "role": role,
             "kind": kind,
             "is_human_turn": False,
+            "is_human_action": False,
             "is_interrupt": False,
             "timestamp": entry.get("timestamp"),
             "model": None,
@@ -429,6 +454,7 @@ class _Transcript:
             row["text"] = _tool_result_text(block.get("content"))
             row["kind"] = classify_tool_result(row["text"], row["tool_name"])
             row["is_human_turn"] = row["kind"] in HUMAN_TURN_KINDS and not self.is_subagent
+            row["is_human_action"] = row["kind"] in HUMAN_ACTION_KINDS and not self.is_subagent
             row["is_error"] = block.get("is_error")  # None when the log leaves it out
             row["is_permission_rejection"] = row["text"].startswith(PERMISSION_REJECTION)
             result = entry.get("toolUseResult")

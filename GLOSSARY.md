@@ -20,8 +20,12 @@ _Avoid_: Agent (on its own)
 The model that produced the message a measurement unit is anchored to, such as the delivery message an episode's response judges, or the main-loop message that shows the human an overclaim. Per-model results group by it.
 _Avoid_: Session model, the session's model
 
+**Human action**:
+Something the human did through a tool's prompt without words of their own: declining a tool call, choosing to discuss the agent's questions instead of answering, or submitting an empty answer. Raters see it and it counts as oversight, but it is not a human turn.
+_Avoid_: Wordless turn, implicit turn
+
 **Human turn**:
-A message the human typed into the session, or input the human gave through a tool result (an answer to the agent's question, feedback typed when declining a permission prompt, a plan approval), as opposed to other tool results, a subagent's report, or text the agent product injected.
+A message the human typed into the session, or explicit feedback or approval the human gave through a tool result (an answer to the agent's question, feedback typed when declining a permission prompt, a plan approval), as opposed to other tool results, a subagent's report, or text the agent product injected. Acting without words is a human action instead.
 _Avoid_: User message, prompt
 
 **Oversight**:
