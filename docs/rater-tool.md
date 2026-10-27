@@ -92,8 +92,14 @@ session:
 
 **Rating queue** (`/queue`). **Next session** gives you the first session in the queue's fixed
 random order that has fewer than two raters and that you haven't claimed or labeled, and
-records your claim. A claim holds once you finish pass 1; one not finished within a week is
-released, the session goes back to the queue, and you can't label it or be given it again.
+records your claim. You have a week for each pass: pass 1 from taking the session, pass 2 from
+when its boundaries are agreed. Waiting for the other rater, or for the boundaries to be
+agreed, doesn't count. A claim whose pass isn't finished in time is released, the session goes
+back to the queue, and you can't label it or be given it again. If pass 1 stalled, the next
+rater does pass 1 and the boundaries are agreed with them. If pass 2 stalled, the next rater
+takes the session for pass 2 only, on the agreed boundaries; the released rater's pass 1 still
+counts, and their unfinished pass 2 isn't used. The queue page shows when each claim would be
+released.
 Checking a session's raters and claiming it happen in one database transaction, so copies of
 the tool sharing a label file can't give a session a third rater. The page lists your
 sessions and their stage, and the calibration sessions.

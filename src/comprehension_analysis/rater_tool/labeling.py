@@ -8,7 +8,8 @@
    entry, has its pass 1 as gold.
 3. Pass 2 opens on the gold episodes: the metric fields per delivery, episode, human turn and
    agent-action run. Finishing records "no" for flags left unset and drops answers to
-   questions that no longer apply.
+   questions that no longer apply. When it opened is recorded, since it starts each rater's
+   week for pass 2; a rater replacing one whose pass 2 stalled starts at pass 2.
 
 Adjudicating pass 2 and exporting labels is #89.
 """
@@ -83,9 +84,11 @@ class SessionLabeling:
         return any(claim.joint for claim in self.store.claims(session_id=self.session_id))
 
     def stage(self, rater: str, claim_active: bool) -> str:
+        claims = self.store.claims(self.session_id, rater)
         if not claim_active:
-            has_claim = bool(self.store.claims(self.session_id, rater))
-            return RELEASED if has_claim else UNCLAIMED
+            return RELEASED if claims else UNCLAIMED
+        if claims and claims[0].pass2_only:
+            return DONE if self.store.finished(self.session_id, rater, PASS2) else IN_PASS2
         if not self.store.finished(self.session_id, rater, PASS1):
             return IN_PASS1
         if not self.joint() and len(self.pass1_raters()) < 2:
@@ -164,6 +167,7 @@ class SessionLabeling:
                     self.store.set_gold(
                         self.session_id, key[0], main_ref(key[1]), value, "", AGREED
                     )
+        self._open_pass2_if_agreed()
 
     # Agreeing boundaries
 
@@ -191,6 +195,11 @@ class SessionLabeling:
             raise LabelError("pass 2 has started on these boundaries, so they can't change")
         reason = " ".join(reason.split())
         self.store.set_gold(self.session_id, field, main_ref(position), value, reason, decided_by)
+        self._open_pass2_if_agreed()
+
+    def _open_pass2_if_agreed(self) -> None:
+        if self.boundaries_agreed():
+            self.store.open_pass2(self.session_id)
 
     def boundaries_agreed(self) -> bool:
         gold = self.store.gold(self.session_id)

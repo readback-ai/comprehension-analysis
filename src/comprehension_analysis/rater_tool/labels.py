@@ -5,7 +5,8 @@ reference and the time it was given; every change is also appended to a history.
 blind per rater: everything that reads them takes the rater, and only adjudication reads two
 raters' labels side by side. Gold labels (adjudicated boundaries here; pass 2 fields with
 #89) carry who decided and, where the raters disagreed, a reason. Claims record which rater
-took which session from the rating queue.
+took which session from the rating queue, and whether a claim is for pass 2 only (a rater
+replacing one whose pass 2 stalled). A session's pass 2 opening time starts that pass's week.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import sqlite3
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -53,7 +54,12 @@ CREATE TABLE IF NOT EXISTS claims (
     rater TEXT NOT NULL,
     claimed_at TEXT NOT NULL,
     joint INTEGER NOT NULL DEFAULT 0,
+    pass2_only INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (session_id, rater)
+);
+CREATE TABLE IF NOT EXISTS pass2_open (
+    session_id TEXT PRIMARY KEY,
+    opened_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS gold (
     session_id TEXT NOT NULL,
@@ -68,13 +74,7 @@ CREATE TABLE IF NOT EXISTS gold (
 """
 
 AGREED = "agreed"  # decided_by for a gold value both raters gave
-ACTIVE_CLAIMS = """
-SELECT COUNT(*) FROM claims AS c
-WHERE c.session_id = ?
-  AND (c.joint = 1 OR c.claimed_at > ? OR EXISTS (
-      SELECT 1 FROM passes AS p
-      WHERE p.session_id = c.session_id AND p.rater = c.rater AND p.pass = 1))
-"""
+CLAIM_COLUMNS = "session_id, rater, claimed_at, joint, pass2_only"
 
 
 @dataclass(frozen=True)
@@ -95,6 +95,7 @@ class Claim:
     rater: str
     claimed_at: datetime
     joint: bool
+    pass2_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -118,6 +119,9 @@ class LabelStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._db() as db:
             db.executescript(SCHEMA)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(claims)")}
+            if "pass2_only" not in columns:  # a label file from before pass 2 releases
+                db.execute("ALTER TABLE claims ADD COLUMN pass2_only INTEGER NOT NULL DEFAULT 0")
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
@@ -247,13 +251,13 @@ class LabelStore:
         rater: str,
         *,
         limit: int,
-        active_since: datetime,
+        window: timedelta,
         available: Callable[[str], bool],
     ) -> str | None:
         """Claim the first session the rater has never claimed or labeled and that has fewer
-        than `limit` active claims (joint, finished pass 1, or made after `active_since`), all
-        in one write transaction. Returns it, or None."""
-        since = self._stamp(active_since)
+        than `limit` active claims (see claim_deadline), all in one write transaction. Once a
+        session's pass 2 is open, the claim is for pass 2 only. Returns it, or None."""
+        now = self.now()
         with self._write() as db:
             for session_id in session_ids:
                 if not available(session_id):
@@ -268,11 +272,19 @@ class LabelStore:
                     ).fetchone()
                 ):
                     continue
-                (active,) = db.execute(ACTIVE_CLAIMS, (session_id, since)).fetchone()
+                finished = _finished(db, session_id)
+                opened = _opened(db, session_id)
+                active = sum(
+                    claim_is_active(_claim(row), finished, opened, now, window)
+                    for row in db.execute(
+                        f"SELECT {CLAIM_COLUMNS} FROM claims WHERE session_id = ?", (session_id,)
+                    )
+                )
                 if active >= limit:
                     continue
                 db.execute(
-                    "INSERT INTO claims VALUES (?, ?, ?, 0)", (session_id, rater, self._stamp())
+                    "INSERT INTO claims VALUES (?, ?, ?, 0, ?)",
+                    (session_id, rater, self._stamp(), int(opened is not None)),
                 )
                 return session_id
         return None
@@ -287,18 +299,38 @@ class LabelStore:
             ).fetchone()
             if first:
                 return first[0]
-            db.execute("INSERT INTO claims VALUES (?, ?, ?, 1)", (session_id, rater, self._stamp()))
+            db.execute(
+                "INSERT INTO claims VALUES (?, ?, ?, 1, 0)", (session_id, rater, self._stamp())
+            )
             return rater
 
     def claims(self, session_id: str | None = None, rater: str | None = None) -> list[Claim]:
-        query, params = "SELECT * FROM claims WHERE 1 = 1", ()
+        query, params = f"SELECT {CLAIM_COLUMNS} FROM claims WHERE 1 = 1", ()
         if session_id is not None:
             query, params = query + " AND session_id = ?", (*params, session_id)
         if rater is not None:
             query, params = query + " AND rater = ?", (*params, rater)
         with self._db() as db:
             rows = db.execute(query + " ORDER BY claimed_at", params).fetchall()
-        return [Claim(row[0], row[1], datetime.fromisoformat(row[2]), bool(row[3])) for row in rows]
+        return [_claim(row) for row in rows]
+
+    def finished_passes(self, session_id: str) -> set[tuple[str, int]]:
+        """(rater, pass) for every pass finished on the session."""
+        with self._db() as db:
+            return _finished(db, session_id)
+
+    # Pass 2 opening
+
+    def open_pass2(self, session_id: str) -> None:
+        """Record when the session's pass 2 opened (its boundaries were agreed); once only."""
+        with self._db() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO pass2_open VALUES (?, ?)", (session_id, self._stamp())
+            )
+
+    def pass2_opened_at(self, session_id: str) -> datetime | None:
+        with self._db() as db:
+            return _opened(db, session_id)
 
     # Gold
 
@@ -323,6 +355,55 @@ class LabelStore:
             )
             for row in rows
         }
+
+
+def claim_deadline(
+    claim: Claim,
+    finished: set[tuple[str, int]],
+    pass2_opened_at: datetime | None,
+    window: timedelta,
+) -> datetime | None:
+    """When the claim is released unless its rater finishes the pass they're on, or None while
+    nothing is counting against them. They have `window` for each pass: for pass 1 from the
+    claim, for pass 2 from when it opened (from the claim, for a pass-2-only replacement).
+    Waiting for the other rater, or for the boundaries to be agreed, doesn't count. A joint
+    (calibration) claim never runs out."""
+    if claim.joint:
+        return None
+    if claim.pass2_only:
+        return None if (claim.rater, 2) in finished else claim.claimed_at + window
+    if (claim.rater, 1) not in finished:
+        return claim.claimed_at + window
+    if pass2_opened_at is None or (claim.rater, 2) in finished:
+        return None
+    return pass2_opened_at + window
+
+
+def claim_is_active(
+    claim: Claim,
+    finished: set[tuple[str, int]],
+    pass2_opened_at: datetime | None,
+    now: datetime,
+    window: timedelta,
+) -> bool:
+    deadline = claim_deadline(claim, finished, pass2_opened_at, window)
+    return deadline is None or now < deadline
+
+
+def _claim(row) -> Claim:
+    return Claim(row[0], row[1], datetime.fromisoformat(row[2]), bool(row[3]), bool(row[4]))
+
+
+def _finished(db: sqlite3.Connection, session_id: str) -> set[tuple[str, int]]:
+    rows = db.execute("SELECT rater, pass FROM passes WHERE session_id = ?", (session_id,))
+    return {(row[0], row[1]) for row in rows}
+
+
+def _opened(db: sqlite3.Connection, session_id: str) -> datetime | None:
+    row = db.execute(
+        "SELECT opened_at FROM pass2_open WHERE session_id = ?", (session_id,)
+    ).fetchone()
+    return datetime.fromisoformat(row[0]) if row else None
 
 
 def _dump(value: Any) -> str | None:

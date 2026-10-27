@@ -41,9 +41,9 @@ from comprehension_analysis.rater_tool.rating_queue import (
     active_raters,
     claim_active,
     claim_calibration,
+    deadline,
     load_queue,
     next_session,
-    released_at,
 )
 from comprehension_analysis.rater_tool.units import session_units
 
@@ -113,11 +113,13 @@ def add_labeling_routes(
                 mine.append((claim.session_id, "not converted", ""))
                 continue
             session_stage = stage(labeling(claim.session_id), name)
+            released = deadline(store, claim)
             note = ""
-            if session_stage == IN_PASS1:
-                note = f"released {released_at(claim):%Y-%m-%d} if pass 1 isn't finished"
-            elif session_stage == RELEASED:
-                note = f"not finished within a week; released {released_at(claim):%Y-%m-%d}"
+            if session_stage in (IN_PASS1, IN_PASS2) and released:
+                pass_ = 1 if session_stage == IN_PASS1 else 2
+                note = f"released {released:%Y-%m-%d} if pass {pass_} isn't finished"
+            elif session_stage == RELEASED and released:
+                note = f"not finished within a week; released {released:%Y-%m-%d}"
             mine.append((claim.session_id, session_stage, note))
         calibration = []
         for session_id in order.calibration:
@@ -176,11 +178,17 @@ def add_labeling_routes(
                 "calibration session together from the queue page.",
             )
         if session_stage == RELEASED:
-            return message_page(
-                "Claim released",
-                "Pass 1 wasn't finished within a week of taking this session, so it went back "
-                "to the queue for another rater.",
-            )
+            if store.finished(session_id, name, PASS1):
+                text = (
+                    "Pass 2 wasn't finished within a week of the boundaries being agreed, so "
+                    "another rater will do it. Your pass 1 still counts for the boundaries."
+                )
+            else:
+                text = (
+                    "Pass 1 wasn't finished within a week of taking this session, so it went "
+                    "back to the queue for another rater."
+                )
+            return message_page("Claim released", text)
         return label_page(session, name, session_stage)
 
     @app.post("/label/{session_id}")
