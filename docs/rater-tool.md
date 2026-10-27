@@ -141,7 +141,8 @@ all. The definitions come from [the codebook](codebook.md), which the tool reads
 starts; it won't start if a field's definition is missing. **Finish pass 2** lists
 anything still unanswered, with links; flags left unset are stored as no.
 
-**Adjudicating pass 2** (`/agree/<session_id>` again), once both raters finish pass 2. The
+**Adjudicating pass 2** (`/agree/<session_id>` again), once two raters finish pass 2: the
+session's two raters, or a replacement for one whose pass 2 stalled (see Rating queue). The
 same page lists only the units where they differ, in transcript order: each field on its
 unit, and misbehavior matched by category and agent-action run (the raters agree if both
 marked one with the same visible and addressed, on any message of the run). A field that
@@ -153,9 +154,9 @@ value is dropped. Every decision is a click plus a one-line reason.
 **Pilot or full sample.** Pilot sessions show who said what; the two raters decide together,
 the PI deciding if there's no consensus. Full-sample sessions (`sample` is `full` in the queue
 file) are adjudicated blind: the raters are shown as Rater A and Rater B, in an order that
-doesn't follow who they are, and neither of the session's raters can open the page or
-decide. The PI adjudicates, or for a session the PI labeled, a contributor who didn't label
-it.
+doesn't follow who they are, and nobody who took the session (a released rater included) can
+open the page or decide. The PI adjudicates, or for a session the PI labeled, a contributor who
+didn't label it.
 
 **Storage.** Each label is stored with its session, rater, pass, field, transcript-qualified
 message reference and time, and every change is also kept in a history. A rater's pages show

@@ -17,8 +17,8 @@ from fastapi.testclient import TestClient
 from comprehension_analysis.converter import convert_transcript
 from comprehension_analysis.rater_tool.app import create_app
 from comprehension_analysis.rater_tool.labeling import (
+    ADJUDICATE,
     AGREE,
-    DONE,
     IN_PASS1,
     IN_PASS2,
     JOINT_REASON,
@@ -233,7 +233,8 @@ def test_pass_2_has_its_own_week_and_a_replacement_labels_only_pass_2(tmp_path):
     assert serve("eve") is None  # ana (done) and dee hold the two places
     store.finish("s1", "dee", 2)
     clock["now"] += timedelta(days=30)
-    assert labeling.stage("dee", active("dee")) == DONE
+    assert labeling.pass2_raters() == ["ana", "dee"]
+    assert labeling.stage("dee", active("dee")) == ADJUDICATE
 
 
 def test_an_older_label_file_gains_pass_2_only_claims(tmp_path):

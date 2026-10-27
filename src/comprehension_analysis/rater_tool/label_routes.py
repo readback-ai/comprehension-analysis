@@ -233,8 +233,8 @@ def add_labeling_routes(
             return {"missing": session.finish_pass2(name)}
 
     def adjudicator(session: SessionLabeling, name: str) -> None:
-        """Full-sample sessions are adjudicated blind, so not by either of their raters."""
-        if queue().blind(session.session_id) and name in session.pass1_raters():
+        """Full-sample sessions are adjudicated blind, so not by anyone who took them."""
+        if queue().blind(session.session_id) and name in session.claimed_by():
             raise HTTPException(
                 403,
                 "You labeled this full-sample session, so it's adjudicated blind by the PI or "

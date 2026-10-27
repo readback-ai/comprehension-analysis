@@ -443,9 +443,9 @@ def agree_page(labeling: SessionLabeling, adjudicator: str, blind: bool = False)
     with a one-line reason. Pilot: the two raters decide together, the PI deciding if there's
     no consensus. Full sample (`blind`): raters are Rater A and Rater B."""
     sid = labeling.session_id
-    names = rater_names(sid, labeling.pass1_raters(), blind)
     gold = labeling.store.gold(sid)
     if not labeling.boundaries_agreed() or not labeling.pass2_raters():
+        names = rater_names(sid, labeling.pass1_raters(), blind)
         stage_name, fields = "Boundaries", PASS1_FIELDS
         listed = [
             (d.field, main_ref(d.position), main_ref(d.position)) for d in labeling.disagreements()
@@ -455,9 +455,10 @@ def agree_page(labeling: SessionLabeling, adjudicator: str, blind: bool = False)
         after = (
             "Pass 2 opens for both raters once these are decided."
             if not labeling.boundaries_agreed()
-            else "Boundaries agreed. Pass 2 is adjudicated here once both raters finish it."
+            else "Boundaries agreed. Pass 2 is adjudicated here once two raters finish it."
         )
     else:
+        names = rater_names(sid, labeling.pass2_raters(), blind)
         stage_name, fields = "Pass 2", PASS2_FIELDS
         disagreements = labeling.pass2_disagreements()
         listed = [(d.field, d.ref, d.at) for d in disagreements]

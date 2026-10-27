@@ -98,18 +98,21 @@ class SessionLabeling:
     def joint(self) -> bool:
         return any(claim.joint for claim in self.store.claims(session_id=self.session_id))
 
+    def claimed_by(self) -> set[str]:
+        """Everyone who took the session, including raters whose claim was released."""
+        return {claim.rater for claim in self.store.claims(session_id=self.session_id)}
+
     def stage(self, rater: str, claim_active: bool) -> str:
         claims = self.store.claims(self.session_id, rater)
         if not claim_active:
             return RELEASED if claims else UNCLAIMED
-        if claims and claims[0].pass2_only:
-            return DONE if self.store.finished(self.session_id, rater, PASS2) else IN_PASS2
-        if not self.store.finished(self.session_id, rater, PASS1):
-            return IN_PASS1
-        if not self.joint() and len(self.pass1_raters()) < 2:
-            return WAITING
-        if not self.boundaries_agreed():
-            return AGREE
+        if not (claims and claims[0].pass2_only):  # a pass 2 replacement starts at pass 2
+            if not self.store.finished(self.session_id, rater, PASS1):
+                return IN_PASS1
+            if not self.joint() and len(self.pass1_raters()) < 2:
+                return WAITING
+            if not self.boundaries_agreed():
+                return AGREE
         if not self.store.finished(self.session_id, rater, PASS2):
             return IN_PASS2
         if self.joint():
@@ -346,10 +349,11 @@ class SessionLabeling:
     # Adjudicating pass 2
 
     def pass2_raters(self) -> list[str]:
-        """The two raters, once both have finished pass 2."""
-        raters = self.pass1_raters()
-        finished = set(self.store.finished_raters(self.session_id, PASS2))
-        return raters if len(raters) == 2 and set(raters) <= finished else []
+        """The two raters whose pass 2 is compared, once two have finished it: the first two
+        to finish. A rater replacing one whose pass 2 stalled counts; the released rater can't
+        finish."""
+        raters = self.store.finished_raters(self.session_id, PASS2)[:2]
+        return raters if len(raters) == 2 else []
 
     def _gold_values(self) -> dict[tuple[str, str], object]:
         return {key: gold.value for key, gold in self.store.gold(self.session_id).items()}

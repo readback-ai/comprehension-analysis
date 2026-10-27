@@ -4,7 +4,9 @@ run; full-sample sessions are adjudicated blind; every decided gold value has a 
 export reproduces both raters' labels and the gold labels in tables of a fixed shape."""
 
 import re
+import sqlite3
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -20,6 +22,7 @@ from comprehension_analysis.rater_tool.labeling import (
     ADJUDICATE,
     DONE,
     IN_PASS2,
+    RELEASED,
     WAITING2,
     SessionLabeling,
 )
@@ -30,7 +33,7 @@ from comprehension_analysis.rater_tool.units import session_units
 FIXTURES = Path(__file__).parent / "fixtures"
 SESSIONS = {"s1": "claude_code_session", "cal": "claude_code_session_fields"}
 # Distinct names, so a page that hides them can be checked.
-A, B, PI = "rater-alpha", "rater-bravo", "pi-ron"
+A, B, C, PI = "rater-alpha", "rater-bravo", "rater-charlie", "pi-ron"
 
 
 def _rows(name: str) -> pd.DataFrame:
@@ -305,6 +308,41 @@ def test_unfinished_work_isnt_exported(pilot, tmp_path):
         lambda sid: _rows(SESSIONS[sid]),
     )
     assert all(table.empty for table in tables.values())
+
+
+def test_a_pass_2_replacement_is_adjudicated_with_the_remaining_rater(full, tmp_path):
+    _both_label(full)
+    _finish(full, A, 2)
+    week_ago = (datetime.now(UTC) - timedelta(days=8)).isoformat(timespec="microseconds")
+    with sqlite3.connect(tmp_path / "labels" / "labels.sqlite") as db:
+        db.execute("UPDATE pass2_open SET opened_at = ?", (week_ago,))
+    # B stalled in pass 2; C takes the session for pass 2 only.
+    full.post("/queue/next", headers=_as(C))
+    labeling = _labeling(tmp_path)
+    assert labeling.stage(B, False) == RELEASED and labeling.stage(C, True) == IN_PASS2
+    _label(full, C, "m1", "main:3", "acceptance")
+    _label(full, C, "m1", "main:8", "acceptance")
+    _label(full, C, "m1", "main:17", "verification")
+    for ref in ("main:7", "main:16", "main:18", "main:19"):
+        _label(full, C, "m5", ref, "direction")
+    assert _finish(full, C, 2) == {"missing": []}
+
+    assert labeling.pass2_raters() == [A, C]
+    assert labeling.stage(A, True) == labeling.stage(C, True) == ADJUDICATE
+    m1 = [d for d in labeling.pass2_disagreements() if d.field == "m1"]
+    assert [(d.ref, d.values) for d in m1] == [("main:3", {A: "substantive", C: "acceptance"})]
+    page = full.get("/agree/s1", headers=_as(PI)).text
+    assert "Rater A: " in page and not any(name in page for name in (A, B, C))
+    for name in (A, B, C):  # nobody who took the session adjudicates it blind
+        assert full.get("/agree/s1", headers=_as(name)).status_code == 403
+
+    tables = export_tables(
+        _store(tmp_path),
+        load_queue(tmp_path / "sampling" / "rating_queue.csv"),
+        lambda sid: _rows(SESSIONS[sid]),
+    )
+    raters = tables["rater_labels"].groupby("pass")["rater"].unique()
+    assert set(raters[1]) == {A, B} and set(raters[2]) == {A, C}  # B's pass 2 isn't used
 
 
 def test_pass_2_stays_open_for_the_second_rater(pilot, tmp_path):
