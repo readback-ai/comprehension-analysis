@@ -3,8 +3,9 @@
 It reads the converter's intermediate files under `$CA_DATA_DIR/intermediate/` and the
 calibration shortlist, and serves:
 
-- `/`: the shortlist, with the calibration pick and its live coverage check;
-- `/session/<session_id>`: one session in the transcript viewer;
+- `/`: the shortlist, with the calibration pick and its live coverage check. Opening a
+  session shows it below the list (`/session/<session_id>/view`), so the list stays in view;
+- `/session/<session_id>`: one session in the transcript viewer, on a page of its own;
 - `POST /coverage` and `POST /pick`: the coverage check, and saving the pick beside the
   shortlist.
 
@@ -24,7 +25,12 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from comprehension_analysis.config import load_settings
-from comprehension_analysis.rater_tool.pages import document, session_page, shortlist_page
+from comprehension_analysis.rater_tool.pages import (
+    document,
+    session_page,
+    session_view,
+    shortlist_page,
+)
 from comprehension_analysis.rater_tool.pick import (
     PICK_FILE_NAME,
     SHORTLIST_FILE,
@@ -78,13 +84,22 @@ def create_app(intermediate_dir: Path, shortlist_path: Path) -> FastAPI:
             picked = dict(zip(saved["session_id"], saved["reason"], strict=True))
         return shortlist_page(table, converted, picked)
 
-    @app.get("/session/{session_id}", response_class=HTMLResponse)
-    def session_view(session_id: str) -> str:
+    def session_rows(session_id: str) -> pd.DataFrame:
         path = messages_dir / f"{session_id}.parquet"
         if not SESSION_ID.match(session_id) or not path.exists():
             raise HTTPException(404, "Session not converted: see docs/rater-tool.md")
-        rows = pd.read_parquet(path)
+        return pd.read_parquet(path)
+
+    @app.get("/session/{session_id}", response_class=HTMLResponse)
+    def session(session_id: str) -> str:
+        rows = session_rows(session_id)
         return session_page(session_id, rows, propose(rows))
+
+    @app.get("/session/{session_id}/view", response_class=HTMLResponse)
+    def session_below_list(session_id: str) -> str:
+        """The session as the shortlist page shows it, below its list."""
+        rows = session_rows(session_id)
+        return session_view(session_id, rows, propose(rows), below_list=True)
 
     @app.post("/coverage")
     def coverage(request: CoverageRequest) -> dict:

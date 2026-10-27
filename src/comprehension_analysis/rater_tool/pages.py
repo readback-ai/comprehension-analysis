@@ -1,5 +1,6 @@
 """The rater tool's pages: plain HTML with a little CSS, and a few lines of JavaScript on the
-shortlist page. Every value from a session is escaped."""
+shortlist page, which opens a session in a view below the list. Every value from a session is
+escaped."""
 
 from __future__ import annotations
 
@@ -28,6 +29,8 @@ SUMMARY_KEYS = (
     "skill",
 )
 SUMMARY_LENGTH = 100
+# In a declined permission prompt's result, what comes before the feedback the human typed.
+REJECTION_FEEDBACK = "To tell you how to proceed, the user said:"
 
 STYLE = """
 body { font: 14px/1.45 system-ui, sans-serif; margin: 0; color: #1d1d1f; background: #fff; }
@@ -66,6 +69,10 @@ td.id { font-family: ui-monospace, monospace; font-size: 12px; }
 input[type=text] { width: 320px; }
 #coverage li.met { color: #2d6a3e; }
 #coverage li.unmet { color: #9b1c1c; }
+tr.open td { background: #f3f7ff; }
+#viewer { border-top: 2px solid #2f6fde; margin-top: 24px; }
+#viewer:empty { display: none; }
+#viewer header button { float: right; }
 @media (max-width: 800px) { .layout { display: block; } nav.outline { width: auto;
   position: static; max-height: none; border-right: 0; border-bottom: 1px solid #ddd; } }
 """
@@ -84,8 +91,18 @@ def document(title: str, body: str, script: str = "") -> str:
 
 
 def session_page(session_id: str, rows: pd.DataFrame, proposal: Proposal) -> str:
+    """One session on a page of its own."""
+    return document(f"Session {session_id}", session_view(session_id, rows, proposal))
+
+
+def session_view(
+    session_id: str, rows: pd.DataFrame, proposal: Proposal, *, below_list: bool = False
+) -> str:
     """One session: the main transcript, subagent transcripts folded under the calls that
-    started them, a human-turn outline, and the delivery and move-on proposal (read-only)."""
+    started them, a human-turn outline, and the delivery and move-on proposal (read-only).
+
+    `below_list` is the view the shortlist page opens under its list, with a Close button
+    instead of the link back to the shortlist."""
     rows = rows.sort_values(["transcript", "position"])
     transcripts = {name: group for name, group in rows.groupby("transcript", sort=False)}
     main = transcripts.get(MAIN_TRANSCRIPT, rows[:0])
@@ -108,9 +125,14 @@ def session_page(session_id: str, rows: pd.DataFrame, proposal: Proposal) -> str
 
     human = main[main["is_human_turn"]]
     outline = "".join(
-        f'<li><a class=ref href="#{_anchor(MAIN_TRANSCRIPT, pos)}">main:{pos}</a> '
-        f"{escape(_first_line(_without_tags(text), 70))}</li>"
-        for pos, text in zip(human["position"], human["text"], strict=True)
+        f'<li><a class=ref href="#{_anchor(MAIN_TRANSCRIPT, row["position"])}">'
+        f"main:{row['position']}</a> {escape(_first_line(_turn_text(row), 70))}</li>"
+        for row in human.to_dict("records")
+    )
+    back = (
+        "<button type=button data-close>Close</button>"
+        if below_list
+        else "<a href='/'>Shortlist</a>"
     )
     header = (
         f"<header><h1>Session {escape(session_id)}</h1><div class=head>"
@@ -119,12 +141,10 @@ def session_page(session_id: str, rows: pd.DataFrame, proposal: Proposal) -> str
         "References are <span class=ref>transcript:position</span>. "
         '<span class="badge delivery">proposed delivery</span>'
         '<span class="badge move-on">proposed move-on</span> are the mechanical proposal '
-        "(read-only). <a href='/'>Shortlist</a></div></header>"
+        f"(read-only). {back}</div></header>"
     )
     nav = f"<nav class=outline><strong>Human turns</strong><ol>{outline}</ol></nav>"
-    return document(
-        f"Session {session_id}", f"{header}<div class=layout>{nav}<main>{body}</main></div>"
-    )
+    return f"{header}<div class=layout>{nav}<main>{body}</main></div>"
 
 
 class _Renderer:
@@ -173,14 +193,19 @@ class _Renderer:
             for call in json.loads(row["tool_calls"]) if _value(row.get("tool_calls")) else []:
                 inner += self.call(call)
         elif row["role"] == "tool":
-            css = "tool"
+            # A tool result can carry the human's input: an answer, feedback with a rejection,
+            # a plan approval (#92). It shows as a human turn.
+            human = _true(row.get("is_human_turn"))
+            css = "human" if human else "tool"
+            if human and in_main and position in self.move_ons:
+                badges.append(("move-on", "proposed move-on"))
             if _true(row.get("is_permission_rejection")):
                 badges.append(("rejected", "permission rejected"))
-            if _true(row.get("is_error")):
+            if _true(row.get("is_error")) and not human:
                 badges.append(("error", "tool error"))
             if _true(row.get("tool_interrupted")):
                 badges.append(("interrupted", "interrupted"))
-            inner = _collapsed(text)
+            inner = f"<div class=text>{escape(text)}</div>" if human else _collapsed(text)
         elif _true(row.get("is_human_turn")):
             css = "human"
             if in_main and position in self.move_ons:
@@ -196,7 +221,11 @@ class _Renderer:
         else:
             css = "injected"
             inner = _collapsed(text)
-        label = row["kind"] if row["role"] != "tool" else _value(row.get("tool_name")) or "tool"
+        label = row["kind"]
+        if row["role"] == "tool":
+            label = _value(row.get("tool_name")) or "tool"
+            if row["kind"] != "tool_result":
+                label += f" · {row['kind']}"
         stamp = _time(row.get("timestamp"))
         head = (
             f"<div class=head><span class=ref>{escape(transcript)}:{position}</span> "
@@ -230,6 +259,23 @@ def _call_summary(args: Any) -> str:
         if args:
             return _first_line(json.dumps(args, ensure_ascii=False), SUMMARY_LENGTH)
     return ""
+
+
+def _turn_text(row: dict[str, Any]) -> str:
+    """A human turn's text for the outline: for input given through a tool result, the
+    human's part of it."""
+    text = str(_value(row.get("text")) or "")
+    if row["role"] != "tool":
+        return _without_tags(text)
+    if row["kind"] == "rejection_feedback":
+        return "Declined: " + text.split(REJECTION_FEEDBACK, 1)[-1].strip()
+    if row["kind"] == "question_answer":
+        answers = re.sub(r"^(User has answered your questions:|User responses:)\s*", "", text)
+        answers = answers.split(". You can now continue with the user's answers", 1)[0]
+        return "Answered: " + answers.strip()
+    if row["kind"] == "plan_approval":
+        return "Approved the plan"
+    return text
 
 
 def _without_tags(text: Any) -> str:
@@ -295,7 +341,7 @@ def shortlist_page(shortlist: pd.DataFrame, converted: set[str], picked: dict[st
     for row in shortlist.to_dict("records"):
         sid = row["session_id"]
         link = (
-            f'<a href="/session/{escape(sid)}">open</a>'
+            f'<a href="/session/{escape(sid)}" data-open="{escape(sid)}">open</a>'
             if sid in converted
             else "<span title='Convert it first: see docs/rater-tool.md'>not converted</span>"
         )
@@ -320,6 +366,7 @@ def shortlist_page(shortlist: pd.DataFrame, converted: set[str], picked: dict[st
         f"<th>Reason</th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
         "<h2>Coverage</h2><ul id=coverage></ul>"
         "<p><button id=save>Save the pick</button> <span id=result></span></p></main>"
+        "<section id=viewer></section>"
     )
     return document("Calibration pick", body, _SHORTLIST_SCRIPT)
 
@@ -347,6 +394,34 @@ async function check() {
   }
 }
 document.addEventListener('change', check);
+
+// Open a session in the view below the list, keeping the list in place.
+const viewer = document.getElementById('viewer');
+async function openSession(id, scroll = true) {
+  const res = await fetch('/session/' + encodeURIComponent(id) + '/view');
+  if (!res.ok) { viewer.textContent = 'Could not open ' + id + '.'; return; }
+  viewer.innerHTML = await res.text();
+  rows.forEach(r => r.classList.toggle('open', r.dataset.id === id));
+  history.replaceState(null, '', '?session=' + encodeURIComponent(id));
+  if (scroll) viewer.scrollIntoView();
+}
+function closeSession() {
+  viewer.innerHTML = '';
+  rows.forEach(r => r.classList.remove('open'));
+  history.replaceState(null, '', location.pathname);
+}
+document.addEventListener('click', event => {
+  const open = event.target.closest('a[data-open]');
+  if (open && !(event.metaKey || event.ctrlKey || event.shiftKey)) {
+    event.preventDefault();
+    openSession(open.dataset.open);
+  } else if (event.target.closest('[data-close]')) {
+    closeSession();
+    window.scrollTo(0, 0);
+  }
+});
+const start = new URLSearchParams(location.search).get('session');
+if (start) openSession(start, false);
 document.getElementById('save').addEventListener('click', async () => {
   const res = await post('/pick', {picks: picks()});
   const data = await res.json();

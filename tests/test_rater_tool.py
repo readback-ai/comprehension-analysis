@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from comprehension_analysis.converter import convert_transcript
 from comprehension_analysis.rater_tool.app import create_app
+from comprehension_analysis.rater_tool.pages import session_view
 from comprehension_analysis.rater_tool.pick import load_shortlist, save_pick, unmet
 from comprehension_analysis.rater_tool.proposal import Proposal, propose
 
@@ -148,3 +149,29 @@ def test_shortlist_page_and_pick(client, tmp_path):
     saved = client.post("/pick", json={"picks": [{"session_id": s, "reason": "r"} for s in ids]})
     assert saved.status_code == 200
     assert (tmp_path / "sampling" / "calibration_pick.csv").exists()
+
+
+def test_a_session_opens_below_the_shortlist(client):
+    page = client.get("/").text
+    assert 'data-open="claude_code_session"' in page and "<section id=viewer>" in page
+
+    view = client.get("/session/claude_code_session/view")
+    assert view.status_code == 200
+    assert "<html" not in view.text  # a part of the shortlist page, not a page of its own
+    assert "data-close" in view.text and "main:19" in view.text
+    assert "proposed delivery" in _message(view.text, "main:3")
+    assert client.get("/session/not-converted/view").status_code == 404
+
+
+def test_human_input_in_a_tool_result_shows_as_a_human_turn():
+    # As the converter marks it since #92: the human declined the edit and said what to do.
+    rows = _rows("claude_code_session_fields")
+    declined = (rows["transcript"] == "main") & (rows["position"] == 2)
+    rows.loc[declined, ["kind", "is_human_turn"]] = ["rejection_feedback", True]
+
+    view = session_view("s", rows, propose(rows))
+    message = _message(view, "main:2")
+    assert message.startswith('<div class="msg human"')
+    assert "Edit · rejection_feedback" in message and "proposed move-on" in message
+    assert "permission rejected" in message and "tool error" not in message
+    assert '<a class=ref href="#main-2">main:2</a> Declined: use snake_case</li>' in view

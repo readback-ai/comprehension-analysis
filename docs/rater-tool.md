@@ -37,12 +37,22 @@ overselling-flagged sessions, a permission rejection, a subagent and every lengt
 identifiers) or, if something is missing, says what and writes nothing. Commit the file in a
 normal PR; the pilot draw reads it from there.
 
-**Session** (`/session/<session_id>`). One converted session:
+**Open** shows a session below the list, so the list stays on the page while you read it;
+open another to switch, or **Close** it. The page's address keeps the open session
+(`/?session=<session_id>`). Cmd-click (Ctrl-click) opens the session on a page of its own
+instead.
+
+**Session** (below the shortlist, or on its own at `/session/<session_id>`). One converted
+session:
 
 - Every message carries its reference, `transcript:position`, such as `main:42`: the
   transcript's name in the session's Docent run (`main`, `subagent-N`) and the message's
   index in it, the same reference labels use.
-- Human turns and agent text in full; reasoning collapsed.
+- Human turns and agent text in full; reasoning collapsed. Human turns include the input the
+  human gives through a tool result (#92): answers to the agent's questions, feedback typed
+  when declining a permission prompt, and plan approvals. They show as human turns, labeled
+  with the tool and the kind (such as `AskUserQuestion · question_answer`), and the outline
+  shows the human's part.
 - Each tool call on one line (tool name and its main argument), expandable to the full input.
   Tool results collapsed to their first line.
 - Subagent transcripts folded under the call that started them, nested runs inside their
