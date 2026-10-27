@@ -7,10 +7,18 @@ queue, and an optional `sample` column, `pilot` (the default) or `full`. Full-sa
 are adjudicated blind to which rater gave which label. Seeding it for the pilot is #74.
 
 **Next session** gives a rater the first session in the order that has fewer than two raters
-and that they haven't claimed or labeled, and records their claim. A claim counts until the
-rater finishes pass 1; one not finished within a week is released, and the session goes back
-to the queue. A rater whose claim was released can't label that session any more, and isn't
-given it again.
+and that they haven't claimed or labeled, and records their claim. A rater has a week for
+each pass: pass 1 from taking the session, pass 2 from when the boundaries are agreed. Waiting
+for the other rater or for the boundaries to be agreed doesn't count. A claim whose pass isn't
+finished in time is released, and the session goes back to the queue:
+
+- Pass 1 stalled: another rater takes the session and does pass 1, and the boundaries are
+  agreed with them.
+- Pass 2 stalled: another rater takes the session for pass 2 only, on the agreed boundaries.
+  The released rater's pass 1 still counts for the boundaries; their unfinished pass 2 isn't
+  used.
+
+A rater whose claim was released can't label that session any more, and isn't given it again.
 """
 
 from __future__ import annotations
@@ -22,11 +30,11 @@ from pathlib import Path
 
 import pandas as pd
 
-from comprehension_analysis.rater_tool.labeling import PASS1
-from comprehension_analysis.rater_tool.labels import Claim, LabelStore
+from comprehension_analysis.rater_tool.labels import Claim, LabelStore, claim_deadline
 
 QUEUE_FILE = Path("sampling") / "rating_queue.csv"
 CLAIM_DAYS = 7
+CLAIM_WINDOW = timedelta(days=CLAIM_DAYS)
 RATERS_PER_SESSION = 2
 PILOT, FULL, CALIBRATION = "pilot", "full", "calibration"
 
@@ -66,15 +74,20 @@ def load_queue(path: Path) -> RatingQueue:
     )
 
 
+def deadline(store: LabelStore, claim: Claim) -> datetime | None:
+    """When the claim is released unless its rater finishes their current pass; None while
+    nothing counts against them."""
+    return claim_deadline(
+        claim,
+        store.finished_passes(claim.session_id),
+        store.pass2_opened_at(claim.session_id),
+        CLAIM_WINDOW,
+    )
+
+
 def claim_active(store: LabelStore, claim: Claim, now: datetime) -> bool:
-    """A claim holds once its rater finishes pass 1, and for a week before that."""
-    if claim.joint or store.finished(claim.session_id, claim.rater, PASS1):
-        return True
-    return now - claim.claimed_at < timedelta(days=CLAIM_DAYS)
-
-
-def released_at(claim: Claim) -> datetime:
-    return claim.claimed_at + timedelta(days=CLAIM_DAYS)
+    released = deadline(store, claim)
+    return released is None or now < released
 
 
 def active_raters(store: LabelStore, session_id: str, now: datetime) -> list[str]:
@@ -93,7 +106,7 @@ def next_session(
         queue.order,
         rater,
         limit=RATERS_PER_SESSION,
-        active_since=store.now() - timedelta(days=CLAIM_DAYS),
+        window=CLAIM_WINDOW,
         available=available,
     )
 

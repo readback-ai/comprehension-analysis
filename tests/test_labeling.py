@@ -7,6 +7,7 @@ import sqlite3
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from html import unescape
 from pathlib import Path
 
 import pandas as pd
@@ -17,6 +18,7 @@ from comprehension_analysis.converter import convert_transcript
 from comprehension_analysis.rater_tool.app import create_app
 from comprehension_analysis.rater_tool.labeling import (
     AGREE,
+    DONE,
     IN_PASS1,
     IN_PASS2,
     JOINT_REASON,
@@ -28,6 +30,7 @@ from comprehension_analysis.rater_tool.labels import AGREED, LabelStore
 from comprehension_analysis.rater_tool.rating_queue import (
     RatingQueue,
     claim_active,
+    deadline,
     load_queue,
     next_session,
 )
@@ -188,6 +191,66 @@ def test_a_released_claim_isnt_served_again(tmp_path):
     assert serve("fay") == "x"  # x went back to the queue for others
 
 
+def test_pass_2_has_its_own_week_and_a_replacement_labels_only_pass_2(tmp_path):
+    start = datetime(2026, 11, 2, tzinfo=UTC)
+    clock = {"now": start}
+    store = LabelStore(tmp_path / "labels.sqlite", now=lambda: clock["now"])
+    rows = _rows(SESSIONS["s1"])
+    labeling = SessionLabeling(store, "s1", rows, session_units(rows))
+
+    def serve(rater):
+        return next_session(RatingQueue(("s1",), ()), store, rater, lambda sid: True)
+
+    def active(rater):
+        return claim_active(store, store.claims("s1", rater)[0], clock["now"])
+
+    assert (serve("ana"), serve("ben")) == ("s1", "s1")
+    clock["now"] = start + timedelta(days=1)
+    labeling.finish_pass1("ana")
+    clock["now"] = start + timedelta(days=6)
+    labeling.set_pass1("ben", "delivery", 8, False)
+    labeling.finish_pass1("ben")
+    # Waiting for the boundaries to be agreed doesn't count against either rater.
+    clock["now"] = start + timedelta(days=20)
+    assert store.pass2_opened_at("s1") is None and active("ana") and active("ben")
+    assert serve("dee") is None
+    labeling.decide("delivery", 8, False, "Only a tool call", "ron")
+    opened = store.pass2_opened_at("s1")
+    assert opened == clock["now"]
+    assert deadline(store, store.claims("s1", "ben")[0]) == opened + timedelta(days=7)
+
+    clock["now"] = start + timedelta(days=22)
+    store.finish("s1", "ana", 2)
+    clock["now"] = opened + timedelta(days=7, seconds=1)
+    assert active("ana") and not active("ben")
+    assert labeling.stage("ben", False) == RELEASED
+    assert serve("ben") is None  # not given it again
+    assert serve("dee") == "s1"
+    dee = store.claims("s1", "dee")[0]
+    assert dee.pass2_only and labeling.stage("dee", True) == IN_PASS2
+    assert deadline(store, dee) == dee.claimed_at + timedelta(days=7)
+    assert labeling.pass1_raters() == ["ana", "ben"]  # ben's pass 1 still counts
+    assert serve("eve") is None  # ana (done) and dee hold the two places
+    store.finish("s1", "dee", 2)
+    clock["now"] += timedelta(days=30)
+    assert labeling.stage("dee", active("dee")) == DONE
+
+
+def test_an_older_label_file_gains_pass_2_only_claims(tmp_path):
+    path = tmp_path / "labels.sqlite"
+    db = sqlite3.connect(path)
+    db.execute(
+        "CREATE TABLE claims (session_id TEXT NOT NULL, rater TEXT NOT NULL, "
+        "claimed_at TEXT NOT NULL, joint INTEGER NOT NULL DEFAULT 0, "
+        "PRIMARY KEY (session_id, rater))"
+    )
+    db.execute("INSERT INTO claims VALUES ('x', 'ana', '2026-11-02T00:00:00.000000+00:00', 0)")
+    db.commit()
+    db.close()
+    claim = LabelStore(path).claims("x")[0]
+    assert (claim.rater, claim.joint, claim.pass2_only) == ("ana", False, False)
+
+
 def test_claiming_is_atomic_across_copies_of_the_tool(tmp_path):
     """Another process holds the write lock and fills x's two places while this copy is
     claiming: the claim waits for it, then sees x is full."""
@@ -205,7 +268,7 @@ def test_claiming_is_atomic_across_copies_of_the_tool(tmp_path):
     time.sleep(0.3)  # long enough for an unguarded claim to read x as empty
     for rater in ("ana", "ben"):
         other.execute(
-            "INSERT INTO claims VALUES ('x', ?, ?, 0)",
+            "INSERT INTO claims VALUES ('x', ?, ?, 0, 0)",
             (rater, datetime.now(UTC).isoformat(timespec="microseconds")),
         )
     other.execute("COMMIT")
@@ -335,6 +398,28 @@ def test_boundaries_are_agreed_with_reasons_then_pass_2_opens(client, tmp_path):
     )
     assert labeling.stage("ana", True) == IN_PASS2
     assert labeling.gold_deliveries() == [3, 8, 17] and labeling.gold_move_ons() == [7, 16]
+
+
+def test_a_stalled_pass_2_goes_to_a_replacement(client, tmp_path):
+    _both_finish_pass_1(client)
+    _decide(client, "ron", "main:8", "delivery", False, "Only a tool call")
+    _decide(client, "ron", "main:19", "move_on", False, "Same task")
+    assert "if pass 2 isn't finished" in unescape(client.get("/queue", headers=_as("ben")).text)
+    _label(client, "ana", "s1", "m1", "main:3", "substantive")
+    # A week and a day after the boundaries were agreed; neither finished pass 2.
+    week_ago = (datetime.now(UTC) - timedelta(days=8)).isoformat(timespec="microseconds")
+    with sqlite3.connect(tmp_path / "labels" / "labels.sqlite") as db:
+        db.execute("UPDATE pass2_open SET opened_at = ?", (week_ago,))
+    page = client.get("/label/s1", headers=_as("ana")).text
+    assert "Claim released" in page and "Your pass 1 still counts" in page
+    assert _label(client, "ana", "s1", "m1", "main:3", "acceptance").status_code == 409
+    assert "not finished within a week" in client.get("/queue", headers=_as("ana")).text
+
+    assert _next(client, "cy") == "s1"
+    state = _state(client.get("/label/s1", headers=_as("cy")).text)
+    assert state["pass"] == 2 and not state["readonly"] and state["values"] == {}
+    assert _label(client, "cy", "s1", "m1", "main:3", "acceptance").status_code == 200
+    assert _label(client, "cy", "s1", "delivery", "main:8", True).status_code == 409
 
 
 # Pass 2

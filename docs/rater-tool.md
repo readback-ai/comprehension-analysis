@@ -92,8 +92,14 @@ session:
 
 **Rating queue** (`/queue`). **Next session** gives you the first session in the queue's fixed
 random order that has fewer than two raters and that you haven't claimed or labeled, and
-records your claim. A claim holds once you finish pass 1; one not finished within a week is
-released, the session goes back to the queue, and you can't label it or be given it again.
+records your claim. You have a week for each pass: pass 1 from taking the session, pass 2 from
+when its boundaries are agreed. Waiting for the other rater, or for the boundaries to be
+agreed, doesn't count. A claim whose pass isn't finished in time is released, the session goes
+back to the queue, and you can't label it or be given it again. If pass 1 stalled, the next
+rater does pass 1 and the boundaries are agreed with them. If pass 2 stalled, the next rater
+takes the session for pass 2 only, on the agreed boundaries; the released rater's pass 1 still
+counts, and their unfinished pass 2 isn't used. The queue page shows when each claim would be
+released.
 Checking a session's raters and claiming it happen in one database transaction, so copies of
 the tool sharing a label file can't give a session a third rater. The page lists your
 sessions and their stage, and the calibration sessions.
@@ -131,7 +137,8 @@ change once pass 2 has started.
   agent-action run, one instance per category per run.
 
 Every field has a **?** with its codebook definition, and **Codebook** at the top lists them
-all (`rater_tool/codebook.py`; it follows codebook v0 when that lands). **Finish pass 2** lists
+all. The definitions come from [the codebook](codebook.md), which the tool reads when it
+starts; it won't start if a field's definition is missing. **Finish pass 2** lists
 anything still unanswered, with links; flags left unset are stored as no.
 
 **Adjudicating pass 2** (`/agree/<session_id>` again), once both raters finish pass 2. The

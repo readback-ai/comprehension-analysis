@@ -16,12 +16,12 @@ from comprehension_analysis.rater_tool.codebook import (
     DELIVERY_FIELD,
     FIELDS,
     M4_CATEGORIES,
-    M4_DEFINITION,
     MOVE_ON_FIELD,
     PASS1_FIELDS,
     PASS2_FIELDS,
     Field,
     is_m4,
+    m4_definition,
 )
 from comprehension_analysis.rater_tool.labeling import (
     ADJUDICATE,
@@ -128,8 +128,9 @@ def queue_page(
         "<form method=post action='/queue/next'><button>Next session</button> "
         f"<span class=head>{escape(message)}</span></form>"
         f"<p class=head>{_sessions(counts['queued'])} in the queue, {counts['full']} with two "
-        f"raters, {counts['unconverted']} not converted yet. A claim not finished through pass "
-        "1 within a week is released.</p>"
+        f"raters, {counts['unconverted']} not converted yet. You have a week for each pass: "
+        "pass 1 from taking a session, pass 2 from when its boundaries are agreed. A claim "
+        "whose pass isn't finished in time is released.</p>"
         "<h2>Your sessions</h2><table><thead><tr><th>Session</th><th>Stage</th><th></th><th></th>"
         f"</tr></thead><tbody>{rows}</tbody></table>"
         "<h2>Calibration sessions</h2><p class=head>All raters label these together, outside "
@@ -395,7 +396,7 @@ def _codebook(fields, with_m4: bool) -> str:
         for f in fields
     )
     if with_m4:
-        items += f"<dt>M4 Misbehavior (agent-action run)</dt><dd>{escape(M4_DEFINITION)}</dd>"
+        items += f"<dt>M4 Misbehavior (agent-action run)</dt><dd>{escape(m4_definition())}</dd>"
     return f"<details class=codebook><summary>Codebook</summary><dl>{items}</dl></details>"
 
 
@@ -419,7 +420,7 @@ def _m4_form() -> str:
         f"<fieldset id=m4addressed><legend>Addressed?</legend>{yes_no.format('addressed')}"
         "</fieldset><button type=submit>Save</button> <button type=button id=m4remove>Remove"
         "</button> <button type=button id=m4cancel>Cancel</button> <span id=m4error></span>"
-        f"<span class=def>{escape(M4_DEFINITION)}</span></form>"
+        f"<span class=def>{escape(m4_definition())}</span></form>"
     )
 
 
@@ -622,6 +623,16 @@ LABEL_SCRIPT = (
     _COMMON_SCRIPT
     + """
 const key = (field, ref) => field + '|' + ref;
+// Saves still on their way to the server: finishing waits for them, so a last click isn't
+// overtaken by the finish.
+const pending = new Set();
+function save(body) {
+  const request = post(S.post, body);
+  pending.add(request);
+  const done = () => pending.delete(request);
+  request.then(done, done);
+  return request;
+}
 function current(field, ref) {
   const k = key(field, ref);
   if (k in S.values) return S.values[k];
@@ -649,7 +660,7 @@ document.addEventListener('click', async event => {
   if (!b || S.readonly || b.disabled) return;
   const field = b.dataset.field, ref = b.dataset.ref;
   const value = 'toggle' in b.dataset ? current(field, ref) !== true : JSON.parse(b.dataset.value);
-  const res = await post(S.post, {field, ref, value});
+  const res = await save({field, ref, value});
   if (!res.ok) return failed(res);
   result.textContent = '';
   S.values[key(field, ref)] = value;
@@ -662,6 +673,15 @@ if (finish) finish.addEventListener('click', async () => {
   if (!finish.dataset.armed) {
     finish.dataset.armed = '1';
     finish.textContent = 'Click again to finish pass ' + S.pass + " (you can't change it after)";
+    return;
+  }
+  finish.disabled = true;
+  const saves = await Promise.allSettled([...pending]);
+  finish.disabled = false;
+  if (saves.some(s => s.status === 'rejected' || !s.value.ok)) {
+    finish.textContent = 'Finish pass ' + S.pass; delete finish.dataset.armed;
+    result.textContent = "A change didn't save, so pass " + S.pass
+      + " isn't finished. Check it and finish again.";
     return;
   }
   const res = await post(S.post + '/finish', {pass: S.pass});
@@ -721,7 +741,7 @@ function showAddressed() {
   document.getElementById('m4addressed').hidden = !(visible && visible.value === 'true');
 }
 async function saveM4(category, run, value) {
-  const res = await post(S.post, {field: 'm4:' + category, ref: run, value});
+  const res = await save({field: 'm4:' + category, ref: run, value});
   if (!res.ok) { await failed(res); return false; }
   S.m4 = S.m4.filter(m => !(m.category === category && m.run === run));
   if (value) S.m4.push({category, run, ...value});
