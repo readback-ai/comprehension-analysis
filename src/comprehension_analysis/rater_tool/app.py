@@ -20,10 +20,12 @@ import re
 from pathlib import Path
 
 import pandas as pd
+import pyarrow.parquet as pq
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
+from comprehension_analysis.claude_code import MAIN_TRANSCRIPT
 from comprehension_analysis.config import load_settings
 from comprehension_analysis.rater_tool.pages import (
     document,
@@ -76,7 +78,9 @@ def create_app(intermediate_dir: Path, shortlist_path: Path) -> FastAPI:
             )
         table = shortlist()
         converted = {
-            sid for sid in table["session_id"] if (messages_dir / f"{sid}.parquet").exists()
+            sid: human_input(path)
+            for sid in table["session_id"]
+            if (path := messages_dir / f"{sid}.parquet").exists()
         }
         picked = {}
         if pick_path.exists():
@@ -115,6 +119,18 @@ def create_app(intermediate_dir: Path, shortlist_path: Path) -> FastAPI:
         return {"saved": str(pick_path)}
 
     return app
+
+
+def human_input(path: Path) -> tuple[int, int] | None:
+    """Human turns and human actions in a converted session's main transcript, as the
+    session view counts them. None when the file predates human actions (#92): converted by an
+    older converter, it needs converting again."""
+    columns = ["transcript", "is_human_turn", "is_human_action"]
+    if not set(columns) <= set(pq.read_schema(path).names):
+        return None
+    rows = pd.read_parquet(path, columns=columns)
+    main = rows[rows["transcript"] == MAIN_TRANSCRIPT]
+    return int(main["is_human_turn"].sum()), int(main["is_human_action"].sum())
 
 
 def main() -> None:

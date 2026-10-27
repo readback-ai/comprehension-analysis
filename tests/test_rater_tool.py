@@ -165,6 +165,29 @@ def test_a_session_opens_below_the_shortlist(client):
     assert client.get("/session/not-converted/view").status_code == 404
 
 
+def test_the_shortlist_counts_human_turns_and_actions(client, tmp_path):
+    # SWE-chat's prompt count leaves out human input given through tool results; the
+    # converter's human turns and human actions count it (#92).
+    messages = tmp_path / "intermediate" / "messages"
+    _rows("claude_code_human_input").to_parquet(messages / "s5.parquet", index=False)
+    older = _rows("claude_code_session").drop(columns="is_human_action")  # before human actions
+    older.to_parquet(messages / "claude_code_session.parquet", index=False)
+    page = client.get("/").text
+
+    def row(sid: str) -> str:
+        return re.search(rf'<tr data-id="{sid}">.*?</tr>', page).group(0)
+
+    def counts(sid: str) -> list[str]:  # SWE-chat prompts, human turns, human actions
+        return re.findall(r"<td class=num>(\d+)</td>", row(sid))
+
+    assert ">SWE-chat prompts</th>" in page and ">Prompts</th>" not in page
+    assert ">Human turns</th>" in page and ">Human actions</th>" in page
+    assert counts("claude_code_session_fields") == ["6", "4", "0"]  # main:2 declined with words
+    assert counts("s5") == ["40", "8", "3"]  # answers, approvals; declined without a word
+    assert counts("s4") == ["12"] and "<td></td><td></td>" in row("s4")  # not converted
+    assert "convert again" in row("claude_code_session")
+
+
 def test_human_input_in_a_tool_result_shows_as_a_human_turn():
     # The human declined the edit and said what to do instead (#92).
     rows = _rows("claude_code_session_fields")

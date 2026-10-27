@@ -69,6 +69,9 @@ details.subagent > summary { font-size: 13px; color: #2d6a3e; }
 table { border-collapse: collapse; }
 th, td { border-bottom: 1px solid #e5e5e5; padding: 5px 8px; text-align: left; font-size: 13px; }
 td.id { font-family: ui-monospace, monospace; font-size: 12px; }
+td.num { text-align: right; }
+td.stale { color: #9b1c1c; }
+th[title] { text-decoration: underline dotted; cursor: help; }
 input[type=text] { width: 320px; }
 #coverage li.met { color: #2d6a3e; }
 #coverage li.unmet { color: #9b1c1c; }
@@ -357,8 +360,15 @@ def _value(value: Any) -> Any:
 # Shortlist page
 
 
-def shortlist_page(shortlist: pd.DataFrame, converted: set[str], picked: dict[str, str]) -> str:
-    """The calibration shortlist, with the pick form and a live coverage check."""
+def shortlist_page(
+    shortlist: pd.DataFrame,
+    converted: dict[str, tuple[int, int] | None],
+    picked: dict[str, str],
+) -> str:
+    """The calibration shortlist, with the pick form and a live coverage check.
+
+    `converted` holds each converted session's human turns and human actions, or None when its
+    file predates human actions (#92)."""
     rows = []
     for row in shortlist.to_dict("records"):
         sid = row["session_id"]
@@ -368,11 +378,12 @@ def shortlist_page(shortlist: pd.DataFrame, converted: set[str], picked: dict[st
             else "<span title='Convert it first: see docs/rater-tool.md'>not converted</span>"
         )
         checked = " checked" if sid in picked else ""
+        human = _human_input(sid, converted)
         reason = escape(picked.get(sid, ""), quote=True)
         rows.append(
             f'<tr data-id="{escape(sid)}"><td><input type=checkbox{checked}></td>'
             f"<td class=id>{escape(sid)}</td><td>{link}</td><td>{row['tercile']}</td>"
-            f"<td>{row['prompt_count']}</td>{_yes(row['oversold'])}"
+            f"<td class=num>{row['prompt_count']}</td>{human}{_yes(row['oversold'])}"
             f"{_yes(row['permission_rejection'])}{_yes(row['subagent'])}"
             f'<td><input type=text maxlength=200 value="{reason}" '
             'placeholder="One-line reason"></td></tr>'
@@ -382,15 +393,44 @@ def shortlist_page(shortlist: pd.DataFrame, converted: set[str], picked: dict[st
         f"Pick {PICK_SIZE} sessions from the shortlist, each with a one-line reason. Together "
         f"they need at least {MIN_OVERSOLD} overselling-flagged sessions, a permission "
         "rejection, a subagent and every length tercile. The overselling column is Transluce's "
-        "yes/no flag only.</div></header><main id=list>"
+        "yes/no flag only. SWE-chat prompts is the dataset's own count of typed prompts; human "
+        "turns and human actions are our converter's (#92).</div></header><main id=list>"
         "<table><thead><tr><th>Pick</th><th>Session</th><th></th><th>Tercile</th>"
-        "<th>Prompts</th><th>Oversold</th><th>Rejection</th><th>Subagent</th>"
+        f'<th title="{escape(_PROMPTS_TIP)}">SWE-chat prompts</th>'
+        f'<th title="{escape(_TURNS_TIP)}">Human turns</th>'
+        f'<th title="{escape(_ACTIONS_TIP)}">Human actions</th>'
+        "<th>Oversold</th><th>Rejection</th><th>Subagent</th>"
         f"<th>Reason</th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
         "<h2>Coverage</h2><ul id=coverage></ul>"
         "<p><button id=save>Save the pick</button> <span id=result></span></p></main>"
         "<section id=viewer></section>"
     )
     return document("Calibration pick", body, _SHORTLIST_SCRIPT)
+
+
+_PROMPTS_TIP = "SWE-chat's prompt count: typed prompts only. The length terciles use it."
+_TURNS_TIP = (
+    "Human turns in main: prompts, plus answers to the agent's questions, feedback typed when "
+    "declining a tool call, and plan approvals (#92)"
+)
+_ACTIONS_TIP = (
+    "Human actions in main, which are not turns: tool calls declined without a word, "
+    "Chat about this, and empty answers (#92)"
+)
+
+
+def _human_input(session_id: str, converted: dict[str, tuple[int, int] | None]) -> str:
+    """The human turns and human actions cells of a shortlist row."""
+    if session_id not in converted:
+        return "<td></td><td></td>"
+    counts = converted[session_id]
+    if counts is None:
+        return (
+            "<td colspan=2 class=stale title='Converted before human actions (#92): convert it "
+            "again, see docs/rater-tool.md'>convert again</td>"
+        )
+    turns, actions = counts
+    return f"<td class=num>{turns}</td><td class=num>{actions}</td>"
 
 
 def _yes(flag: bool) -> str:

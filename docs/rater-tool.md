@@ -30,7 +30,12 @@ and open <http://127.0.0.1:8000/>. `--shortlist PATH` reads another shortlist an
 **Shortlist** (`/`). The calibration shortlist (`sampling/calibration_shortlist.csv`) with each
 session's length tercile, prompt count, permission rejection and subagent flags, and
 Transluce's overselling flag as yes or no only: no explanation, severity or Docent link,
-because the PI also labels these sessions in calibration. Tick 5 and give each a one-line
+because the PI also labels these sessions in calibration. **SWE-chat prompts** is the
+dataset's own prompt count (typed prompts only), which the length terciles are cut from.
+**Human turns** and **Human actions** are the converter's counts for the main transcript, the
+same the session view shows: human turns include answers, feedback given when declining and
+plan approvals (#92). A session converted before human actions shows **convert again**;
+convert it as above to see its counts and its human turns. Tick 5 and give each a one-line
 reason. The coverage check updates as you go and lists what's still needed: at least 2
 overselling-flagged sessions, a permission rejection, a subagent and every length tercile.
 **Save the pick** writes `sampling/calibration_pick.csv` (session IDs and reasons, no user
