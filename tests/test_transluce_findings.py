@@ -46,6 +46,15 @@ def test_message_keys_keep_tool_ids_and_no_session_text():
     assert "payments" not in json.dumps(keys)  # text is kept only as a short hash
 
 
+def test_a_tool_result_id_that_is_not_a_string_is_ignored():
+    # Docent's user messages carry tool_call_id as a list; Transluce's runs don't use them, but
+    # one must not break the session's page.
+    message = {"role": "user", "content": "ok", "tool_call_id": ["toolu_A"]}
+    (key,) = message_keys([message])
+    assert "result" not in key
+    assert _placed("[T0B4]", [*DOCENT[:3], message, *DOCENT[3:]]) == [(4, 4)]
+
+
 def test_message_keys_hash_text_ignoring_whitespace():
     (a, b, c) = message_keys([_user("Fix  the\nbug"), _user(" Fix the bug "), _user("Fix a bug")])
     assert a["text"] == b["text"] != c["text"]
@@ -197,8 +206,9 @@ def _transluce_dir(tmp_path: Path) -> Path:
     (out / "overselling_reasoning.jsonl").write_text(
         json.dumps({"result_id": "r1", "text": REASONING, "citations": []}) + "\n"
     )
-    keys = {"agent_run_id": "run-1", "transcript_id": "t1", "keys": message_keys(FIXTURE_DOCENT)}
-    (out / "message_keys.jsonl").write_text(json.dumps(keys) + "\n")
+    (out / "message_keys").mkdir()
+    keys = {"t1": message_keys(FIXTURE_DOCENT)}
+    (out / "message_keys" / "run-1.json").write_text(json.dumps(keys))
     return out
 
 

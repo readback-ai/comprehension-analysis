@@ -24,7 +24,8 @@ uv run rater-tool
 
 and open <http://127.0.0.1:8000/>. To show Transluce's findings on each session (below), run
 `uv run export-transluce` once first; an export from before #99 has no message keys, so run it
-again (it reuses its cached downloads and fetches only the keys). `--shortlist PATH` reads
+again (it reuses its cached downloads and fetches only the runs it hasn't keyed). Keys are
+written one file per run under `message_keys/`, so opening a session reads only its own. `--shortlist PATH` reads
 another shortlist and `--port N` uses another port. It listens on this machine only.
 
 ## Pages

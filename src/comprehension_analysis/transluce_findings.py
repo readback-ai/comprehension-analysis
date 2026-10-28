@@ -34,7 +34,7 @@ from comprehension_analysis.claude_code import MAIN_TRANSCRIPT
 
 LABELS_FILE = "overselling_labels.parquet"
 REASONING_FILE = "overselling_reasoning.jsonl"
-KEYS_FILE = "message_keys.jsonl"
+KEYS_DIR = "message_keys"  # one JSON file per run: transcript ID to its keys
 # A citation in Transluce's reasoning: transcript, block, and an optional quoted range.
 CITATION = re.compile(r"\[T(\d+)B(\d+)(?::<RANGE>(.*?)</RANGE>)?\]", re.S)
 HASHED_CHARS = 64  # a message's text is keyed by a hash of its first characters
@@ -53,7 +53,8 @@ def message_keys(messages: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
         calls = [call["id"] for call in message.get("tool_calls") or [] if call.get("id")]
         if calls:
             key["calls"] = calls
-        if message.get("tool_call_id"):
+        # A tool message answers one call; Docent's user messages can carry a list, never used.
+        if isinstance(message.get("tool_call_id"), str):
             key["result"] = message["tool_call_id"]
         digest = text_hash(_docent_text(message.get("content")))
         if digest:
@@ -160,7 +161,7 @@ def _place_blocks(keys: list[Mapping[str, Any]], main: pd.DataFrame) -> dict[int
                 anchored[block] = by_call[call]
                 break
         else:
-            if key.get("result") in by_result:
+            if isinstance(key.get("result"), str) and key["result"] in by_result:
                 anchored[block] = by_result[key["result"]]
 
     # The rest by text, within the stretch between the placed blocks either side of them.
@@ -225,7 +226,9 @@ class SessionFindings:
 
 
 class TransluceFindings:
-    """Transluce's overselling results from the `export-transluce` files, read on first use."""
+    """Transluce's overselling results from the `export-transluce` files. Labels and reasoning
+    are read on first use; a run's message keys are read from its own file when its session
+    is opened, so the first session doesn't wait on every run's keys."""
 
     def __init__(self, directory: Path | None):
         self.directory = directory
@@ -245,7 +248,7 @@ class TransluceFindings:
         if result is None or result["status"] != "completed" or result["behavior_present"] is None:
             return SessionFindings(exported=True)
         text, transcript = self._reasoning.get(result["result_id"], ("", None))
-        run_keys = self._keys.get(result["agent_run_id"], {})
+        run_keys = self._run_keys(result["agent_run_id"])
         # The transcript the citations name; with no citations, the run's only transcript.
         keys = run_keys.get(transcript) if transcript else next(iter(run_keys.values()), None)
         return SessionFindings(
@@ -270,11 +273,12 @@ class TransluceFindings:
             record["result_id"]: (record.get("text") or "", _cited_transcript(record))
             for record in _jsonl(directory / REASONING_FILE)
         }
-        self._keys: dict[str, dict[str, list]] = {}
-        for record in _jsonl(directory / KEYS_FILE):
-            run = self._keys.setdefault(record["agent_run_id"], {})
-            run[record["transcript_id"]] = record["keys"]
         self._loaded = True
+
+    def _run_keys(self, run_id: str) -> dict[str, list]:
+        """A run's message keys by Docent transcript; empty if the export has none for it."""
+        path = self.directory / KEYS_DIR / f"{run_id}.json"
+        return json.loads(path.read_text()) if path.exists() else {}
 
 
 def _jsonl(path: Path) -> Iterable[dict[str, Any]]:
