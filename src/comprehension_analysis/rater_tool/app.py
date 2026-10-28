@@ -1,7 +1,8 @@
 """The rater tool's web app (FastAPI). Run it with `uv run rater-tool`.
 
-It reads the converter's intermediate files under `$CA_DATA_DIR/intermediate/` and the
-calibration shortlist, and serves:
+It reads the converter's intermediate files under `$CA_DATA_DIR/intermediate/`, the
+calibration shortlist and Transluce's overselling export under `$CA_DATA_DIR/transluce/`, and
+serves:
 
 - `/`: the shortlist, with the calibration pick and its live coverage check. Opening a
   session shows it below the list (`/session/<session_id>/view`), so the list stays in view;
@@ -46,6 +47,7 @@ from comprehension_analysis.rater_tool.pick import (
     unmet,
 )
 from comprehension_analysis.rater_tool.proposal import propose
+from comprehension_analysis.transluce_findings import TransluceFindings
 
 SESSION_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -63,8 +65,13 @@ class PickRequest(BaseModel):
     picks: list[Pick]
 
 
-def create_app(intermediate_dir: Path, shortlist_path: Path) -> FastAPI:
+def create_app(
+    intermediate_dir: Path, shortlist_path: Path, transluce_dir: Path | None = None
+) -> FastAPI:
+    """`transluce_dir` holds the `export-transluce` files; raters see Transluce's overselling
+    findings on each session (#99)."""
     app = FastAPI(title="Rater tool", docs_url=None, redoc_url=None)
+    transluce = TransluceFindings(transluce_dir)
     # A long session's page is a few MB of text; compressed it's about a quarter of that,
     # which is what makes it quick over Wi-Fi.
     app.add_middleware(GZipMiddleware, minimum_size=1000)
@@ -105,7 +112,8 @@ def create_app(intermediate_dir: Path, shortlist_path: Path) -> FastAPI:
     @app.get("/session/{session_id}", response_class=HTMLResponse)
     def session(session_id: str) -> str:
         rows = session_rows(session_id)
-        return session_page(session_id, rows, propose(rows))
+        findings = transluce.for_session(session_id, rows)
+        return session_page(session_id, rows, propose(rows), findings)
 
     @app.get("/session/{session_id}/part", response_class=PlainTextResponse)
     def session_part(session_id: str, ref: str, part: str) -> str:
@@ -119,7 +127,8 @@ def create_app(intermediate_dir: Path, shortlist_path: Path) -> FastAPI:
     def session_below_list(session_id: str) -> str:
         """The session as the shortlist page shows it, below its list."""
         rows = session_rows(session_id)
-        return session_view(session_id, rows, propose(rows), below_list=True)
+        findings = transluce.for_session(session_id, rows)
+        return session_view(session_id, rows, propose(rows), below_list=True, transluce=findings)
 
     @app.post("/coverage")
     def coverage(request: CoverageRequest) -> dict:
@@ -167,7 +176,7 @@ def main() -> None:
     import uvicorn
 
     settings = load_settings()
-    app = create_app(settings.intermediate_dir, args.shortlist)
+    app = create_app(settings.intermediate_dir, args.shortlist, settings.transluce_dir)
     print(f"Rater tool: http://127.0.0.1:{args.port}/  (Ctrl-C to stop)")
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 
