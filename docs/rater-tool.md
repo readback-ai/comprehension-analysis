@@ -74,7 +74,10 @@ session:
   without words (a tool call declined without a word, "Chat about this", an empty answer),
   carry a "human action" badge but are not turns: no move-on, not in the outline.
 - Each tool call on one line (tool name and its main argument), expandable to the full input.
-  Tool results collapsed to their first line.
+  Tool results collapsed to their first line. A collapsed result, call input or reasoning
+  over 2,000 characters loads when you open it rather than with the page, so long sessions
+  open quickly; until it's opened, the browser's find doesn't see it. Pages are sent
+  compressed.
 - Subagent transcripts folded under the call that started them, nested runs inside their
   parent's run. Some sessions' subagent messages aren't in SWE-chat's logs (later Claude Code
   versions write them to separate files the release doesn't include); their launch call and
