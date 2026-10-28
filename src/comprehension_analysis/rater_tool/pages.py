@@ -1,6 +1,10 @@
 """The rater tool's pages: plain HTML with a little CSS, and a few lines of JavaScript on the
 shortlist page, which opens a session in a pane below the list, both on screen at once. Every
-value from a session is escaped."""
+value from a session is escaped.
+
+Long sessions stay quick: a collapsed tool result, tool call or reasoning longer than
+`LAZY_CHARS` isn't in the page; it loads from `/session/<id>/part` when it's opened. Messages
+off screen aren't drawn until they're scrolled to (CSS content-visibility)."""
 
 from __future__ import annotations
 
@@ -8,6 +12,7 @@ import json
 import re
 from html import escape
 from typing import Any
+from urllib.parse import quote
 
 import pandas as pd
 
@@ -32,6 +37,8 @@ SUMMARY_KEYS = (
     "skill",
 )
 SUMMARY_LENGTH = 100
+# Collapsed content longer than this loads when it's opened, instead of with the page.
+LAZY_CHARS = 2000
 # In a declined permission prompt's result, what comes before the feedback the human typed.
 REJECTION_FEEDBACK = "To tell you how to proceed, the user said:"
 
@@ -46,7 +53,9 @@ nav.outline { width: 260px; flex: none; position: sticky; top: 0; align-self: fl
 nav.outline ol { padding-left: 18px; margin: 6px 0; }
 nav.outline li { margin-bottom: 6px; }
 main { flex: 1; min-width: 0; padding: 12px 20px 60px; }
-.msg { border-left: 3px solid #ccc; margin: 10px 0; padding: 4px 10px; }
+.msg { border-left: 3px solid #ccc; margin: 10px 0; padding: 4px 10px;
+  content-visibility: auto; contain-intrinsic-size: auto 64px; }
+pre.lazy:empty::before { content: "Loading…"; color: #888; }
 .msg.human { border-color: #2f6fde; background: #f3f7ff; }
 .msg.agent { border-color: #3a9a5b; }
 .msg.tool { border-color: #bbb; font-size: 13px; }
@@ -98,12 +107,31 @@ body.split #viewer .layout > main { overflow: auto; }
 """
 
 
+# Opening a collapsed part that isn't in the page fetches it. `toggle` doesn't bubble, so it's
+# caught on the way down; this also covers sessions opened below the shortlist.
+LAZY_SCRIPT = """
+document.addEventListener('toggle', async event => {
+  const part = event.target;
+  if (!part.open || !part.dataset || !part.dataset.src || part.dataset.loaded) return;
+  part.dataset.loaded = '1';
+  const pre = part.querySelector('pre.lazy');
+  try {
+    const res = await fetch(part.dataset.src);
+    pre.textContent = res.ok ? await res.text() : 'Could not load it (' + res.status + ').';
+  } catch (error) {
+    pre.textContent = 'Could not load it.';
+    delete part.dataset.loaded;
+  }
+}, true);
+"""
+
+
 def document(title: str, body: str, script: str = "") -> str:
     return (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width, initial-scale=1">'
         f"<title>{escape(title)}</title><style>{STYLE}{TRANSLUCE_STYLE}</style></head>"
-        f"<body>{body}{f'<script>{script}</script>' if script else ''}</body></html>"
+        f"<body>{body}<script>{LAZY_SCRIPT}{script}</script></body></html>"
     )
 
 
@@ -149,7 +177,7 @@ def session_view(
         for call in json.loads(value)
     }
     cited = cited_positions(transluce) if transluce else set()
-    page = _Renderer(transcripts, launched, proposal, cited)
+    page = _Renderer(session_id, transcripts, launched, proposal, cited)
     body = (transluce_panel(transluce) if transluce else "") + page.transcript(MAIN_TRANSCRIPT)
     unlinked = [name for parent, names in launched.items() if parent not in calls for name in names]
     if unlinked:
@@ -183,11 +211,13 @@ def session_view(
 class _Renderer:
     def __init__(
         self,
+        session_id: str,
         transcripts,
         launched,
         proposal: Proposal,
         cited: frozenset[int] | set[int] = frozenset(),
     ):
+        self.part_url = f"/session/{quote(session_id, safe='')}/part"
         self.transcripts = transcripts
         self.launched = launched
         self.deliveries = set(proposal.deliveries)
@@ -226,12 +256,14 @@ class _Renderer:
             if in_main and position in self.deliveries:
                 badges.append(("delivery", "proposed delivery"))
             if _value(row.get("reasoning")):
-                reasoning = escape(row["reasoning"])
-                inner += f"<details><summary>reasoning</summary><pre>{reasoning}</pre></details>"
+                inner += _expandable(
+                    "reasoning", row["reasoning"], self.src(transcript, position, "reasoning")
+                )
             if text:
                 inner += f"<div class=text>{escape(text)}</div>"
-            for call in json.loads(row["tool_calls"]) if _value(row.get("tool_calls")) else []:
-                inner += self.call(call)
+            calls = json.loads(row["tool_calls"]) if _value(row.get("tool_calls")) else []
+            for index, call in enumerate(calls):
+                inner += self.call(call, self.src(transcript, position, f"call-{index}"))
         elif row["role"] == "tool":
             # A tool result can carry explicit feedback or approval (an answer, feedback with a
             # rejection, a plan approval), which shows as a human turn, or a human action without
@@ -251,7 +283,11 @@ class _Renderer:
                 badges.append(("error", "tool error"))
             if _true(row.get("tool_interrupted")):
                 badges.append(("interrupted", "interrupted"))
-            inner = f"<div class=text>{escape(text)}</div>" if human else _collapsed(text)
+            inner = (
+                f"<div class=text>{escape(text)}</div>"
+                if human
+                else _collapsed(text, self.src(transcript, position, "text"))
+            )
         elif _true(row.get("is_human_turn")):
             css = "human"
             if in_main and position in self.move_ons:
@@ -266,7 +302,7 @@ class _Renderer:
             inner = f"<div class=text>{escape(text)}</div>"
         else:
             css = "injected"
-            inner = _collapsed(text)
+            inner = _collapsed(text, self.src(transcript, position, "text"))
         if in_main and position in self.cited:
             badges.append(("transluce", "cited by Transluce"))
         label = row["kind"]
@@ -284,18 +320,54 @@ class _Renderer:
         anchor = _anchor(transcript, position)
         return f'<div class="msg {css}" id="{anchor}">{head}{inner}</div>'
 
-    def call(self, call: dict[str, Any]) -> str:
+    def src(self, transcript: str, position: int, part: str) -> str:
+        ref = quote(f"{transcript}:{position}", safe=":")
+        return f"{self.part_url}?ref={ref}&part={part}"
+
+    def call(self, call: dict[str, Any], src: str) -> str:
         name = str(call.get("name") or "tool")
         summary = _call_summary(call.get("input"))
-        args = json.dumps(call.get("input"), indent=2, ensure_ascii=False)
-        out = (
-            f"<details class=call><summary>{escape(name)}"
-            f"{' · ' + escape(summary) if summary else ''}</summary>"
-            f"<pre>{escape(args)}</pre></details>"
-        )
+        label = escape(name) + (" · " + escape(summary) if summary else "")
+        out = _expandable(label, _call_args(call), src, css="call", escaped=True)
         for sub in self.launched.get(call.get("id") or "", []):
             out += self.subagent(sub)
         return out
+
+
+def _call_args(call: dict[str, Any]) -> str:
+    return json.dumps(call.get("input"), indent=2, ensure_ascii=False)
+
+
+def _expandable(summary: str, text: str, src: str, *, css: str = "", escaped: bool = False) -> str:
+    """A collapsed part: in the page when it's short, loaded from `src` when it's opened
+    otherwise."""
+    label = summary if escaped else escape(summary)
+    cls = f" class={css}" if css else ""
+    if len(text) > LAZY_CHARS:
+        return (
+            f"<details{cls} data-src='{escape(src, quote=True)}'><summary>{label}</summary>"
+            "<pre class=lazy></pre></details>"
+        )
+    return f"<details{cls}><summary>{label}</summary><pre>{escape(text)}</pre></details>"
+
+
+def message_part(rows: pd.DataFrame, ref: str, part: str) -> str | None:
+    """The full text of a collapsed part, as the page shows it: a message's text, its
+    reasoning, or a tool call's input (`call-<n>`). None if there's no such part."""
+    transcript, _, position = ref.rpartition(":")
+    if not position.isdigit():
+        return None
+    match = rows[(rows["transcript"] == transcript) & (rows["position"] == int(position))]
+    if match.empty:
+        return None
+    row = match.iloc[0]
+    if part in ("text", "reasoning"):
+        return str(_value(row.get(part)) or "")
+    if part.startswith("call-") and part[5:].isdigit():
+        calls = json.loads(row["tool_calls"]) if _value(row.get("tool_calls")) else []
+        index = int(part[5:])
+        return _call_args(calls[index]) if index < len(calls) else None
+    return None
 
 
 def _call_summary(args: Any) -> str:
@@ -334,12 +406,12 @@ def _without_tags(text: Any) -> str:
     return re.sub(r"</?[A-Za-z_-]+>", " ", text)
 
 
-def _collapsed(text: str) -> str:
+def _collapsed(text: str, src: str) -> str:
     """Text collapsed to its first line, expandable to the rest."""
     first = _first_line(text, 200)
     if text.strip() == first.strip():
         return f"<div class=text>{escape(text)}</div>"
-    return f"<details><summary>{escape(first)}</summary><pre>{escape(text)}</pre></details>"
+    return _expandable(first, text, src)
 
 
 def _gap(previous, current) -> str:

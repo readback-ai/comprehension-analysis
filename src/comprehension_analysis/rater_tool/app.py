@@ -7,6 +7,8 @@ serves:
 - `/`: the shortlist, with the calibration pick and its live coverage check. Opening a
   session shows it below the list (`/session/<session_id>/view`), so the list stays in view;
 - `/session/<session_id>`: one session in the transcript viewer, on a page of its own;
+- `/session/<session_id>/part`: a collapsed part too long to send with the page, when it's
+  opened;
 - `POST /coverage` and `POST /pick`: the coverage check, and saving the pick beside the
   shortlist.
 
@@ -18,18 +20,21 @@ from __future__ import annotations
 
 import argparse
 import re
+from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
 import pyarrow.parquet as pq
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from comprehension_analysis.claude_code import MAIN_TRANSCRIPT
 from comprehension_analysis.config import load_settings
 from comprehension_analysis.rater_tool.pages import (
     document,
+    message_part,
     session_page,
     session_view,
     shortlist_page,
@@ -67,6 +72,9 @@ def create_app(
     findings on each session (#99)."""
     app = FastAPI(title="Rater tool", docs_url=None, redoc_url=None)
     transluce = TransluceFindings(transluce_dir)
+    # A long session's page is a few MB of text; compressed it's about a quarter of that,
+    # which is what makes it quick over Wi-Fi.
+    app.add_middleware(GZipMiddleware, minimum_size=1000)
     messages_dir = intermediate_dir / "messages"
     pick_path = shortlist_path.parent / PICK_FILE_NAME
 
@@ -99,13 +107,21 @@ def create_app(
         path = messages_dir / f"{session_id}.parquet"
         if not SESSION_ID.match(session_id) or not path.exists():
             raise HTTPException(404, "Session not converted: see docs/rater-tool.md")
-        return pd.read_parquet(path)
+        return _read_rows(path, path.stat().st_mtime_ns)
 
     @app.get("/session/{session_id}", response_class=HTMLResponse)
     def session(session_id: str) -> str:
         rows = session_rows(session_id)
         findings = transluce.for_session(session_id, rows)
         return session_page(session_id, rows, propose(rows), findings)
+
+    @app.get("/session/{session_id}/part", response_class=PlainTextResponse)
+    def session_part(session_id: str, ref: str, part: str) -> str:
+        """A collapsed part's full text, loaded when it's opened."""
+        text = message_part(session_rows(session_id), ref, part)
+        if text is None:
+            raise HTTPException(404, f"No {part} at {ref}")
+        return text
 
     @app.get("/session/{session_id}/view", response_class=HTMLResponse)
     def session_below_list(session_id: str) -> str:
@@ -140,6 +156,13 @@ def human_input(path: Path) -> tuple[int, int] | None:
     rows = pd.read_parquet(path, columns=columns)
     main = rows[rows["transcript"] == MAIN_TRANSCRIPT]
     return int(main["is_human_turn"].sum()), int(main["is_human_action"].sum())
+
+
+@lru_cache(maxsize=16)
+def _read_rows(path: Path, mtime_ns: int) -> pd.DataFrame:
+    """A session's rows, kept while the file is unchanged (`mtime_ns` is part of the key), so
+    opening its collapsed parts doesn't read the file again each time."""
+    return pd.read_parquet(path)
 
 
 def main() -> None:
