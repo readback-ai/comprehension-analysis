@@ -219,3 +219,31 @@ def test_human_actions_are_flagged_but_are_not_turns():
     assert "main:10</a> Approved the plan" in outline
     assert "main:21</a> Edited the plan and approved it" in outline
     assert ">main:6<" not in outline and ">main:23<" not in outline
+
+
+def test_long_collapsed_parts_load_when_opened(tmp_path):
+    rows = _rows("claude_code_session")
+    long = "Read 3 files\n" + "\n".join(f"line {i}: " + "x" * 60 for i in range(200))
+    rows.loc[(rows["transcript"] == "main") & (rows["position"] == 4), "text"] = long
+    messages = tmp_path / "intermediate" / "messages"
+    messages.mkdir(parents=True)
+    rows.to_parquet(messages / "big.parquet", index=False)
+    client = TestClient(create_app(tmp_path / "intermediate", _shortlist(tmp_path, ["big"] * 6)))
+
+    page = client.get("/session/big")
+    message = _message(page.text, "main:4")
+    assert "line 199" not in page.text  # not sent with the page
+    assert "data-src='/session/big/part?ref=main:4&amp;part=text'" in message
+    assert "<summary>Read 3 files</summary>" in message
+    assert page.headers["content-encoding"] == "gzip"
+
+    part = client.get("/session/big/part", params={"ref": "main:4", "part": "text"})
+    assert part.status_code == 200 and part.text == long
+    call = client.get("/session/big/part", params={"ref": "main:3", "part": "call-0"})
+    assert call.status_code == 200 and call.text.startswith("{")
+    for ref, name in (("main:99", "text"), ("main:4", "call-0"), ("main:4", "owner")):
+        assert client.get("/session/big/part", params={"ref": ref, "part": name}).status_code == 404
+    # Short collapsed parts stay in the page, where the browser's find can reach them.
+    assert "<pre>" in _message(page.text, "main:5") or "<div class=text>" in _message(
+        page.text, "main:5"
+    )
