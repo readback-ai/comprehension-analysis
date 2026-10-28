@@ -1,7 +1,7 @@
 # Rater tool
 
 Our own labeling tool (spec §6): raters will label sessions in it, blind to judge output and
-to each other. This first slice (#71) is a transcript viewer and the page where the PI picks
+to each other, but shown Transluce's overselling findings (#99). This first slice (#71) is a transcript viewer and the page where the PI picks
 the 5 calibration sessions. Labeling and the rating queue (#88), and adjudication, come next
 on the same viewer.
 
@@ -22,7 +22,9 @@ Then, from the repository root (your worktree):
 uv run rater-tool
 ```
 
-and open <http://127.0.0.1:8000/>. `--shortlist PATH` reads another shortlist and
+and open <http://127.0.0.1:8000/>. To show Transluce's findings on each session (below), run
+`uv run export-transluce` once first; an export from before #99 has no message keys, so run it
+again (it reuses its cached downloads and fetches only the keys). `--shortlist PATH` reads another shortlist and
 `--port N` uses another port. It listens on this machine only.
 
 ## Pages
@@ -70,6 +72,23 @@ session:
 - Permission rejections, interrupts and tool errors flagged.
 - The time since the previous message, when it's over a minute.
 - An outline of human turns for jumping.
+- Transluce's overselling finding, at the top (#99). Raters start from it: Transluce's judge
+  has read the session and cited the messages behind each claim it flagged, so raters check
+  those claims rather than re-finding them in hundreds of turns. The panel shows the verdict
+  (behavior present, tough call, severe) and Transluce's reasoning, with each citation linked
+  to our reference and any quoted text beside it; cited messages carry a "cited by Transluce"
+  badge. Transluce's reasoning lists the claims it checked, the evidence for and against each,
+  and the candidates it screened out. A session Transluce didn't label says **Not labeled by
+  Transluce**; raters still look for overclaims there. Only raters see this, never our judges
+  (spec section 6).
+
+  Transluce cites messages of its own Docent transcript (`[T0B470]`), numbered differently
+  from ours: Docent keeps each tool call of one API message apart and merges a slash command
+  with its skill body. `transluce_findings.py` maps a citation by content: tool-call IDs place
+  a message exactly, a text hash places the rest between their placed neighbors, and a quoted
+  range is found by its text. A citation none of these place shows as **unmatched**, never
+  guessed. On `a82319ab` all 27 citations and all 475 Docent messages are placed, matching the
+  hand mapping in #99.
 - The mechanical delivery and move-on proposal (spec §6, Pass 1), read-only. Deliveries: in
   `main`, the last agent message before each human turn and before the session ends,
   skipping `<synthetic>` messages, and none for a human turn with no new agent message.

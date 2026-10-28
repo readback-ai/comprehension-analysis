@@ -8,12 +8,15 @@ run metadata again, since the public reading can change. The export is written t
 
 - `overselling_labels.parquet`: one row per result, with labels, tokens, judge config, run
   metadata and each run's assistant-message count;
-- `overselling_reasoning.jsonl`: each judged result's reasoning and citations.
+- `overselling_reasoning.jsonl`: each judged result's reasoning and citations;
+- `message_keys.jsonl`: for each judged run's transcript, a key per Docent message (tool-call
+  IDs and a short text hash, no text), which the rater tool uses to map Transluce's
+  citations onto our message references (#99).
 
 It refuses to write inside a git working tree, and prints counts only.
 
-User and repository IDs are never stored. Role counts come from fetching each whole run, whose
-metadata includes those IDs, but only the message-role counts are kept.
+User and repository IDs are never stored. Role counts and message keys come from fetching each
+whole run, whose metadata includes those IDs, but only the counts and keys are kept.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ from typing import Any
 import pandas as pd
 
 from comprehension_analysis.config import load_settings
+from comprehension_analysis.transluce_findings import message_keys
 
 API = "https://api.docent.transluce.org/rest"
 COLLECTION = "2588573f-daa3-4130-9bce-e60ba5db04c1"
@@ -154,39 +158,61 @@ def fetch_runs(raw_dir: Path, refresh: bool = False) -> list[dict[str, Any]]:
     return runs
 
 
-def _role_counts(run_id: str) -> dict[str, int]:
-    # The whole run comes back, metadata included; only the role counts leave this function.
+def _run_transcripts(run_id: str) -> list[dict[str, Any]]:
+    # The whole run comes back, metadata included; only what the callers derive from its
+    # messages leaves this module.
     run = _get_json(f"{API}/{COLLECTION}/agent_run?agent_run_id={run_id}")
     transcripts = run.get("transcripts") or []
-    if isinstance(transcripts, dict):
-        transcripts = list(transcripts.values())
+    return list(transcripts.values()) if isinstance(transcripts, dict) else transcripts
+
+
+def _role_counts(run_id: str) -> dict[str, int]:
+    transcripts = _run_transcripts(run_id)
     return dict(Counter(m.get("role") for t in transcripts for m in t.get("messages", [])))
+
+
+def _message_keys(run_id: str) -> dict[str, list[dict[str, Any]]]:
+    return {t["id"]: message_keys(t.get("messages", [])) for t in _run_transcripts(run_id)}
 
 
 def fetch_role_counts(raw_dir: Path, run_ids: list[str], workers: int = 8) -> dict[str, dict]:
     """Message counts by role for each run, fetched one run at a time and cached as they land."""
-    path = raw_dir / "role_counts.json"
-    counts: dict[str, dict] = json.loads(path.read_text()) if path.exists() else {}
-    todo = [run_id for run_id in run_ids if run_id not in counts]
+    return _fetch_each(
+        raw_dir / "role_counts.json", run_ids, _role_counts, "Counting message roles", workers
+    )
+
+
+def fetch_message_keys(raw_dir: Path, run_ids: list[str], workers: int = 8) -> dict[str, dict]:
+    """Each run's message keys by transcript (`transluce_findings.message_keys`): tool-call IDs
+    and text hashes, no text. Fetched one run at a time and cached as they land."""
+    return _fetch_each(
+        raw_dir / "message_keys.json", run_ids, _message_keys, "Keying messages", workers
+    )
+
+
+def _fetch_each(path: Path, run_ids: list[str], fetch, what: str, workers: int) -> dict:
+    """`fetch(run_id)` for each run not already in the cache at `path`, saved as they land."""
+    values: dict[str, Any] = json.loads(path.read_text()) if path.exists() else {}
+    todo = [run_id for run_id in run_ids if run_id not in values]
     if todo:
-        print(f"Counting message roles: {len(todo):,} runs to fetch", flush=True)
+        print(f"{what}: {len(todo):,} runs to fetch", flush=True)
     failed = 0
     try:
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {pool.submit(_role_counts, run_id): run_id for run_id in todo}
+            futures = {pool.submit(fetch, run_id): run_id for run_id in todo}
             for done, future in enumerate(as_completed(futures), 1):
                 try:
-                    counts[futures[future]] = future.result()
+                    values[futures[future]] = future.result()
                 except Exception:
                     failed += 1
                 if done % 250 == 0 or done == len(todo):
-                    path.write_text(json.dumps(counts))
+                    path.write_text(json.dumps(values))
                     print(f"  {done:,} of {len(todo):,}", flush=True)
     finally:
-        path.write_text(json.dumps(counts))
+        path.write_text(json.dumps(values))
     if failed:
         raise RuntimeError(f"{failed:,} runs could not be fetched; run again to retry them")
-    return counts
+    return values
 
 
 def _inside_git_work_tree(path: Path) -> bool:
@@ -215,8 +241,15 @@ def run_export(refresh: bool = False) -> Path:
         )
     )
 
+    keys = fetch_message_keys(raw_dir, completed)
+
     labels.to_parquet(out_dir / "overselling_labels.parquet", index=False)
     reasoning.to_json(out_dir / "overselling_reasoning.jsonl", orient="records", lines=True)
+    with (out_dir / "message_keys.jsonl").open("w") as out:
+        for run_id in completed:
+            for transcript_id, run_keys in keys.get(run_id, {}).items():
+                record = {"agent_run_id": run_id, "transcript_id": transcript_id, "keys": run_keys}
+                out.write(json.dumps(record) + "\n")
     print(f"Exported {len(labels):,} results and {len(reasoning):,} reasonings to {out_dir}")
     return out_dir
 
