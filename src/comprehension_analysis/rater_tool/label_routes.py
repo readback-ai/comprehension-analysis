@@ -232,14 +232,26 @@ def add_labeling_routes(
                 return {"missing": []}
             return {"missing": session.finish_pass2(name)}
 
-    def adjudicator(session: SessionLabeling, name: str) -> None:
-        """Full-sample sessions are adjudicated blind, so not by anyone who took them."""
-        if queue().blind(session.session_id) and name in session.claimed_by():
+    def adjudicator(session: SessionLabeling, name: str) -> RatingQueue:
+        """The rating queue, once `name` may adjudicate the session. Whether a session is
+        adjudicated blind comes from the queue file, so a session it doesn't list (or no
+        queue file at all) is refused rather than taken for a pilot session. Full-sample
+        sessions are adjudicated blind, so not by anyone who took them."""
+        order = queue()
+        if session.session_id not in order.samples:
+            raise HTTPException(
+                409,
+                f"This session isn't in the rating queue file ({queue_path}), so the tool "
+                "can't tell whether it's adjudicated blind. Start the tool with the queue that "
+                "lists it (--queue PATH).",
+            )
+        if order.blind(session.session_id) and name in session.claimed_by():
             raise HTTPException(
                 403,
                 "You labeled this full-sample session, so it's adjudicated blind by the PI or "
                 "another contributor who didn't label it.",
             )
+        return order
 
     @app.get("/agree/{session_id}", response_class=HTMLResponse)
     def agree_view(session_id: str, request: Request) -> str:
@@ -250,8 +262,8 @@ def add_labeling_routes(
                 "Nothing to adjudicate yet",
                 "A session is adjudicated once two raters have finished pass 1 on it.",
             )
-        adjudicator(session, name)
-        return agree_page(session, name, blind=queue().blind(session_id))
+        order = adjudicator(session, name)
+        return agree_page(session, name, blind=order.blind(session_id))
 
     @app.post("/agree/{session_id}")
     def decide(session_id: str, body: DecideRequest, request: Request) -> dict:

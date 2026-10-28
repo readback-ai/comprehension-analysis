@@ -210,6 +210,22 @@ def test_full_sample_adjudication_is_blind(full, tmp_path):
     assert B not in full.get("/label/s1", headers=_as(A)).text
 
 
+def test_adjudication_needs_the_session_in_the_queue_file(full, tmp_path):
+    """Whether to adjudicate blind comes from the queue file, so without it (or without the
+    session in it) nobody adjudicates, rather than the session being taken for pilot."""
+    _both_label(full)
+    _finish(full, A, 2), _finish(full, B, 2)
+    queue_file = tmp_path / "sampling" / "rating_queue.csv"
+    pd.DataFrame({"session_id": ["cal"], "calibration": [True]}).to_csv(queue_file, index=False)
+    for name in (A, PI):
+        assert full.get("/agree/s1", headers=_as(name)).status_code == 409
+        assert _decide(full, name, "m7", "main:7", True).status_code == 409
+    queue_file.unlink()
+    page = full.get("/agree/s1", headers=_as(A))
+    assert page.status_code == 409 and "rating queue" in page.text and B not in page.text
+    assert _decide(full, A, "m7", "main:7", True).status_code == 409
+
+
 def test_boundary_disagreements_are_blind_in_the_full_sample(full):
     for name in (A, B):
         full.post("/queue/next", headers=_as(name))
