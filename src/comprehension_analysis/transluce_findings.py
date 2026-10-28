@@ -10,7 +10,9 @@ body), so a citation is mapped onto our main transcript by content:
 - a message with tool-call IDs maps to our row with the same IDs, exactly;
 - a message without them maps to the row with the same text hash between its mapped
   neighbors;
-- a quote is looked up in our text, and wins over the block when they disagree.
+- a quote is looked up in our text: it moves a citation to a nearby message that holds it
+  when the block's own message doesn't, and places a citation whose block can't be placed
+  when exactly one message holds it.
 
 A citation that none of these place is shown as unmatched, never guessed. Only raters see the
 findings; our judges never do.
@@ -36,6 +38,11 @@ KEYS_FILE = "message_keys.jsonl"
 # A citation in Transluce's reasoning: transcript, block, and an optional quoted range.
 CITATION = re.compile(r"\[T(\d+)B(\d+)(?::<RANGE>(.*?)</RANGE>)?\]", re.S)
 HASHED_CHARS = 64  # a message's text is keyed by a hash of its first characters
+# How far from its block's placement a quote may move a citation, in messages.
+QUOTE_REACH = 5
+# The Docent transcript Transluce's citations are to: the session's main transcript, its only
+# keyed one. (Every citation in the export is to T0.)
+CITED_TRANSCRIPT = "0"
 
 
 def message_keys(messages: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -93,21 +100,28 @@ def cite(text: str, keys: list[Mapping[str, Any]], rows: pd.DataFrame) -> list[C
     citations = []
     for match in CITATION.finditer(text or ""):
         block, quote = int(match.group(2)), match.group(3)
-        position = placed.get(block)
-        if quote:
-            position = _quoted(quote, position, searchable)
+        position = None
+        if match.group(1) == CITED_TRANSCRIPT:
+            position = placed.get(block)
+            if quote:
+                position = _placed_by_quote(quote, position, searchable)
         citations.append(Citation(match.start(), match.end(), block, quote, position))
     return citations
 
 
-def _quoted(quote: str, position: int | None, searchable: dict[int, str]) -> int | None:
-    """Where a quote is: the block's own message if it holds it, else the nearest message
-    that does, else the block's own placement."""
+def _placed_by_quote(quote: str, position: int | None, searchable: dict[int, str]) -> int | None:
+    """A quoted citation's position. With its block placed: the block's message if it holds
+    the quote, else the nearest message within QUOTE_REACH that does, else the block's
+    placement. With its block unplaced: the one message holding the quote; if none or
+    several do, unmatched."""
     needle = " ".join(quote.split())
     holding = [p for p, text in searchable.items() if needle and needle in text]
-    if not holding or position in holding:
+    if position is None:
+        return holding[0] if len(holding) == 1 else None
+    near = [p for p in holding if abs(p - position) <= QUOTE_REACH]
+    if not near or position in near:
         return position
-    return min(holding, key=lambda p: abs(p - position)) if position is not None else holding[0]
+    return min(near, key=lambda p: abs(p - position))
 
 
 def _searchable(row: Mapping[str, Any]) -> str:
@@ -222,6 +236,8 @@ class TransluceFindings:
         return self.directory is not None and (self.directory / LABELS_FILE).exists()
 
     def for_session(self, session_id: str, rows: pd.DataFrame) -> SessionFindings:
+        """Transluce's result for a session, its citations placed on `rows` (our converted
+        session). Pending or missing results come back not labeled."""
         if not self.exported:
             return SessionFindings(exported=False)
         self._load()

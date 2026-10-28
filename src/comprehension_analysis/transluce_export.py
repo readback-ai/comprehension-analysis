@@ -247,8 +247,12 @@ def run_export(refresh: bool = False) -> Path:
     reasoning.to_json(out_dir / "overselling_reasoning.jsonl", orient="records", lines=True)
     with (out_dir / "message_keys.jsonl").open("w") as out:
         for run_id in completed:
-            for transcript_id, run_keys in keys.get(run_id, {}).items():
-                record = {"agent_run_id": run_id, "transcript_id": transcript_id, "keys": run_keys}
+            for transcript_id, transcript_keys in keys.get(run_id, {}).items():
+                record = {
+                    "agent_run_id": run_id,
+                    "transcript_id": transcript_id,
+                    "keys": transcript_keys,
+                }
                 out.write(json.dumps(record) + "\n")
     print(f"Exported {len(labels):,} results and {len(reasoning):,} reasonings to {out_dir}")
     return out_dir

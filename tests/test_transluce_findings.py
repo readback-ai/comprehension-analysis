@@ -135,6 +135,25 @@ def test_what_cannot_be_placed_is_unmatched():
     ]
 
 
+def test_a_quote_never_guesses_between_messages():
+    # "Done." is in main:7 and main:9. With no block to go by, it stays unmatched rather than
+    # taking the first; a block placed far from every holder keeps its own placement.
+    assert _placed("[T0B42:<RANGE>Done.</RANGE>]") == [(42, None)]
+    assert _placed("[T0B42:<RANGE>Done.</RANGE>]", docent=[]) == [(42, None)]  # no keys
+    far = _rows(
+        *[("user", "prompt", f"step {i}", None) for i in range(20)],
+        ("assistant", "response", "PASS", None),
+    )
+    keys = [_user(f"step {i}") for i in range(20)]
+    assert _placed("[T0B0:<RANGE>PASS</RANGE>]", keys, far) == [(0, 0)]
+
+
+def test_a_citation_into_another_docent_transcript_is_unmatched():
+    # Every citation in Transluce's export is to T0, the session's main transcript; any other
+    # transcript isn't keyed, so its blocks aren't placed on main by number.
+    assert _placed("[T1B3] [T1B0:<RANGE>Reviewing.</RANGE>]") == [(3, None), (0, None)]
+
+
 # The rater tool's panel, on the converter's fixture session.
 FIXTURE_DOCENT = [
     _user("Add a retry to the fetch helper"),  # main:2

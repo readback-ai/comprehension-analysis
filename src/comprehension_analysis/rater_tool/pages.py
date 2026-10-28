@@ -181,7 +181,13 @@ def session_view(
 
 
 class _Renderer:
-    def __init__(self, transcripts, launched, proposal: Proposal, cited: set[int] = frozenset()):
+    def __init__(
+        self,
+        transcripts,
+        launched,
+        proposal: Proposal,
+        cited: frozenset[int] | set[int] = frozenset(),
+    ):
         self.transcripts = transcripts
         self.launched = launched
         self.deliveries = set(proposal.deliveries)
