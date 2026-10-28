@@ -20,6 +20,9 @@ import pandas as pd
 from comprehension_analysis.claude_code import MAIN_TRANSCRIPT
 from comprehension_analysis.rater_tool.pick import MIN_OVERSOLD, PICK_SIZE
 from comprehension_analysis.rater_tool.proposal import Proposal
+from comprehension_analysis.rater_tool.transluce_panel import STYLE as TRANSLUCE_STYLE
+from comprehension_analysis.rater_tool.transluce_panel import cited_positions, transluce_panel
+from comprehension_analysis.transluce_findings import SessionFindings
 
 GAP_SECONDS = 60  # gaps longer than this are shown
 # The argument a tool call's one-line summary shows, by the first key the call has.
@@ -128,7 +131,7 @@ def document(title: str, body: str, script: str = "") -> str:
     return (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width, initial-scale=1">'
-        f"<title>{escape(title)}</title><style>{STYLE}</style></head>"
+        f"<title>{escape(title)}</title><style>{STYLE}{TRANSLUCE_STYLE}</style></head>"
         f"<body>{body}<script>{LAZY_SCRIPT}{script}</script></body></html>"
     )
 
@@ -136,9 +139,15 @@ def document(title: str, body: str, script: str = "") -> str:
 # Session page
 
 
-def session_page(session_id: str, rows: pd.DataFrame, proposal: Proposal) -> str:
+def session_page(
+    session_id: str,
+    rows: pd.DataFrame,
+    proposal: Proposal,
+    transluce: SessionFindings | None = None,
+) -> str:
     """One session on a page of its own."""
-    return document(f"Session {session_id}", session_view(session_id, rows, proposal))
+    view = session_view(session_id, rows, proposal, transluce=transluce)
+    return document(f"Session {session_id}", view)
 
 
 def session_view(
@@ -149,13 +158,15 @@ def session_view(
     below_list: bool = False,
     controls: Callable[[dict[str, Any]], str] | None = None,
     header: str | None = None,
+    transluce: SessionFindings | None = None,
 ) -> str:
     """One session: the main transcript, subagent transcripts folded under the calls that
     started them, a human-turn outline, and the delivery and move-on proposal (read-only).
 
     `below_list` is the view the shortlist page opens under its list, with a Close button
     instead of the link back to the shortlist. Labeling pages pass `controls`, which adds HTML
-    under each message, and their own `header`."""
+    under each message, and their own `header`. `transluce` adds Transluce's overselling
+    findings at the top, for raters (#99), and marks the messages they cite."""
     rows = rows.sort_values(["transcript", "position"])
     transcripts = {name: group for name, group in rows.groupby("transcript", sort=False)}
     main = transcripts.get(MAIN_TRANSCRIPT, rows[:0])
@@ -169,8 +180,9 @@ def session_view(
         if _value(value)
         for call in json.loads(value)
     }
-    page = _Renderer(session_id, transcripts, launched, proposal, controls)
-    body = page.transcript(MAIN_TRANSCRIPT)
+    cited = cited_positions(transluce) if transluce else set()
+    page = _Renderer(session_id, transcripts, launched, proposal, controls, cited)
+    body = (transluce_panel(transluce) if transluce else "") + page.transcript(MAIN_TRANSCRIPT)
     unlinked = [name for parent, names in launched.items() if parent not in calls for name in names]
     if unlinked:
         body += "<h2>Subagent runs with no launching call in the log</h2>"
@@ -201,13 +213,22 @@ def session_view(
 
 
 class _Renderer:
-    def __init__(self, session_id: str, transcripts, launched, proposal: Proposal, controls=None):
+    def __init__(
+        self,
+        session_id: str,
+        transcripts,
+        launched,
+        proposal: Proposal,
+        controls=None,
+        cited: frozenset[int] | set[int] = frozenset(),
+    ):
         self.part_url = f"/session/{quote(session_id, safe='')}/part"
         self.transcripts = transcripts
         self.launched = launched
         self.controls = controls
         self.deliveries = set(proposal.deliveries)
         self.move_ons = set(proposal.move_ons)
+        self.cited = cited  # main positions Transluce's reasoning cites
 
     def transcript(self, name: str) -> str:
         group = self.transcripts.get(name)
@@ -288,6 +309,8 @@ class _Renderer:
         else:
             css = "injected"
             inner = _collapsed(text, self.src(transcript, position, "text"))
+        if in_main and position in self.cited:
+            badges.append(("transluce", "cited by Transluce"))
         label = row["kind"]
         if row["role"] == "tool":
             label = _value(row.get("tool_name")) or "tool"

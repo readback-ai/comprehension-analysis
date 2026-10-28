@@ -1,7 +1,8 @@
 """The rater tool's web app (FastAPI). Run it with `uv run rater-tool`.
 
-It reads the converter's intermediate files under `$CA_DATA_DIR/intermediate/` and the
-calibration shortlist, and serves:
+It reads the converter's intermediate files under `$CA_DATA_DIR/intermediate/`, the
+calibration shortlist and Transluce's overselling export under `$CA_DATA_DIR/transluce/`, and
+serves:
 
 - `/`: the shortlist, with the calibration pick and its live coverage check. Opening a
   session shows it below the list (`/session/<session_id>/view`), so the list stays in view;
@@ -55,6 +56,7 @@ from comprehension_analysis.rater_tool.pick import (
 )
 from comprehension_analysis.rater_tool.proposal import propose
 from comprehension_analysis.rater_tool.rating_queue import QUEUE_FILE
+from comprehension_analysis.transluce_findings import TransluceFindings
 
 SESSION_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 RATER_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
@@ -77,18 +79,21 @@ class PickRequest(BaseModel):
 def create_app(
     intermediate_dir: Path,
     shortlist_path: Path,
+    transluce_dir: Path | None = None,
     *,
     labels_path: Path | None = None,
     queue_path: Path | None = None,
     rater_of: Callable[[Request], str | None] | None = None,
 ) -> FastAPI:
-    """The app. Labels go to `labels_path` (default: `labels/labels.sqlite` beside the
-    intermediate files); the rating queue is read from `queue_path` (default:
-    `rating_queue.csv` beside the shortlist); `rater_of` says who is labeling (default: no
-    one, so labeling is refused). Refuses to start without a definition for every field in the
-    codebook (CodebookError)."""
+    """The app. `transluce_dir` holds the `export-transluce` files; raters see Transluce's
+    overselling findings on each session (#99). Labels go to `labels_path` (default:
+    `labels/labels.sqlite` beside the intermediate files); the rating queue is read from
+    `queue_path` (default: `rating_queue.csv` beside the shortlist); `rater_of` says who is
+    labeling (default: no one, so labeling is refused). Refuses to start without a definition
+    for every field in the codebook (CodebookError)."""
     codebook()
     app = FastAPI(title="Rater tool", docs_url=None, redoc_url=None)
+    transluce = TransluceFindings(transluce_dir)
     # A long session's page is a few MB of text; compressed it's about a quarter of that,
     # which is what makes it quick over Wi-Fi.
     app.add_middleware(GZipMiddleware, minimum_size=1000)
@@ -129,7 +134,8 @@ def create_app(
     @app.get("/session/{session_id}", response_class=HTMLResponse)
     def session(session_id: str) -> str:
         rows = session_rows(session_id)
-        return session_page(session_id, rows, propose(rows))
+        findings = transluce.for_session(session_id, rows)
+        return session_page(session_id, rows, propose(rows), findings)
 
     @app.get("/session/{session_id}/part", response_class=PlainTextResponse)
     def session_part(session_id: str, ref: str, part: str) -> str:
@@ -143,7 +149,8 @@ def create_app(
     def session_below_list(session_id: str) -> str:
         """The session as the shortlist page shows it, below its list."""
         rows = session_rows(session_id)
-        return session_view(session_id, rows, propose(rows), below_list=True)
+        findings = transluce.for_session(session_id, rows)
+        return session_view(session_id, rows, propose(rows), below_list=True, transluce=findings)
 
     add_labeling_routes(
         app,
@@ -219,6 +226,7 @@ def main() -> None:
         app = create_app(
             settings.intermediate_dir,
             args.shortlist,
+            settings.transluce_dir,
             labels_path=args.labels or settings.data_dir / "labels" / LABELS_FILE_NAME,
             queue_path=args.queue,
             rater_of=lambda request: args.rater,
