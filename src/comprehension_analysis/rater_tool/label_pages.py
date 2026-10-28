@@ -495,15 +495,26 @@ LABEL_SCRIPT = (
     + """
 const key = (field, ref) => field + '|' + ref;
 // Saves still on their way to the server: finishing waits for them, so a last click isn't
-// overtaken by the finish.
+// overtaken by the finish. Saves to one unit go one at a time, in click order (`chains`), so
+// a quick second click can't be overtaken by the first.
 const pending = new Set();
+const chains = new Map();
 function save(body) {
-  const request = post(S.post, body);
+  const k = key(body.field, body.ref);
+  const send = () => post(S.post, body);
+  const request = (chains.get(k) || Promise.resolve()).then(send, send);
+  chains.set(k, request);
   pending.add(request);
-  const done = () => pending.delete(request);
+  const done = () => {
+    pending.delete(request);
+    if (chains.get(k) === request) chains.delete(k);
+  };
   request.then(done, done);
   return request;
 }
+// What the server last accepted for each unit, to go back to when a save fails.
+const accepted = Object.assign({}, S.values);
+const clicks = new Map();
 function current(field, ref) {
   const k = key(field, ref);
   if (k in S.values) return S.values[k];
@@ -529,13 +540,25 @@ function refresh() {
 document.addEventListener('click', async event => {
   const b = event.target.closest('.lb');
   if (!b || S.readonly || b.disabled) return;
-  const field = b.dataset.field, ref = b.dataset.ref;
+  const field = b.dataset.field, ref = b.dataset.ref, k = key(field, ref);
   const value = 'toggle' in b.dataset ? current(field, ref) !== true : JSON.parse(b.dataset.value);
-  const res = await save({field, ref, value});
-  if (!res.ok) return failed(res);
-  result.textContent = '';
-  S.values[key(field, ref)] = value;
+  // Shown at once, so the next click starts from it; the save follows in click order.
+  const click = (clicks.get(k) || 0) + 1;
+  clicks.set(k, click);
+  S.values[k] = value;
   refresh();
+  let res;
+  try { res = await save({field, ref, value}); } catch (error) { res = null; }
+  if (res && res.ok) {
+    accepted[k] = value;
+    if (clicks.get(k) === click) result.textContent = '';
+    return;
+  }
+  if (res) await failed(res); else result.textContent = 'Not saved: no connection';
+  if (clicks.get(k) === click) {  // no later click on this unit: show what's stored
+    if (k in accepted) S.values[k] = accepted[k]; else delete S.values[k];
+    refresh();
+  }
 });
 
 // Finishing a pass can't be undone, so it takes a second click.
