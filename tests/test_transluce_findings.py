@@ -12,7 +12,8 @@ from fastapi.testclient import TestClient
 
 from comprehension_analysis.converter import convert_transcript
 from comprehension_analysis.rater_tool.app import create_app
-from comprehension_analysis.transluce_findings import cite, message_keys
+from comprehension_analysis.rater_tool.transluce_panel import transluce_panel
+from comprehension_analysis.transluce_findings import SessionFindings, cite, message_keys
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -249,3 +250,14 @@ def test_sessions_transluce_did_not_label_say_so(pages):
     # Without the export, the panel says how to get it, not that Transluce didn't label it.
     missing = _panel(get("/session/claude_code_session", None))
     assert "export-transluce" in missing and "Not labeled" not in missing
+
+
+@pytest.mark.parametrize(
+    ("present", "tough", "opened"),
+    [(False, False, False), (False, True, True), (True, False, True), (True, True, True)],
+)
+def test_the_finding_starts_collapsed_only_when_clearly_not_present(present, tough, opened):
+    findings = SessionFindings(
+        exported=True, labeled=True, behavior_present=present, tough_call=tough, is_severe=False
+    )
+    assert ("<details open>" in transluce_panel(findings)) is opened

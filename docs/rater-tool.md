@@ -82,8 +82,10 @@ session:
   to our reference and any quoted text beside it; cited messages carry a "cited by Transluce"
   badge. Transluce's judge usually works through the claims it checked, the evidence for and
   against each, and the candidates it screened out, but the reasoning is free text, so the
-  panel shows it as written rather than split into those parts. A session Transluce didn't label says **Not labeled by
-  Transluce**; raters still look for overclaims there. Only raters see this, never our judges
+  panel shows it as written rather than split into those parts. It starts open, except when
+  Transluce found no overselling and didn't call it a tough call: then it starts collapsed,
+  one click away. A session Transluce didn't label says **Not labeled by Transluce**; raters
+  still look for overclaims there. Only raters see this, never our judges
   (spec section 6).
 
   Transluce cites messages of its own Docent transcript (`[T0B470]`), numbered differently

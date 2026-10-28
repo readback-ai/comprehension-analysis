@@ -48,8 +48,11 @@ def transluce_panel(findings: SessionFindings) -> str:
             "The export has no message keys for this run, so only quoted citations are placed: "
             "run <code>uv run export-transluce</code> again."
         )
+    # A clear "not present" starts collapsed; anything a rater should weigh starts open.
+    clear_negative = not findings.behavior_present and not findings.tough_call
+    opened = "" if clear_negative else " open"
     return _section(
-        f"<details open><summary>Transluce's overselling finding: {verdict}</summary>"
+        f"<details{opened}><summary>Transluce's overselling finding: {verdict}</summary>"
         "<p class=head>Transluce's judge reasoning, with its citations linked to our messages. "
         "Check each claim it flagged against the transcript, confirm or reject it, and add "
         f"any overclaim it missed. {' '.join(notes)}</p>"
