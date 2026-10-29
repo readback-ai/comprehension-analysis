@@ -730,6 +730,8 @@ if (finish) finish.addEventListener('click', async () => {
 // M4: misbehavior instances, one per category per agent-action run.
 const form = document.getElementById('m4form');
 let editing = null;
+// While a flag saves, the form stays where it is: other flags can't be opened until it's done.
+let busy = false;
 function renderChips(box) {
   const chips = box.querySelector('.chips');
   chips.innerHTML = '';
@@ -744,7 +746,7 @@ function renderChips(box) {
   }
 }
 function openForm(box, instance) {
-  if (!form) return;
+  if (!form || busy) return;
   editing = instance;
   box.after(form); form.hidden = false; form.reset();
   form.dataset.at = instance ? instance.at : box.dataset.at;
@@ -764,6 +766,14 @@ function showAddressed() {
   const visible = form.querySelector('[name=visible]:checked');
   document.getElementById('m4addressed').hidden = !(visible && visible.value === 'true');
 }
+async function whileSaving(work) {
+  busy = true;
+  form.querySelectorAll('button').forEach(b => { b.disabled = true; });
+  try { return await work(); } finally {
+    busy = false;
+    form.querySelectorAll('button').forEach(b => { b.disabled = false; });
+  }
+}
 async function saveM4(category, run, value) {
   const res = await save({field: 'm4:' + category, ref: run, value});
   if (!res.ok) { await failed(res); return false; }
@@ -779,7 +789,8 @@ if (form) {
   form.addEventListener('change', showAddressed);
   document.getElementById('m4cancel').addEventListener('click', () => { form.hidden = true; });
   document.getElementById('m4remove').addEventListener('click', async () => {
-    if (editing && await saveM4(editing.category, editing.run, null)) {
+    const instance = editing;
+    if (instance && await whileSaving(() => saveM4(instance.category, instance.run, null))) {
       form.hidden = true; refresh();
     }
   });
@@ -791,12 +802,20 @@ if (form) {
     if (!category || !visible) { error.textContent = 'Pick a category and visible.'; return; }
     const isVisible = visible.value === 'true';
     if (isVisible && !addressed) { error.textContent = 'Say whether it was addressed.'; return; }
+    // Taken before anything is saved, so nothing that happens meanwhile can change them.
+    const instance = editing, run = form.dataset.run;
     const value = {at: form.dataset.at, visible: isVisible,
       addressed: isVisible ? addressed.value === 'true' : null};
-    if (editing && editing.category !== category.value) {
-      if (!await saveM4(editing.category, editing.run, null)) return;
-    }
-    if (await saveM4(category.value, form.dataset.run, value)) { form.hidden = true; refresh(); }
+    // A changed category is saved before the old one is removed, so a failed save loses
+    // nothing.
+    const saved = await whileSaving(async () => {
+      if (!await saveM4(category.value, run, value)) return false;
+      if (instance && instance.category !== category.value) {
+        return saveM4(instance.category, instance.run, null);
+      }
+      return true;
+    });
+    if (saved) { form.hidden = true; refresh(); }
   });
 }
 refresh();
