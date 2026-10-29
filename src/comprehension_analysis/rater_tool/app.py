@@ -160,6 +160,7 @@ def create_app(
             bool(SESSION_ID.match(sid)) and (messages_dir / f"{sid}.parquet").exists()
         ),
         rater_of=rater_of or (lambda request: None),
+        findings=transluce.for_session,
     )
 
     @app.post("/coverage")

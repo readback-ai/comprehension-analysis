@@ -111,6 +111,7 @@ session:
   these place shows as **unmatched**, never guessed. On `a82319ab` all 27 citations and all 475 Docent messages are placed, matching the
   hand mapping in #99.
 
+  The labeling page (`/label/<session_id>`) shows the same finding above the session.
   Still to come with labeling (#88, #96): recording which of Transluce's flagged claims each
   rater confirmed, rejected or added, and reporting those rates, since the findings anchor
   raters the way the mechanical proposal does (spec decision log, Oct 27).
