@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from html import escape
 from typing import Any
 from urllib.parse import quote
@@ -155,13 +156,16 @@ def session_view(
     proposal: Proposal,
     *,
     below_list: bool = False,
+    controls: Callable[[dict[str, Any]], str] | None = None,
+    header: str | None = None,
     transluce: SessionFindings | None = None,
 ) -> str:
     """One session: the main transcript, subagent transcripts folded under the calls that
     started them, a human-turn outline, and the delivery and move-on proposal (read-only).
 
     `below_list` is the view the shortlist page opens under its list, with a Close button
-    instead of the link back to the shortlist. `transluce` adds Transluce's overselling
+    instead of the link back to the shortlist. Labeling pages pass `controls`, which adds HTML
+    under each message, and their own `header`. `transluce` adds Transluce's overselling
     findings at the top, for raters (#99), and marks the messages they cite."""
     rows = rows.sort_values(["transcript", "position"])
     transcripts = {name: group for name, group in rows.groupby("transcript", sort=False)}
@@ -177,7 +181,7 @@ def session_view(
         for call in json.loads(value)
     }
     cited = cited_positions(transluce) if transluce else set()
-    page = _Renderer(session_id, transcripts, launched, proposal, cited)
+    page = _Renderer(session_id, transcripts, launched, proposal, controls, cited)
     body = (transluce_panel(transluce) if transluce else "") + page.transcript(MAIN_TRANSCRIPT)
     unlinked = [name for parent, names in launched.items() if parent not in calls for name in names]
     if unlinked:
@@ -195,7 +199,7 @@ def session_view(
         if below_list
         else "<a href='/'>Shortlist</a>"
     )
-    header = (
+    header = header or (
         f"<header><h1>Session {escape(session_id)}</h1><div class=head>"
         f"{len(main)} messages in main, {len(human)} human turns, "
         f"{len(transcripts) - (1 if len(main) else 0)} subagent runs. "
@@ -215,11 +219,13 @@ class _Renderer:
         transcripts,
         launched,
         proposal: Proposal,
+        controls=None,
         cited: frozenset[int] | set[int] = frozenset(),
     ):
         self.part_url = f"/session/{quote(session_id, safe='')}/part"
         self.transcripts = transcripts
         self.launched = launched
+        self.controls = controls
         self.deliveries = set(proposal.deliveries)
         self.move_ons = set(proposal.move_ons)
         self.cited = cited  # main positions Transluce's reasoning cites
@@ -318,7 +324,8 @@ class _Renderer:
             + "</div>"
         )
         anchor = _anchor(transcript, position)
-        return f'<div class="msg {css}" id="{anchor}">{head}{inner}</div>'
+        extra = self.controls(row) if self.controls else ""
+        return f'<div class="msg {css}" id="{anchor}">{head}{extra}{inner}</div>'
 
     def src(self, transcript: str, position: int, part: str) -> str:
         ref = quote(f"{transcript}:{position}", safe=":")
@@ -491,7 +498,8 @@ def shortlist_page(
         f"they need at least {MIN_OVERSOLD} overselling-flagged sessions, a permission "
         "rejection, a subagent and every length tercile. The overselling column is Transluce's "
         "yes/no flag only. SWE-chat prompts is the dataset's own count of typed prompts; human "
-        "turns and human actions are our converter's (#92).</div></header><main id=list>"
+        "turns and human actions are our converter's (#92). Raters label from the "
+        "<a href='/queue'>rating queue</a>.</div></header><main id=list>"
         "<table><thead><tr><th>Pick</th><th>Session</th><th></th><th>Tercile</th>"
         f'<th title="{escape(_PROMPTS_TIP)}">SWE-chat prompts</th>'
         f'<th title="{escape(_TURNS_TIP)}">Human turns</th>'

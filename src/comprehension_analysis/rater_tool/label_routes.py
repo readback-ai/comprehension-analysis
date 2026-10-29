@@ -1,0 +1,261 @@
+"""The labeling routes: the rating queue, labeling a session in pass 1 and pass 2, and agreeing
+boundaries.
+
+Who the rater is comes from `rater_of(request)`: the `--rater` name when the tool runs on your
+own machine, and the signed-in contributor once it's hosted (#74). Without a rater the routes
+refuse, and the viewer and calibration pick work as before.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from pathlib import Path
+
+import pandas as pd
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+from pydantic import BaseModel, Field
+
+from comprehension_analysis.rater_tool.codebook import PASS1_FIELDS
+from comprehension_analysis.rater_tool.label_pages import (
+    STAGE_TEXT,
+    agree_page,
+    label_page,
+    message_page,
+    queue_page,
+)
+from comprehension_analysis.rater_tool.labeling import (
+    IN_PASS1,
+    IN_PASS2,
+    PASS1,
+    PASS2,
+    RELEASED,
+    UNCLAIMED,
+    LabelError,
+    SessionLabeling,
+)
+from comprehension_analysis.rater_tool.labels import LabelStore
+from comprehension_analysis.rater_tool.rating_queue import (
+    RatingQueue,
+    active_raters,
+    claim_active,
+    claim_calibration,
+    deadline,
+    load_queue,
+    next_session,
+)
+from comprehension_analysis.rater_tool.units import session_units
+from comprehension_analysis.transluce_findings import SessionFindings
+
+PASS1_NAMES = {field.name for field in PASS1_FIELDS}
+
+
+class LabelRequest(BaseModel):
+    field: str
+    ref: str
+    value: bool | str | dict | None = None
+
+
+class FinishRequest(BaseModel):
+    pass_: int = Field(alias="pass")
+
+
+class DecideRequest(BaseModel):
+    field: str
+    ref: str
+    value: bool
+    reason: str = ""
+
+
+def add_labeling_routes(
+    app: FastAPI,
+    *,
+    store: LabelStore,
+    queue_path: Path,
+    session_rows: Callable[[str], pd.DataFrame],
+    available: Callable[[str], bool],
+    rater_of: Callable[[Request], str | None],
+    findings: Callable[[str, pd.DataFrame], SessionFindings] | None = None,
+) -> None:
+    """The labeling routes. `findings` gives Transluce's overselling finding on a session,
+    shown on its labeling page (#99)."""
+    lock = threading.Lock()
+
+    def queue() -> RatingQueue:
+        return load_queue(queue_path) if queue_path.exists() else RatingQueue((), ())
+
+    def rater(request: Request) -> str:
+        name = rater_of(request)
+        if not name:
+            raise HTTPException(403, "Start the tool with --rater YOUR_NAME to label.")
+        return name
+
+    def labeling(session_id: str) -> SessionLabeling:
+        rows = session_rows(session_id)
+        return SessionLabeling(store, session_id, rows, session_units(rows))
+
+    def has_active_claim(session_id: str, name: str) -> bool:
+        claims = store.claims(session_id, name)
+        return bool(claims) and claim_active(store, claims[0], store.now())
+
+    def stage(session: SessionLabeling, name: str) -> str:
+        return session.stage(name, has_active_claim(session.session_id, name))
+
+    @app.get("/queue", response_class=HTMLResponse)
+    def queue_view(request: Request, none: int = 0) -> str:
+        name = rater_of(request)
+        if not name:
+            return queue_page(None, [], [], {})
+        order = queue()
+        now = store.now()
+        mine = []
+        for claim in store.claims(rater=name):
+            if claim.joint:
+                continue
+            if not available(claim.session_id):
+                mine.append((claim.session_id, "not converted", ""))
+                continue
+            session_stage = stage(labeling(claim.session_id), name)
+            released = deadline(store, claim)
+            note = ""
+            if session_stage in (IN_PASS1, IN_PASS2) and released:
+                pass_ = 1 if session_stage == IN_PASS1 else 2
+                note = f"released {released:%Y-%m-%d} if pass {pass_} isn't finished"
+            elif session_stage == RELEASED and released:
+                note = f"not finished within a week; released {released:%Y-%m-%d}"
+            mine.append((claim.session_id, session_stage, note))
+        calibration = []
+        for session_id in order.calibration:
+            claims = store.claims(session_id=session_id)
+            if not claims:
+                calibration.append((session_id, "not started", ""))
+            elif not available(session_id):
+                calibration.append((session_id, "not converted", claims[0].rater))
+            else:
+                entered_by = claims[0].rater
+                calibration.append(
+                    (session_id, stage(labeling(session_id), entered_by), entered_by)
+                )
+        counts = {
+            "queued": len(order.order),
+            "full": sum(len(active_raters(store, sid, now)) >= 2 for sid in order.order),
+            "unconverted": sum(not available(sid) for sid in order.order),
+        }
+        message = ""
+        if not queue_path.exists():
+            message = f"No rating queue at {queue_path} yet."
+        elif none:
+            message = "No session needs you right now."
+        return queue_page(name, mine, calibration, counts, message)
+
+    @app.post("/queue/next")
+    def take_next(request: Request):
+        name = rater(request)
+        with lock:
+            session_id = next_session(queue(), store, name, available)
+        if session_id is None:
+            return RedirectResponse("/queue?none=1", status_code=303)
+        return RedirectResponse(f"/label/{session_id}", status_code=303)
+
+    @app.post("/calibration/{session_id}")
+    def label_together(session_id: str, request: Request):
+        name = rater(request)
+        if not available(session_id):
+            raise HTTPException(404, "Session not converted: see docs/rater-tool.md")
+        with lock:
+            try:
+                claim_calibration(queue(), store, session_id, name)
+            except ValueError as error:
+                raise HTTPException(404, str(error)) from error
+        return RedirectResponse(f"/label/{session_id}", status_code=303)
+
+    @app.get("/label/{session_id}", response_class=HTMLResponse)
+    def label_view(session_id: str, request: Request) -> str:
+        name = rater(request)
+        session = labeling(session_id)
+        session_stage = stage(session, name)
+        if session_stage == UNCLAIMED:
+            return message_page(
+                "Not your session",
+                "Take sessions from the rating queue, or label a "
+                "calibration session together from the queue page.",
+            )
+        if session_stage == RELEASED:
+            if store.finished(session_id, name, PASS1):
+                text = (
+                    "Pass 2 wasn't finished within a week of the boundaries being agreed, so "
+                    "another rater will do it. Your pass 1 still counts for the boundaries."
+                )
+            else:
+                text = (
+                    "Pass 1 wasn't finished within a week of taking this session, so it went "
+                    "back to the queue for another rater."
+                )
+            return message_page("Claim released", text)
+        transluce = findings(session_id, session.rows) if findings else None
+        return label_page(session, name, session_stage, transluce)
+
+    @app.post("/label/{session_id}")
+    def save_label(session_id: str, body: LabelRequest, request: Request) -> dict:
+        name = rater(request)
+        with lock:
+            session = labeling(session_id)
+            session_stage = stage(session, name)
+            wanted = IN_PASS1 if body.field in PASS1_NAMES else IN_PASS2
+            if session_stage != wanted:
+                raise HTTPException(
+                    409, f"This session is at: {STAGE_TEXT.get(session_stage, session_stage)}"
+                )
+            try:
+                if wanted == IN_PASS1:
+                    transcript, _, position = body.ref.partition(":")
+                    if transcript != "main" or not position.isdigit():
+                        raise LabelError(f"{body.ref} isn't a main-transcript message")
+                    session.set_pass1(name, body.field, int(position), body.value)
+                    return {"changes": session.changes_to_proposal(name)}
+                session.set_pass2(name, body.field, body.ref, body.value)
+            except LabelError as error:
+                raise HTTPException(422, str(error)) from error
+        return {}
+
+    @app.post("/label/{session_id}/finish")
+    def finish(session_id: str, body: FinishRequest, request: Request) -> dict:
+        name = rater(request)
+        with lock:
+            session = labeling(session_id)
+            session_stage = stage(session, name)
+            wanted = {PASS1: IN_PASS1, PASS2: IN_PASS2}.get(body.pass_)
+            if session_stage != wanted:
+                raise HTTPException(
+                    409, f"This session is at: {STAGE_TEXT.get(session_stage, session_stage)}"
+                )
+            if body.pass_ == PASS1:
+                session.finish_pass1(name)
+                return {"missing": []}
+            return {"missing": session.finish_pass2(name)}
+
+    @app.get("/agree/{session_id}", response_class=HTMLResponse)
+    def agree_view(session_id: str, request: Request) -> str:
+        name = rater(request)
+        session = labeling(session_id)
+        if session.joint() or len(session.pass1_raters()) < 2:
+            return message_page(
+                "Nothing to agree yet",
+                "Boundaries are agreed once two raters have finished pass 1 on this session.",
+            )
+        return agree_page(session, name)
+
+    @app.post("/agree/{session_id}")
+    def decide(session_id: str, body: DecideRequest, request: Request) -> dict:
+        name = rater(request)
+        with lock:
+            session = labeling(session_id)
+            transcript, _, position = body.ref.partition(":")
+            if transcript != "main" or not position.isdigit():
+                raise HTTPException(422, f"{body.ref} isn't a main-transcript message")
+            try:
+                session.decide(body.field, int(position), body.value, body.reason, name)
+            except LabelError as error:
+                raise HTTPException(422, str(error)) from error
+            return {"undecided": len(session.undecided())}

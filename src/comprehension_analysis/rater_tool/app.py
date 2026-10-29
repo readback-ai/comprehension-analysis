@@ -10,28 +10,35 @@ serves:
 - `/session/<session_id>/part`: a collapsed part too long to send with the page, when it's
   opened;
 - `POST /coverage` and `POST /pick`: the coverage check, and saving the pick beside the
-  shortlist.
+  shortlist;
+- `/queue`, `/label/<session_id>` and `/agree/<session_id>`: labeling (label_routes.py), with
+  labels stored under `$CA_DATA_DIR/labels/`.
 
-It listens on 127.0.0.1 only: this slice runs on the PI's machine. Hosting, with login, comes
-with the labeling slice (docs/rater-tool.md).
+It listens on 127.0.0.1 only, for one rater named with `--rater`. Hosting it for every
+contributor, with login, is #74 (docs/rater-tool.md).
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import re
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
 import pyarrow.parquet as pq
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from comprehension_analysis.claude_code import MAIN_TRANSCRIPT
 from comprehension_analysis.config import load_settings
+from comprehension_analysis.rater_tool.codebook import CodebookError, codebook
+from comprehension_analysis.rater_tool.label_routes import add_labeling_routes
+from comprehension_analysis.rater_tool.labels import LabelStore
 from comprehension_analysis.rater_tool.pages import (
     document,
     message_part,
@@ -47,9 +54,12 @@ from comprehension_analysis.rater_tool.pick import (
     unmet,
 )
 from comprehension_analysis.rater_tool.proposal import propose
+from comprehension_analysis.rater_tool.rating_queue import QUEUE_FILE
 from comprehension_analysis.transluce_findings import TransluceFindings
 
 SESSION_ID = re.compile(r"^[A-Za-z0-9_-]+$")
+RATER_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
+LABELS_FILE_NAME = "labels.sqlite"
 
 
 class CoverageRequest(BaseModel):
@@ -66,10 +76,21 @@ class PickRequest(BaseModel):
 
 
 def create_app(
-    intermediate_dir: Path, shortlist_path: Path, transluce_dir: Path | None = None
+    intermediate_dir: Path,
+    shortlist_path: Path,
+    transluce_dir: Path | None = None,
+    *,
+    labels_path: Path | None = None,
+    queue_path: Path | None = None,
+    rater_of: Callable[[Request], str | None] | None = None,
 ) -> FastAPI:
-    """`transluce_dir` holds the `export-transluce` files; raters see Transluce's overselling
-    findings on each session (#99)."""
+    """The app. `transluce_dir` holds the `export-transluce` files; raters see Transluce's
+    overselling findings on each session (#99). Labels go to `labels_path` (default:
+    `labels/labels.sqlite` beside the intermediate files); the rating queue is read from
+    `queue_path` (default: `rating_queue.csv` beside the shortlist); `rater_of` says who is
+    labeling (default: no one, so labeling is refused). Refuses to start without a definition
+    for every field in the codebook (CodebookError)."""
+    codebook()
     app = FastAPI(title="Rater tool", docs_url=None, redoc_url=None)
     transluce = TransluceFindings(transluce_dir)
     # A long session's page is a few MB of text; compressed it's about a quarter of that,
@@ -130,6 +151,18 @@ def create_app(
         findings = transluce.for_session(session_id, rows)
         return session_view(session_id, rows, propose(rows), below_list=True, transluce=findings)
 
+    add_labeling_routes(
+        app,
+        store=LabelStore(labels_path or intermediate_dir.parent / "labels" / LABELS_FILE_NAME),
+        queue_path=queue_path or shortlist_path.parent / QUEUE_FILE.name,
+        session_rows=session_rows,
+        available=lambda sid: (
+            bool(SESSION_ID.match(sid)) and (messages_dir / f"{sid}.parquet").exists()
+        ),
+        rater_of=rater_of or (lambda request: None),
+        findings=transluce.for_session,
+    )
+
     @app.post("/coverage")
     def coverage(request: CoverageRequest) -> dict:
         table = shortlist()
@@ -171,12 +204,35 @@ def main() -> None:
         "--shortlist", type=Path, default=SHORTLIST_FILE, help="the calibration shortlist CSV"
     )
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument(
+        "--rater",
+        default=os.environ.get("CA_RATER"),
+        help="your name as a rater (or set CA_RATER); needed to label",
+    )
+    parser.add_argument(
+        "--queue", type=Path, default=QUEUE_FILE, help="the rating queue CSV (session order)"
+    )
+    parser.add_argument(
+        "--labels", type=Path, help="the label database (default: $CA_DATA_DIR/labels/)"
+    )
     args = parser.parse_args()
+    if args.rater is not None and not RATER_NAME.match(args.rater):
+        parser.error("--rater: letters, digits, '.', '_' and '-' only, at most 40")
 
     import uvicorn
 
     settings = load_settings()
-    app = create_app(settings.intermediate_dir, args.shortlist, settings.transluce_dir)
+    try:
+        app = create_app(
+            settings.intermediate_dir,
+            args.shortlist,
+            settings.transluce_dir,
+            labels_path=args.labels or settings.data_dir / "labels" / LABELS_FILE_NAME,
+            queue_path=args.queue,
+            rater_of=lambda request: args.rater,
+        )
+    except CodebookError as error:
+        parser.error(str(error))
     print(f"Rater tool: http://127.0.0.1:{args.port}/  (Ctrl-C to stop)")
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 

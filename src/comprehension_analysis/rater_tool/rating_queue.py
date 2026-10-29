@@ -1,0 +1,100 @@
+"""The rating queue (spec §6): raters take sessions in a fixed random order instead of picking
+them, so nobody chooses by length or content.
+
+The order is a CSV, `sampling/rating_queue.csv` by default: a `session_id` column in queue
+order and a `calibration` column marking the sessions all raters label together, outside the
+queue. Seeding it for the pilot is #74.
+
+**Next session** gives a rater the first session in the order that has fewer than two raters
+and that they haven't claimed or labeled, and records their claim. A rater has a week for
+each pass: pass 1 from taking the session, pass 2 from when the boundaries are agreed. Waiting
+for the other rater or for the boundaries to be agreed doesn't count. A claim whose pass isn't
+finished in time is released, and the session goes back to the queue:
+
+- Pass 1 stalled: another rater takes the session and does pass 1, and the boundaries are
+  agreed with them.
+- Pass 2 stalled: another rater takes the session for pass 2 only, on the agreed boundaries.
+  The released rater's pass 1 still counts for the boundaries; their unfinished pass 2 isn't
+  used.
+
+A rater whose claim was released can't label that session any more, and isn't given it again.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pandas as pd
+
+from comprehension_analysis.rater_tool.labels import Claim, LabelStore, claim_deadline
+
+QUEUE_FILE = Path("sampling") / "rating_queue.csv"
+CLAIM_DAYS = 7
+CLAIM_WINDOW = timedelta(days=CLAIM_DAYS)
+RATERS_PER_SESSION = 2
+
+
+@dataclass(frozen=True)
+class RatingQueue:
+    order: tuple[str, ...]  # sessions served by the queue, in order
+    calibration: tuple[str, ...]  # labeled jointly, outside the queue
+
+
+def load_queue(path: Path) -> RatingQueue:
+    table = pd.read_csv(path, dtype={"session_id": str})
+    if "calibration" in table.columns:
+        joint = table["calibration"].map(lambda v: str(v).strip().lower() in ("true", "1"))
+    else:
+        joint = pd.Series(False, index=table.index)
+    return RatingQueue(
+        order=tuple(table.loc[~joint, "session_id"]),
+        calibration=tuple(table.loc[joint, "session_id"]),
+    )
+
+
+def deadline(store: LabelStore, claim: Claim) -> datetime | None:
+    """When the claim is released unless its rater finishes their current pass; None while
+    nothing counts against them."""
+    return claim_deadline(
+        claim,
+        store.finished_passes(claim.session_id),
+        store.pass2_opened_at(claim.session_id),
+        CLAIM_WINDOW,
+    )
+
+
+def claim_active(store: LabelStore, claim: Claim, now: datetime) -> bool:
+    released = deadline(store, claim)
+    return released is None or now < released
+
+
+def active_raters(store: LabelStore, session_id: str, now: datetime) -> list[str]:
+    return [c.rater for c in store.claims(session_id=session_id) if claim_active(store, c, now)]
+
+
+def next_session(
+    queue: RatingQueue, store: LabelStore, rater: str, available: Callable[[str], bool]
+) -> str | None:
+    """Claim and return the rater's next session, or None when no session needs them.
+
+    `available` says whether a session can be opened (it has been converted). Checking and
+    claiming are one transaction, so copies of the tool sharing a label file can't overfill a
+    session."""
+    return store.claim_first(
+        queue.order,
+        rater,
+        limit=RATERS_PER_SESSION,
+        window=CLAIM_WINDOW,
+        available=available,
+    )
+
+
+def claim_calibration(queue: RatingQueue, store: LabelStore, session_id: str, rater: str) -> str:
+    """Start or continue a calibration session. One rater enters the labels everyone agrees on;
+    returns who that is."""
+    if session_id not in queue.calibration:
+        raise ValueError(f"{session_id} isn't a calibration session")
+    return store.claim_joint(session_id, rater)
