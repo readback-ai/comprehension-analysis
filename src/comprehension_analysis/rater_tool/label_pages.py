@@ -41,6 +41,7 @@ from comprehension_analysis.rater_tool.labeling import (
 from comprehension_analysis.rater_tool.pages import document, session_view
 from comprehension_analysis.rater_tool.proposal import Proposal
 from comprehension_analysis.rater_tool.units import main_ref, ref
+from comprehension_analysis.transluce_findings import SessionFindings
 
 LABEL_STYLE = """
 <style>
@@ -171,9 +172,15 @@ def message_page(title: str, text: str) -> str:
 # Labeling page
 
 
-def label_page(labeling: SessionLabeling, rater: str, stage: str) -> str:
+def label_page(
+    labeling: SessionLabeling,
+    rater: str,
+    stage: str,
+    transluce: SessionFindings | None = None,
+) -> str:
     """The session as the rater labels it: pass 1 or pass 2, or read-only while waiting or
-    once done. Only this rater's labels are shown."""
+    once done. Only this rater's labels are shown. `transluce` is Transluce's overselling
+    finding on the session, shown above it as on the session page (#99)."""
     sid = labeling.session_id
     if stage in (IN_PASS1, WAITING, AGREE):
         readonly = stage != IN_PASS1
@@ -245,7 +252,14 @@ def label_page(labeling: SessionLabeling, rater: str, stage: str) -> str:
         ],
         "categories": dict(M4_CATEGORIES),
     }
-    view = session_view(sid, labeling.rows, Proposal([], []), controls=controls, header=header)
+    view = session_view(
+        sid,
+        labeling.rows,
+        Proposal([], []),
+        controls=controls,
+        header=header,
+        transluce=transluce,
+    )
     body = LABEL_STYLE + view + _state(state) + (_m4_form() if pass_ == PASS2 else "")
     return document(f"Session {sid}", body, LABEL_SCRIPT)
 

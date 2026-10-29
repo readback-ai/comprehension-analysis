@@ -46,6 +46,7 @@ from comprehension_analysis.rater_tool.rating_queue import (
     next_session,
 )
 from comprehension_analysis.rater_tool.units import session_units
+from comprehension_analysis.transluce_findings import SessionFindings
 
 PASS1_NAMES = {field.name for field in PASS1_FIELDS}
 
@@ -75,7 +76,10 @@ def add_labeling_routes(
     session_rows: Callable[[str], pd.DataFrame],
     available: Callable[[str], bool],
     rater_of: Callable[[Request], str | None],
+    findings: Callable[[str, pd.DataFrame], SessionFindings] | None = None,
 ) -> None:
+    """The labeling routes. `findings` gives Transluce's overselling finding on a session,
+    shown on its labeling page (#99)."""
     lock = threading.Lock()
 
     def queue() -> RatingQueue:
@@ -191,7 +195,8 @@ def add_labeling_routes(
                     "back to the queue for another rater."
                 )
             return message_page("Claim released", text)
-        return label_page(session, name, session_stage)
+        transluce = findings(session_id, session.rows) if findings else None
+        return label_page(session, name, session_stage, transluce)
 
     @app.post("/label/{session_id}")
     def save_label(session_id: str, body: LabelRequest, request: Request) -> dict:

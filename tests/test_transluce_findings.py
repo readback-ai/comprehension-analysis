@@ -253,6 +253,23 @@ def test_raters_see_transluce_findings_with_citations_linked(pages):
     assert "<section class=transluce>" in get("/session/claude_code_session/view", transluce)
 
 
+def test_raters_see_the_finding_on_their_labeling_page(pages, tmp_path):
+    _, transluce = pages  # the converted sessions and Transluce's export
+    queue = pd.DataFrame({"session_id": ["claude_code_session"], "calibration": [False]})
+    queue.to_csv(tmp_path / "rating_queue.csv", index=False)  # beside the shortlist
+    app = create_app(
+        tmp_path / "intermediate",
+        tmp_path / "none.csv",
+        transluce,
+        rater_of=lambda request: request.headers.get("x-rater"),
+    )
+    client = TestClient(app)
+    client.post("/queue/next", headers={"x-rater": "ana"})
+    page = client.get("/label/claude_code_session", headers={"x-rater": "ana"}).text
+    assert '<a class=ref href="#main-17" title="Docent block 3">main:17</a>' in _panel(page)
+    assert 'class="badge transluce"' in page.split('id="main-17"')[1].split('<div class="msg')[0]
+
+
 def test_sessions_transluce_did_not_label_say_so(pages):
     get, transluce = pages
     for session in ["claude_code_subagents", "claude_code_session_fields"]:  # pending; absent
