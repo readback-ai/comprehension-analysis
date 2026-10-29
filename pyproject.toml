@@ -23,6 +23,7 @@ export-labels = "comprehension_analysis.rater_tool.export:main"
 export-transluce = "comprehension_analysis.transluce_export:main"
 cluster-split = "comprehension_analysis.cluster_split:main"
 calibration-shortlist = "comprehension_analysis.calibration_shortlist:main"
+pilot-draw = "comprehension_analysis.pilot_draw:main"
 
 [dependency-groups]
 dev = [
