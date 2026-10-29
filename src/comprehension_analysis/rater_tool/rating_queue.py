@@ -2,8 +2,9 @@
 them, so nobody chooses by length or content.
 
 The order is a CSV, `sampling/rating_queue.csv` by default: a `session_id` column in queue
-order and a `calibration` column marking the sessions all raters label together, outside the
-queue. Seeding it for the pilot is #74.
+order, a `calibration` column marking the sessions all raters label together, outside the
+queue, and an optional `sample` column, `pilot` (the default) or `full`. Full-sample sessions
+are adjudicated blind to which rater gave which label. Seeding it for the pilot is #74.
 
 **Next session** gives a rater the first session in the order that has fewer than two raters
 and that they haven't claimed or labeled, and records their claim. A rater has a week for
@@ -23,7 +24,7 @@ A rater whose claim was released can't label that session any more, and isn't gi
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -35,23 +36,41 @@ QUEUE_FILE = Path("sampling") / "rating_queue.csv"
 CLAIM_DAYS = 7
 CLAIM_WINDOW = timedelta(days=CLAIM_DAYS)
 RATERS_PER_SESSION = 2
+PILOT, FULL, CALIBRATION = "pilot", "full", "calibration"
 
 
 @dataclass(frozen=True)
 class RatingQueue:
     order: tuple[str, ...]  # sessions served by the queue, in order
     calibration: tuple[str, ...]  # labeled jointly, outside the queue
+    samples: dict[str, str] = field(default_factory=dict)  # pilot, full or calibration
+
+    def sample(self, session_id: str) -> str:
+        return self.samples.get(session_id, PILOT)
+
+    def blind(self, session_id: str) -> bool:
+        """Full-sample sessions are adjudicated blind to which rater gave which label."""
+        return self.sample(session_id) == FULL
 
 
 def load_queue(path: Path) -> RatingQueue:
-    table = pd.read_csv(path, dtype={"session_id": str})
+    table = pd.read_csv(path, dtype={"session_id": str, "sample": str})
     if "calibration" in table.columns:
         joint = table["calibration"].map(lambda v: str(v).strip().lower() in ("true", "1"))
     else:
         joint = pd.Series(False, index=table.index)
+    sample = table["sample"] if "sample" in table.columns else pd.Series(PILOT, index=table.index)
+    sample = sample.fillna(PILOT).str.strip().str.lower()
+    unknown = set(sample) - {PILOT, FULL}
+    if unknown:
+        raise ValueError(f"{path}: sample is pilot or full, not {', '.join(sorted(unknown))}")
     return RatingQueue(
         order=tuple(table.loc[~joint, "session_id"]),
         calibration=tuple(table.loc[joint, "session_id"]),
+        samples={
+            sid: CALIBRATION if is_joint else value
+            for sid, is_joint, value in zip(table["session_id"], joint, sample, strict=True)
+        },
     )
 
 

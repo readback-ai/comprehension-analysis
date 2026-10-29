@@ -10,13 +10,18 @@
    agent-action run. Finishing records "no" for flags left unset and drops answers to
    questions that no longer apply. When it opened is recorded, since it starts each rater's
    week for pass 2; a rater replacing one whose pass 2 stalled starts at pass 2.
-
-Adjudicating pass 2 and exporting labels is #89.
+4. Once the session's two pass 2 raters finish, it is adjudicated the same way: agreed values
+   are gold, and each difference is decided with a reason. A field that depends on another
+   (visible on an overclaim, M6 on a substantive response) is compared once the gold value of
+   the field it depends on makes it apply. Misbehavior instances are matched by category and
+   agent-action run: the raters agree if both marked one with the same visible and addressed,
+   wherever in the run. A calibration session's pass 2 is gold as entered.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import json
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 import pandas as pd
@@ -51,6 +56,8 @@ IN_PASS1 = "pass 1"
 WAITING = "waiting for the second rater"
 AGREE = "boundaries to agree"
 IN_PASS2 = "pass 2"
+WAITING2 = "waiting for the second rater's pass 2"
+ADJUDICATE = "pass 2 to adjudicate"
 DONE = "done"
 
 
@@ -63,6 +70,14 @@ class Disagreement:
     field: str
     position: int
     values: dict[str, bool]  # by rater
+
+
+@dataclass(frozen=True)
+class Pass2Disagreement:
+    field: str
+    ref: str  # the unit; an M4 instance's agent-action run
+    values: dict[str, object]  # by rater; None where the rater wasn't asked or marked none
+    at: str  # the message it shows on: the unit, or where an M4 instance was marked
 
 
 class SessionLabeling:
@@ -83,21 +98,28 @@ class SessionLabeling:
     def joint(self) -> bool:
         return any(claim.joint for claim in self.store.claims(session_id=self.session_id))
 
+    def claimed_by(self) -> set[str]:
+        """Everyone who took the session, including raters whose claim was released."""
+        return {claim.rater for claim in self.store.claims(session_id=self.session_id)}
+
     def stage(self, rater: str, claim_active: bool) -> str:
         claims = self.store.claims(self.session_id, rater)
         if not claim_active:
             return RELEASED if claims else UNCLAIMED
-        if claims and claims[0].pass2_only:
-            return DONE if self.store.finished(self.session_id, rater, PASS2) else IN_PASS2
-        if not self.store.finished(self.session_id, rater, PASS1):
-            return IN_PASS1
-        if not self.joint() and len(self.pass1_raters()) < 2:
-            return WAITING
-        if not self.boundaries_agreed():
-            return AGREE
+        if not (claims and claims[0].pass2_only):  # a pass 2 replacement starts at pass 2
+            if not self.store.finished(self.session_id, rater, PASS1):
+                return IN_PASS1
+            if not self.joint() and len(self.pass1_raters()) < 2:
+                return WAITING
+            if not self.boundaries_agreed():
+                return AGREE
         if not self.store.finished(self.session_id, rater, PASS2):
             return IN_PASS2
-        return DONE
+        if self.joint():
+            return DONE
+        if not self.pass2_raters():
+            return WAITING2
+        return DONE if self.pass2_adjudicated() else ADJUDICATE
 
     # Pass 1
 
@@ -309,6 +331,11 @@ class SessionLabeling:
                 elif key not in values and spec.no_by_default:
                     self.store.set_label(self.session_id, rater, PASS2, spec.name, ref, False)
         self.store.finish(self.session_id, rater, PASS2)
+        if self.joint():
+            for (field, ref), value in self.pass2_values(rater).items():
+                self.store.set_gold(self.session_id, field, ref, value, JOINT_REASON, rater)
+        else:
+            self.settle_pass2()
         return []
 
     def m4_instances(self, rater: str) -> list[tuple[str, str, dict]]:
@@ -318,3 +345,150 @@ class SessionLabeling:
             for (field, ref), value in self.pass2_values(rater).items()
             if is_m4(field)
         ]
+
+    # Adjudicating pass 2
+
+    def pass2_raters(self) -> list[str]:
+        """The two raters whose pass 2 is compared, once two have finished it: the first two
+        to finish. A rater replacing one whose pass 2 stalled counts; the released rater can't
+        finish."""
+        raters = self.store.finished_raters(self.session_id, PASS2)[:2]
+        return raters if len(raters) == 2 else []
+
+    def _gold_values(self) -> dict[tuple[str, str], object]:
+        return {key: gold.value for key, gold in self.store.gold(self.session_id).items()}
+
+    def _applies_gold(self, spec: Field, ref: str, gold: dict) -> bool | None:
+        """Whether a field applies under the gold values; None while the field it depends
+        on has no gold value yet."""
+        if spec.when is None:
+            return True
+        other, wanted = spec.when
+        parent = self._applies_gold(FIELDS[other], ref, gold)
+        if parent is not True:
+            return parent
+        if (other, ref) not in gold:
+            return None
+        return gold[(other, ref)] == wanted
+
+    def _pass2_units(self, gold: dict, values: dict[str, dict]) -> Iterator[tuple[str, str]]:
+        """Every (field, ref) that needs a gold value now, parents before what depends on
+        them, and every misbehavior instance either rater marked."""
+        for spec in PASS2_FIELDS:
+            for ref in self.pass2_refs(spec.unit):
+                if self._applies_gold(spec, ref, gold) is True:
+                    yield spec.name, ref
+        marked = {key for rater_values in values.values() for key in rater_values if is_m4(key[0])}
+        yield from sorted(marked, key=lambda key: (position_of(key[1]), key[0]))
+
+    def _agree(self, field: str, values: list) -> bool:
+        if None in values:
+            return False
+        if is_m4(field):
+            return len({(v["visible"], v["addressed"]) for v in values}) == 1
+        return len({json.dumps(v) for v in values}) == 1
+
+    def pass2_disagreements(self) -> list[Pass2Disagreement]:
+        """Where the two raters' pass 2 labels differ, decided or not, in transcript order."""
+        raters = self.pass2_raters()
+        if not raters:
+            return []
+        values = {rater: self.pass2_values(rater) for rater in raters}
+        out = []
+        for field, ref in self._pass2_units(self._gold_values(), values):
+            by_rater = {rater: values[rater].get((field, ref)) for rater in raters}
+            if self._agree(field, list(by_rater.values())):
+                continue
+            at = next(v["at"] for v in by_rater.values() if v) if is_m4(field) else ref
+            out.append(Pass2Disagreement(field, ref, by_rater, at))
+        order = [spec.name for spec in PASS2_FIELDS]
+        return sorted(
+            out,
+            key=lambda d: (position_of(d.ref), order.index(d.field) if d.field in order else 99),
+        )
+
+    def settle(self) -> None:
+        """Bring the gold labels up to date with finished passes: a calibration session's pass 2
+        as entered, or the agreed pass 2 values once both raters have finished. Finishing does
+        this too; calling it again changes nothing, and fills in a pass finished before gold
+        was kept for it (a label database from before #89)."""
+        if self.joint():
+            raters = self.store.finished_raters(self.session_id, PASS2)
+            if raters:
+                gold = self.store.gold(self.session_id)
+                for (field, ref), value in self.pass2_values(raters[0]).items():
+                    if (field, ref) not in gold:
+                        self.store.set_gold(
+                            self.session_id, field, ref, value, JOINT_REASON, raters[0]
+                        )
+        else:
+            self.settle_pass2()
+
+    def settle_pass2(self) -> None:
+        """Store the agreed pass 2 values as gold, and drop gold values that no longer apply
+        after a decision changed what they depend on."""
+        raters = self.pass2_raters()
+        if not raters:
+            return
+        values = {rater: self.pass2_values(rater) for rater in raters}
+        gold = self._gold_values()
+        for spec in PASS2_FIELDS:  # parents come first, so their gold is known in time
+            for ref in self.pass2_refs(spec.unit):
+                key = (spec.name, ref)
+                applies = self._applies_gold(spec, ref, gold)
+                if applies is False and key in gold:
+                    self.store.delete_gold(self.session_id, spec.name, ref)
+                    del gold[key]
+                elif applies and key not in gold:
+                    given = [values[rater].get(key) for rater in raters]
+                    if self._agree(spec.name, given):
+                        self.store.set_gold(self.session_id, spec.name, ref, given[0], "", AGREED)
+                        gold[key] = given[0]
+        for field, ref in self._pass2_units(gold, values):
+            if is_m4(field) and (field, ref) not in gold:
+                given = [values[rater].get((field, ref)) for rater in raters]
+                if self._agree(field, given):
+                    self.store.set_gold(self.session_id, field, ref, given[0], "", AGREED)
+
+    def decide_pass2(self, field: str, ref: str, value, reason: str, decided_by: str) -> None:
+        match = [d for d in self.pass2_disagreements() if (d.field, d.ref) == (field, ref)]
+        if not match:
+            raise LabelError(f"the raters don't disagree on {field} at {ref}")
+        if not reason.strip():
+            raise LabelError("give a one-line reason for the decision")
+        if is_m4(field):
+            if value is not None:
+                if not isinstance(value, dict) or not isinstance(value.get("visible"), bool):
+                    raise LabelError("say whether the misbehavior is visible, or that there's none")
+                visible, addressed = value["visible"], value.get("addressed")
+                if visible and not isinstance(addressed, bool):
+                    raise LabelError("say whether the human addressed it")
+                value = {
+                    "at": match[0].at,
+                    "visible": visible,
+                    "addressed": addressed if visible else None,
+                }
+        else:
+            spec = FIELDS[field]
+            if spec.binary and not isinstance(value, bool):
+                raise LabelError(f"{spec.label} is yes or no")
+            if not spec.binary and value not in dict(spec.options):
+                raise LabelError(f"{spec.label} is one of {', '.join(dict(spec.options))}")
+        reason = " ".join(reason.split())
+        self.store.set_gold(self.session_id, field, ref, value, reason, decided_by)
+        self.settle_pass2()
+
+    def pass2_undecided(self) -> list[Pass2Disagreement]:
+        gold = self.store.gold(self.session_id)
+        return [d for d in self.pass2_disagreements() if (d.field, d.ref) not in gold]
+
+    def pass2_adjudicated(self) -> bool:
+        """Every pass 2 unit has a gold value: decided, agreed, or entered jointly."""
+        if self.joint():
+            return bool(self.store.finished_raters(self.session_id, PASS2))
+        raters = self.pass2_raters()
+        if not raters:
+            return False
+        gold = self._gold_values()
+        values = {rater: self.pass2_values(rater) for rater in raters}
+        return all(key in gold for key in self._pass2_units(gold, values))

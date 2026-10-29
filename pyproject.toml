@@ -19,6 +19,7 @@ dependencies = [
 convert-sessions = "comprehension_analysis.converter:main"
 reconcile-converter = "comprehension_analysis.reconcile:main"
 rater-tool = "comprehension_analysis.rater_tool.app:main"
+export-labels = "comprehension_analysis.rater_tool.export:main"
 export-transluce = "comprehension_analysis.transluce_export:main"
 cluster-split = "comprehension_analysis.cluster_split:main"
 calibration-shortlist = "comprehension_analysis.calibration_shortlist:main"

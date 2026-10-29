@@ -11,8 +11,9 @@ serves:
   opened;
 - `POST /coverage` and `POST /pick`: the coverage check, and saving the pick beside the
   shortlist;
-- `/queue`, `/label/<session_id>` and `/agree/<session_id>`: labeling (label_routes.py), with
-  labels stored under `$CA_DATA_DIR/labels/`.
+- `/queue`, `/label/<session_id>` and `/agree/<session_id>`: labeling and adjudication
+  (label_routes.py), with labels stored under `$CA_DATA_DIR/labels/`. `export-labels`
+  (export.py) writes them out as tables for the statistics.
 
 It listens on 127.0.0.1 only, for one rater named with `--rater`. Hosting it for every
 contributor, with login, is #74 (docs/rater-tool.md).

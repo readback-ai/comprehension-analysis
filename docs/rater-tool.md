@@ -2,9 +2,9 @@
 
 Our own labeling tool (spec §6): raters label sessions in it, blind to judge output and to
 each other, but shown Transluce's overselling findings (#99). It has a transcript viewer and
-the page where the PI picks the 5 calibration sessions (#71), and labeling with the rating
-queue (#88). Adjudicating pass 2 and exporting labels (#89), and hosting it for every
-contributor (#74), come next.
+the page where the PI picks the 5 calibration sessions (#71), labeling with the rating queue
+(#88), and adjudication with the label export (#89). Hosting it for every contributor (#74)
+comes next.
 
 ## Run it
 
@@ -137,13 +137,14 @@ Checking a session's raters and claiming it happen in one database transaction, 
 the tool sharing a label file can't give a session a third rater. The page lists your
 sessions and their stage, and the calibration sessions.
 
-The queue file has a `session_id` column in queue order and a `calibration` column (true for
-the 5 calibration sessions, which the queue never serves). Seeding it for the pilot, with its
-seed committed, is #74.
+The queue file has a `session_id` column in queue order, a `calibration` column (true for
+the 5 calibration sessions, which the queue never serves), and an optional `sample` column:
+`pilot` (the default) or `full`. Full-sample sessions are adjudicated blind (below). Seeding
+it for the pilot, with its seed committed, is #74.
 
 **Calibration sessions** are labeled by all raters together, outside the queue: one person
 clicks **Label together** and enters what everyone agrees. Their pass 1 is the gold boundaries,
-so pass 2 opens straight after.
+so pass 2 opens straight after, and their pass 2 is gold as entered.
 
 **Pass 1** (`/label/<session_id>`). The mechanical proposal starts marked: every proposed
 delivery and move-on is pressed. Click one to unmark it, or click **Delivery** on any agent
@@ -152,9 +153,9 @@ the proposal are outlined and counted (the anchoring rate). **Finish pass 1** (t
 stores every unit's value, the proposal's where you changed nothing, and can't be undone.
 
 **Agreeing boundaries** (`/agree/<session_id>`), once both raters finish pass 1. Where they
-agree, that is the gold value. The page lists only the units where they differ, with who said
-what; pick the gold value and give a one-line reason for each (pilot: the two raters
-together, the PI deciding). Blind adjudication for the full sample is #89.
+agree, that is the gold value. The page lists only the units where they differ, with what
+each rater said; pick the gold value and give a one-line reason for each. Boundaries can't
+change once pass 2 has started.
 
 **Pass 2** opens on the gold episodes:
 
@@ -173,10 +174,52 @@ all. The definitions come from [the codebook](codebook.md), which the tool reads
 starts; it won't start if a field's definition is missing. **Finish pass 2** lists
 anything still unanswered, with links; flags left unset are stored as no.
 
+**Adjudicating pass 2** (`/agree/<session_id>` again), once two raters finish pass 2: the
+session's two raters, or a replacement for one whose pass 2 stalled (see Rating queue). The
+same page lists only the units where they differ, in transcript order: each field on its
+unit, and misbehavior matched by category and agent-action run (the raters agree if both
+marked one with the same visible and addressed, on any message of the run). A field that
+depends on another (visible and caught on an overclaim, M6 on a substantive response) is
+listed once the gold value of the field it depends on makes it apply, so a decision can bring
+one in; the page reloads to show it. If a later decision means it no longer applies, its gold
+value is dropped. Every decision is a click plus a one-line reason.
+
+**Pilot or full sample.** Pilot sessions show who said what; the two raters decide together,
+the PI deciding if there's no consensus. Full-sample sessions (`sample` is `full` in the queue
+file) are adjudicated blind: the raters are shown as Rater A and Rater B, in an order that
+doesn't follow who they are, and nobody who took the session (a released rater included) can
+open the page or decide. The PI adjudicates, or for a session the PI labeled, a contributor who
+didn't label it.
+
 **Storage.** Each label is stored with its session, rater, pass, field, transcript-qualified
 message reference and time, and every change is also kept in a history. A rater's pages show
-only their own labels; the agreement page is the only one with two raters' labels, and only
-once both have finished pass 1.
+only their own labels; the adjudication page is the only one with two raters' labels, and
+only once both have finished pass 1.
+
+## Export
+
+All statistics are computed from the export, not from the tool:
+
+```sh
+uv run export-labels
+```
+
+writes four tables to `$CA_DATA_DIR/labels/export/`, each as Parquet and CSV (`--out DIR` for
+another folder, `--labels` and `--queue` as for the tool). Every row carries `session_id` and
+a message reference, and `sample`: `pilot`, `full` or `calibration` (left out of agreement
+figures and frame estimates). The sample comes from the rating queue, so the export refuses
+to run without the queue file, or if a labeled session isn't in it.
+
+| Table | One row per | Columns besides session_id and sample |
+| --- | --- | --- |
+| `rater_labels` | rater and unit, every field but M4, from passes the rater finished | rater, pass, metric, field, ref, value, proposed (pass 1: what the proposal said), labeled_at |
+| `rater_misbehavior` | M4 instance a rater marked | rater, run, category, at (the message it was marked on), visible, addressed, labeled_at |
+| `gold_labels` | unit with a gold value, once that stage is adjudicated | pass, metric, field, ref, value, resolution (`agreed`, `decided` or `joint`), reason, decided_by, decided_at |
+| `gold_misbehavior` | M4 instance either rater marked | run, category, present, at, visible, addressed, resolution, reason, decided_by, decided_at |
+
+Values are strings: `true` and `false` for yes-or-no fields, the category otherwise. A
+`decided` gold value always has a reason. `rater_tool/export.py` holds the column types, and
+a test pins them.
 
 ## Hosting plan
 

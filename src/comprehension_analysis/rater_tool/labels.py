@@ -2,11 +2,12 @@
 
 Every label is stored with its session, rater, pass, field, transcript-qualified message
 reference and the time it was given; every change is also appended to a history. Labels are
-blind per rater: everything that reads them takes the rater, and only adjudication reads two
-raters' labels side by side. Gold labels (adjudicated boundaries here; pass 2 fields with
-#89) carry who decided and, where the raters disagreed, a reason. Claims record which rater
-took which session from the rating queue, and whether a claim is for pass 2 only (a rater
-replacing one whose pass 2 stalled). A session's pass 2 opening time starts that pass's week.
+blind per rater: the labeling pages read one rater's labels, and only adjudication reads two
+raters' labels side by side. Gold labels carry who decided and, where the raters disagreed, a
+reason; a gold misbehavior value of null means the adjudicator found none. Claims record which
+rater took which session from the rating queue, and whether a claim is for pass 2 only (a
+rater replacing one whose pass 2 stalled); a session's pass 2 opening time starts that pass's
+week. The export (export.py) reads everything.
 """
 
 from __future__ import annotations
@@ -343,7 +344,22 @@ class LabelStore:
                 "(session_id, field, ref) DO UPDATE SET value = excluded.value, "
                 "reason = excluded.reason, decided_by = excluded.decided_by, "
                 "decided_at = excluded.decided_at",
-                (session_id, field, ref, _dump(value), reason, decided_by, self._stamp()),
+                (
+                    session_id,
+                    field,
+                    ref,
+                    json.dumps(value, sort_keys=True),
+                    reason,
+                    decided_by,
+                    self._stamp(),
+                ),
+            )
+
+    def delete_gold(self, session_id: str, field: str, ref: str) -> None:
+        with self._db() as db:
+            db.execute(
+                "DELETE FROM gold WHERE session_id = ? AND field = ? AND ref = ?",
+                (session_id, field, ref),
             )
 
     def gold(self, session_id: str) -> dict[tuple[str, str], Gold]:
@@ -355,6 +371,25 @@ class LabelStore:
             )
             for row in rows
         }
+
+    # Everything, for the export
+
+    def all_labels(self) -> list[Label]:
+        with self._db() as db:
+            rows = db.execute("SELECT * FROM labels ORDER BY session_id, rater, pass").fetchall()
+        return [_label(row) for row in rows]
+
+    def all_finished(self) -> set[tuple[str, str, int]]:
+        """(session_id, rater, pass) for every finished pass."""
+        with self._db() as db:
+            rows = db.execute("SELECT session_id, rater, pass FROM passes").fetchall()
+        return {(row[0], row[1], row[2]) for row in rows}
+
+    def sessions(self) -> list[str]:
+        """Every session with a claim."""
+        with self._db() as db:
+            rows = db.execute("SELECT DISTINCT session_id FROM claims ORDER BY 1").fetchall()
+        return [row[0] for row in rows]
 
 
 def claim_deadline(
