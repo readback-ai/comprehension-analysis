@@ -15,8 +15,8 @@ serves:
   (label_routes.py), with labels stored under `$CA_DATA_DIR/labels/`. `export-labels`
   (export.py) writes them out as tables for the statistics.
 
-It listens on 127.0.0.1 only, for one rater named with `--rater`. Hosting it for every
-contributor, with login, is #74 (docs/rater-tool.md).
+It listens on 127.0.0.1 only, for one rater named with `--rater`. `rater-tool-server`
+(server.py) hosts it for every contributor, with Hugging Face sign-in (#74).
 """
 
 from __future__ import annotations

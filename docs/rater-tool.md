@@ -3,8 +3,8 @@
 Our own labeling tool (spec §6): raters label sessions in it, blind to judge output and to
 each other, but shown Transluce's overselling findings (#99). It has a transcript viewer and
 the page where the PI picks the 5 calibration sessions (#71), labeling with the rating queue
-(#88), and adjudication with the label export (#89). Hosting it for every contributor (#74)
-comes next.
+(#88), and adjudication with the label export (#89). It runs on your own machine (below) or,
+for every contributor at once, on one server with Hugging Face sign-in (#74, [Hosting](#hosting)).
 
 ## Run it
 
@@ -32,9 +32,9 @@ another shortlist and `--port N` uses another port. It listens on this machine o
 To label, say who you are: `uv run rater-tool --rater YOUR_NAME` (or set `CA_RATER`), then
 open <http://127.0.0.1:8000/queue>. Labels go to `$CA_DATA_DIR/labels/labels.sqlite`
 (`--labels PATH` for another file), outside git. The queue reads
-`sampling/rating_queue.csv` (`--queue PATH` for another). Until it's hosted (#74), each
-rater runs the tool with their own name; two raters on one machine can run two copies on two
-ports with the same label file:
+`sampling/rating_queue.csv` (`--queue PATH` for another). On your own machine each rater runs
+the tool with their own name; two raters on one machine can run two copies on two ports with
+the same label file:
 
 ```sh
 uv run rater-tool --rater ana --port 8000
@@ -139,8 +139,11 @@ sessions and their stage, and the calibration sessions.
 
 The queue file has a `session_id` column in queue order, a `calibration` column (true for
 the 5 calibration sessions, which the queue never serves), and an optional `sample` column:
-`pilot` (the default) or `full`. Full-sample sessions are adjudicated blind (below). Seeding
-it for the pilot, with its seed committed, is #74.
+`pilot` (the default) or `full`. Full-sample sessions are adjudicated blind (below). The
+committed queue is the pilot's: `uv run seed-queue` wrote it from `sampling/pilot_sample.csv`,
+the 5 calibration sessions marked and the 45 drawn sessions in an order shuffled with a
+committed seed (`sampling/rating_queue.md`). Rerunning it writes the same file; it won't
+replace a queue with a different order unless `--force`.
 
 **Calibration sessions** are labeled by all raters together, outside the queue: one person
 clicks **Label together** and enters what everyone agrees. Their pass 1 is the gold boundaries,
@@ -221,9 +224,121 @@ Values are strings: `true` and `false` for yes-or-no fields, the category otherw
 `decided` gold value always has a reason. `rater_tool/export.py` holds the column types, and
 a test pins them.
 
-## Hosting plan
+## Hosting
 
-#74 deploys the tool for every contributor, with label storage: a private Hugging Face Space
-with Hugging Face login limited to Readback org members, reading session files from a private
-Hugging Face dataset. The login replaces `--rater`: the app takes the rater from each
-request (`create_app(..., rater_of=...)`).
+The hosted tool, `rater-tool-server`, is the same app for every contributor at once, on one
+small server with its own disk. Raters sign in with Hugging Face instead of `--rater`; only
+members of the Readback organization on Hugging Face get in, and their Hugging Face username
+is their rater name. Every page needs sign-in, since transcripts are private data, and the
+PI's calibration pick stays on the PI's own machine.
+
+**Why a server, not a Hugging Face Space.** #74 planned a Space with its paid persistent disk
+at `/data`, or a small server if `/data` turned out to be a network mount. Hugging Face has
+since retired persistent disks for Spaces: new Spaces get storage buckets instead, which are
+mounted from object storage. A write to a bucket mount is uploaded seconds after it's made (a
+crash before that loses it), and locks aren't shared between copies, so SQLite isn't safe on
+it. That's the case #74 says to use a server for. The steps below use Fly.io: one machine with
+a volume, its own disk, for about $3.50 a month.
+
+### What it checks before serving
+
+- **The disk.** The label database is `labels.sqlite` on the server's disk, mounted at
+  `/data` (`CA_STORAGE`). The tool won't start if `/data` is missing or isn't a mounted disk,
+  rather than create an empty database where a restart would lose it.
+- **One writer.** It holds an exclusive lock on `/data/rater-tool.lock` while it runs; a second
+  copy waits for it, then gives up. Fly attaches a volume to one machine only, so a deploy
+  stops the old copy before starting the new one.
+- **SQLite's locking.** Before serving, it opens a scratch database on the disk in WAL mode,
+  checks that a second process can't write while one holds the write lock, and runs four
+  rater processes claiming and labeling at once: every session must end with exactly two
+  raters, never a third, and every claim and label must be there. `rater-tool-check-storage
+  DIR` runs a longer version (8 raters, 120 sessions) on any folder.
+- **The sessions.** It downloads the pilot pack from the private dataset, checks every file
+  against the pack's manifest, and checks that every queue session opens with the judge
+  collection's message references (below).
+- **The database.** No database and no backups is a first start: it makes a new database. No
+  database but backups is a lost disk, or a second server that mustn't write: it refuses, and
+  says which backup to restore.
+
+### Backups and restoring
+
+Every 10 minutes (`CA_BACKUP_MINUTES`), and once more when it stops, the tool snapshots the
+database with SQLite's backup API (never a copy of the live file), checks the snapshot, and
+uploads it to the private dataset as `backups/labels-<UTC time>.sqlite` if the labels
+changed. It checks the dataset is private before every upload. `/status` shows the last
+backup to signed-in raters.
+
+To restore on the server, set `CA_RESTORE` to a backup's name (`fly secrets set
+CA_RESTORE=labels-….sqlite`, which restarts it). On that start it checks the backup, keeps the
+database it replaces beside it (`labels.sqlite.replaced-<time>`, with its WAL), and puts the
+backup in its place, once per name. To read the labels on your own machine (to export them),
+restore a copy there:
+
+```sh
+uv run rater-tool-restore --repo ORG/rater-tool-data --list
+uv run rater-tool-restore --repo ORG/rater-tool-data --to ~/labels-copy/labels.sqlite
+uv run export-labels --labels ~/labels-copy/labels.sqlite --out ~/labels-copy/export
+```
+
+`rater-tool-restore` takes the latest backup unless `--backup NAME`, refuses to replace a
+database without `--force` (and keeps the replaced one), and won't run while a copy of the
+tool is writing there. Adjudicated exports are committed to git as the reviewable record; the
+database never is, since it holds every rater's labels and can't be merged.
+
+### Load the pilot
+
+On a machine with the converted sessions (`uv run convert-sessions --all` and `uv run
+export-transluce` done):
+
+```sh
+uv run load-pilot
+hf auth login
+hf upload ORG/rater-tool-data PACK_FOLDER pack --repo-type dataset --private
+```
+
+`load-pilot` checks every session in the queue and packs them, with their part of the
+Transluce export, into the folder it names (`$CA_DATA_DIR/pilot-pack/`); it reports problems
+by queue row, never by session ID. A session passes when it was converted by the current
+converter, the tool can work out its units and its delivery proposal, and its message
+references are the judge collection's: `--docent` uploads each transcript in the order it
+first appears, one message per row, so the tool's `main:3` is a judge's `T0B3` and
+`subagent-1:2` is `T1B2` (`docent_runs.block_refs`). The check builds each session's Docent
+run as `--docent` does and compares them message by message. `hf upload` makes the dataset
+private if it doesn't exist yet; check that it is.
+
+### Set up the server (once)
+
+Someone with the accounts does this. Secrets are typed into Fly and Hugging Face directly,
+never into chat, issues or files.
+
+1. **Hugging Face.** In the organization, the private dataset `rater-tool-data` (made by the
+   upload above) holds the pack and the backups. Create a fine-grained token that can write
+   to that dataset only. Create an OAuth app (Settings, Connected Apps): redirect URL
+   `https://APP.fly.dev/login/callback`, scopes `openid profile read-memberships`. An app
+   owned by an organization needs a paid plan; one owned by a person works the same.
+2. **Fly.io** (an account with a card on file, and `flyctl`). Put the app's name, its URL,
+   the organization and the dataset in `deploy/fly.toml`, then:
+
+   ```sh
+   fly apps create APP
+   fly volumes create rater_data --app APP --region sjc --size 1
+   fly secrets set --app APP HF_TOKEN=… OAUTH_CLIENT_ID=… OAUTH_CLIENT_SECRET=…
+   fly deploy --config deploy/fly.toml --dockerfile deploy/Dockerfile --ha=false
+   ```
+
+   `--ha=false` matters: a second machine would get a second volume and a second database.
+   `fly scale count 1 --app APP` keeps it at one. `fly logs --app APP` shows the start-up
+   checks and `Serving 50 sessions`.
+
+Any other host with a local disk works the same way: build `deploy/Dockerfile` from the
+repository root, mount the disk at `/data`, run one container, and set the variables listed
+in `server.py`. Not a network mount: run `rater-tool-check-storage` there first.
+
+### Dry run
+
+1. A contributor opens `https://APP.fly.dev/`, signs in, clicks **Next session**, labels a
+   message, and finishes pass 1.
+2. Once `/status` shows a backup from after that, restore it and export it on your own machine
+   (above): the session's labels are in `rater_labels`. That's the restore tested once.
+3. Put the database back as it was before the dry run: `fly secrets set --app APP
+   CA_RESTORE=<the first backup's name>`. The dry run's database is kept beside it.

@@ -1,8 +1,9 @@
 """Render a session's intermediate rows as one Docent agent run (spec §10, Ingest path).
 
 Each row becomes one Docent message at the same position, so a message reference
-(transcript, position) means the same thing in the intermediate files and in Docent. Adjacent
-user messages are kept apart rather than merged; Docent only warns about them.
+(transcript, position) means the same thing in the intermediate files and in Docent: the rater
+tool's `main:3` is a judge's `T0B3` (`block_refs`). Adjacent user messages are kept apart
+rather than merged; Docent only warns about them.
 """
 
 from __future__ import annotations
@@ -35,10 +36,7 @@ def agent_run(
     (`relayed`), and the launching call's `subagent_type` and `description`. Run metadata
     carries the session fields, when given.
     """
-    groups = [
-        (str(name), group.sort_values("position"))
-        for name, group in rows.groupby("transcript", sort=False)
-    ]
+    groups = _transcripts(rows)
     index = {name: i for i, (name, _) in enumerate(groups)}
     calls = _calls(groups, index)
     transcripts = []
@@ -61,6 +59,29 @@ def agent_run(
             "converter": CONVERTER_VERSION,
         },
     )
+
+
+def block_refs(rows: pd.DataFrame) -> dict[str, str]:
+    """Each message's reference in the rater tool (`transcript:position`, as `main:3`) and in
+    the session's Docent run, as a judge cites it (`T<transcript index>B<position>`)."""
+    return {
+        f"{name}:{int(position)}": _block(index, position)
+        for index, (name, ordered) in enumerate(_transcripts(rows))
+        for position in ordered["position"]
+    }
+
+
+def _transcripts(rows: pd.DataFrame) -> list[tuple[str, pd.DataFrame]]:
+    """The run's transcripts in order (as each first appears: the main one, then each subagent
+    run), each with its rows in position order."""
+    return [
+        (str(name), group.sort_values("position"))
+        for name, group in rows.groupby("transcript", sort=False)
+    ]
+
+
+def _block(transcript_index: int, position: int) -> str:
+    return f"T{transcript_index}B{int(position)}"
 
 
 def _message(row: dict[str, Any]):
@@ -131,7 +152,7 @@ def _calls(groups, index) -> dict[str, dict[str, Any]]:
             if row["role"] == "assistant" and _present(row["tool_calls"]):
                 for call in json.loads(row["tool_calls"]):
                     calls[call["id"]] = {
-                        "block": f"T{index[name]}B{row['position']}",
+                        "block": _block(index[name], row["position"]),
                         "input": call["input"] if isinstance(call["input"], dict) else {},
                         "transcript": name,
                         "relayed": False,

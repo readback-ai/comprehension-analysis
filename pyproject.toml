@@ -6,9 +6,11 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Proprietary. All rights reserved; see LICENSE." }
 dependencies = [
+    "authlib>=1.3",
     "docent>=0.1.88",
     "fastapi>=0.115",
     "huggingface-hub>=0.34",
+    "itsdangerous>=2.1",
     "pandas>=2.3",
     "pyarrow>=17",
     "python-dotenv>=1.2",
@@ -24,6 +26,11 @@ export-transluce = "comprehension_analysis.transluce_export:main"
 cluster-split = "comprehension_analysis.cluster_split:main"
 calibration-shortlist = "comprehension_analysis.calibration_shortlist:main"
 pilot-draw = "comprehension_analysis.pilot_draw:main"
+seed-queue = "comprehension_analysis.rater_tool.rating_queue:main"
+load-pilot = "comprehension_analysis.rater_tool.pilot_load:main"
+rater-tool-server = "comprehension_analysis.rater_tool.server:main"
+rater-tool-check-storage = "comprehension_analysis.rater_tool.storage_check:main"
+rater-tool-restore = "comprehension_analysis.rater_tool.backup:main"
 
 [dependency-groups]
 dev = [
