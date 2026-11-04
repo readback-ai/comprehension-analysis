@@ -12,6 +12,8 @@ tool. Run it with `uv run export-labels`; it writes each table as Parquet and CS
   value was reached: `agreed` (both raters gave it), `decided` (with a reason), or `joint` (a
   calibration session labeled together).
 - `gold_misbehavior`: one row per M4 instance either rater marked, with whether gold has it.
+- `rater_notes`: one row per note a rater left on a message, in any session with a claim;
+  free text beside the labels, for reading, not statistics.
 
 Every table has `sample`: `pilot`, `full`, or `calibration` (excluded from agreement figures
 and frame estimates). Values are strings: `true` and `false` for yes-or-no fields, the
@@ -85,6 +87,14 @@ TABLES: dict[str, dict[str, str]] = {
         "decided_by": "string",
         "decided_at": TIME,
     },
+    "rater_notes": {
+        "session_id": "string",
+        "sample": "string",
+        "rater": "string",
+        "ref": "string",
+        "text": "string",
+        "noted_at": TIME,
+    },
 }
 PASS1_NAMES = {field.name for field in PASS1_FIELDS}
 
@@ -92,10 +102,11 @@ PASS1_NAMES = {field.name for field in PASS1_FIELDS}
 def export_tables(
     store: LabelStore, queue: RatingQueue, session_rows: Callable[[str], pd.DataFrame | None]
 ) -> dict[str, pd.DataFrame]:
-    """The four tables. `session_rows` gives a session's converted rows, or None when it isn't
+    """The five tables. `session_rows` gives a session's converted rows, or None when it isn't
     converted here (its gold labels are then left out, since adjudication can't be checked).
     Every labeled session must be in the queue, which says its sample."""
     labeled = {label.session_id for label in store.all_labels()}
+    labeled |= {note.session_id for note in store.all_notes()}
     unknown = sorted(labeled - set(queue.samples))
     if unknown:
         raise ValueError(
@@ -178,6 +189,17 @@ def export_tables(
                         "value": _text(gold.value),
                     }
                 )
+    for note in store.all_notes():
+        rows["rater_notes"].append(
+            {
+                "session_id": note.session_id,
+                "sample": queue.sample(note.session_id),
+                "rater": note.rater,
+                "ref": note.ref,
+                "text": note.text,
+                "noted_at": note.noted_at,
+            }
+        )
     for table_rows in rows.values():
         table_rows.sort(key=_order)
     return {name: _table(rows[name], columns) for name, columns in TABLES.items()}

@@ -197,11 +197,13 @@ def test_decisions_need_reasons_and_bring_in_what_depends_on_them(pilot, tmp_pat
 
 def test_full_sample_adjudication_is_blind(full, tmp_path):
     _both_label(full)
+    full.post("/label/s1/note", headers=_as(A), json={"ref": "main:3", "text": "a doubt"})
     _finish(full, A, 2), _finish(full, B, 2)
 
     page = full.get("/agree/s1", headers=_as(PI)).text
     assert A not in page and B not in page
     assert "Rater A: " in page and "Rater B: " in page and "Blind:" in page
+    assert re.search(r"Rater [AB]'s note</span><span class=notetext>a doubt", page)
     # Neither rater adjudicates their own full-sample session.
     assert full.get("/agree/s1", headers=_as(A)).status_code == 403
     assert _decide(full, B, "m7", "main:7", True).status_code == 403
@@ -258,6 +260,7 @@ def test_the_export_reproduces_rater_and_gold_labels(pilot, tmp_path):
     # The shape statistics rely on.
     for name, columns in TABLES.items():
         assert {c: str(t) for c, t in tables[name].dtypes.items()} == columns, name
+    assert tables["rater_notes"].empty
     write_tables(tables, tmp_path / "export")
     again = pd.read_parquet(tmp_path / "export" / "gold_labels.parquet")
     assert list(again.columns) == list(TABLES["gold_labels"])

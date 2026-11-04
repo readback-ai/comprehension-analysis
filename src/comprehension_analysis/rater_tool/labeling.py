@@ -121,6 +121,37 @@ class SessionLabeling:
             return WAITING2
         return DONE if self.pass2_adjudicated() else ADJUDICATE
 
+    # Notes
+
+    NOTE_CHARS = 2000
+
+    def set_note(self, rater: str, ref: str, text: str) -> None:
+        """A rater's note on any message of the session, main or subagent; empty removes it."""
+        if ref not in self.message_refs():
+            raise LabelError(f"{ref} isn't a message in this session")
+        if len(text) > self.NOTE_CHARS:
+            raise LabelError(f"a note is at most {self.NOTE_CHARS:,} characters")
+        self.store.set_note(self.session_id, rater, ref, text)
+
+    def notes(self, rater: str) -> dict[str, str]:
+        """The rater's notes, by message reference."""
+        return {note.ref: note.text for note in self.store.notes(self.session_id, rater)}
+
+    def all_notes(self) -> dict[str, list[tuple[str, str]]]:
+        """Every rater's notes, by message reference: (rater, text), for adjudication."""
+        out: dict[str, list[tuple[str, str]]] = {}
+        for note in self.store.notes(self.session_id):
+            out.setdefault(note.ref, []).append((note.rater, note.text))
+        return out
+
+    def message_refs(self) -> set[str]:
+        return {
+            f"{transcript}:{position}"
+            for transcript, position in zip(
+                self.rows["transcript"], self.rows["position"], strict=True
+            )
+        }
+
     # Pass 1
 
     def pass1_units(self) -> list[tuple[Field, int, bool]]:

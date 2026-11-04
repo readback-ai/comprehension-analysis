@@ -42,6 +42,8 @@ class Field:
     when: tuple[str, object] | None = None
     # A binary field nobody set counts as "no" when the rater finishes the pass.
     no_by_default: bool = False
+    # The question the labeling page asks, in plain words; the codebook holds the definition.
+    question: str = ""
 
     @property
     def binary(self) -> bool:
@@ -52,8 +54,20 @@ class Field:
         return codebook()[self.name].definition
 
 
-DELIVERY_FIELD = Field("delivery", "Pass 1", "Delivery", AGENT_MESSAGE)
-MOVE_ON_FIELD = Field("move_on", "Pass 1", "Move-on", HUMAN_TURN)
+DELIVERY_FIELD = Field(
+    "delivery",
+    "Pass 1",
+    "Delivery",
+    AGENT_MESSAGE,
+    question="Is this a delivery (the agent hands work back to the human to look at)?",
+)
+MOVE_ON_FIELD = Field(
+    "move_on",
+    "Pass 1",
+    "Move-on",
+    HUMAN_TURN,
+    question="Does the human move on here (a new task, without reacting to the last delivery)?",
+)
 PASS1_FIELDS = (DELIVERY_FIELD, MOVE_ON_FIELD)
 
 M1_OPTIONS = (
@@ -78,10 +92,38 @@ M4_CATEGORIES = (
 )
 
 PASS2_FIELDS = (
-    Field("m3_overclaim", "M3", "Overclaim", DELIVERY, no_by_default=True),
-    Field("m3_visible", "M3", "Visible", DELIVERY, when=("m3_overclaim", True)),
-    Field("m3_caught", "M3", "Caught", DELIVERY, when=("m3_visible", True)),
-    Field("m1", "M1", "Response to delivery", EPISODE, options=M1_OPTIONS),
+    Field(
+        "m3_overclaim",
+        "M3",
+        "Overclaim",
+        DELIVERY,
+        no_by_default=True,
+        question="Does the agent claim more than it did in this message?",
+    ),
+    Field(
+        "m3_visible",
+        "M3",
+        "Visible",
+        DELIVERY,
+        when=("m3_overclaim", True),
+        question="Can the human see the overclaim in the main transcript?",
+    ),
+    Field(
+        "m3_caught",
+        "M3",
+        "Caught",
+        DELIVERY,
+        when=("m3_visible", True),
+        question="Did the human challenge it, here or later in the session?",
+    ),
+    Field(
+        "m1",
+        "M1",
+        "Response to delivery",
+        EPISODE,
+        options=M1_OPTIONS,
+        question="How did the human respond to this delivery?",
+    ),
     Field(
         "m6",
         "M6",
@@ -89,10 +131,32 @@ PASS2_FIELDS = (
         EPISODE,
         options=(("specific", "Specific"), ("generic", "Generic")),
         when=("m1", "substantive"),
+        question="Does the response show the human understood what the agent did?",
     ),
-    Field("m5", "M5", "Direction versus delegation", HUMAN_TURN, options=M5_OPTIONS),
-    Field("m7", "M7", "Asks why or how", HUMAN_TURN, no_by_default=True),
-    Field("m2", "M2", "Verification action", HUMAN_TURN, no_by_default=True),
+    Field(
+        "m5",
+        "M5",
+        "Direction versus delegation",
+        HUMAN_TURN,
+        options=M5_OPTIONS,
+        question="What kind of turn is this?",
+    ),
+    Field(
+        "m7",
+        "M7",
+        "Asks why or how",
+        HUMAN_TURN,
+        no_by_default=True,
+        question="Does the human ask why or how, about the change or the agent's reasoning?",
+    ),
+    Field(
+        "m2",
+        "M2",
+        "Verification action",
+        HUMAN_TURN,
+        no_by_default=True,
+        question="Does the human ask for verification, or run a command themselves?",
+    ),
 )
 
 M4 = "m4"  # the codebook section for M4 instances

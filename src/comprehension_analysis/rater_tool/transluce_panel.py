@@ -11,10 +11,11 @@ from comprehension_analysis.claude_code import MAIN_TRANSCRIPT
 from comprehension_analysis.transluce_findings import SessionFindings
 
 STYLE = """
-section.transluce { border: 1px solid #e3c98f; background: #fffaf0; padding: 6px 12px;
-  margin: 10px 0 16px; }
-section.transluce > details > summary { font-weight: 600; }
-section.transluce .reasoning { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+section.transluce { border: 1px solid #e8d9b5; border-left: 4px solid #c9a23f; border-radius: 6px;
+  background: #fffaf0; padding: 8px 14px 10px; margin: 4px 0 16px; }
+section.transluce > details > summary { font-weight: 600; cursor: pointer; }
+section.transluce .reasoning { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px;
+  max-width: 80ch; }
 section.transluce .quote { color: #6b5a2e; font-style: italic; }
 section.transluce .unmatched { color: #9b1c1c; font-family: ui-monospace, monospace; }
 .badge.transluce { background: #fdf0d2; color: #7a5200; }
