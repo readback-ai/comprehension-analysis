@@ -1151,7 +1151,11 @@ function renderNote(ref) {
 }
 if (noteForm) {
   const area = noteForm.querySelector('textarea');
+  // While a note saves, the editor stays where it is: another note can't be opened until it's
+  // done, so a save that finishes late can't close a draft on another message.
+  let noteBusy = false;
   function openNote(ref) {
+    if (noteBusy) return;
     const box = notesBox(ref);
     box.after(noteForm); noteForm.hidden = false; noteForm.dataset.ref = ref;
     area.value = S.notes[ref] || '';
@@ -1164,15 +1168,25 @@ if (noteForm) {
     if (b) openNote(b.dataset.ref);
   });
   async function saveNote(ref, text) {
-    const res = await post(S.post + '/note', {ref, text});
-    if (!res.ok) {
-      let detail = res.statusText;
-      try { detail = (await res.json()).detail || detail; } catch (e) {}
+    if (noteBusy) return false;
+    noteBusy = true;
+    const parts = noteForm.querySelectorAll('button, textarea');
+    parts.forEach(e => { e.disabled = true; });
+    let res = null;
+    try { res = await post(S.post + '/note', {ref, text}); } catch (e) {}
+    finally {
+      noteBusy = false;
+      parts.forEach(e => { e.disabled = false; });
+    }
+    if (!res || !res.ok) {
+      let detail = res ? res.statusText : 'no connection';
+      if (res) { try { detail = (await res.json()).detail || detail; } catch (e) {} }
       document.getElementById('noteerror').textContent = 'Not saved: ' + detail;
       return false;
     }
     if (text.trim()) S.notes[ref] = text.trim(); else delete S.notes[ref];
-    renderNote(ref); noteForm.hidden = true;
+    renderNote(ref);
+    if (noteForm.dataset.ref === ref) noteForm.hidden = true;
     return true;
   }
   noteForm.addEventListener('submit', event => {
