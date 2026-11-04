@@ -1172,8 +1172,13 @@ if (noteForm) {
     noteBusy = true;
     const parts = noteForm.querySelectorAll('button, textarea');
     parts.forEach(e => { e.disabled = true; });
+    // In `pending` like label saves, so finishing the pass waits for it and stops if it fails.
+    const request = post(S.post + '/note', {ref, text});
+    pending.add(request);
+    const settled = () => pending.delete(request);
+    request.then(settled, settled);
     let res = null;
-    try { res = await post(S.post + '/note', {ref, text}); } catch (e) {}
+    try { res = await request; } catch (e) {}
     finally {
       noteBusy = false;
       parts.forEach(e => { e.disabled = false; });
