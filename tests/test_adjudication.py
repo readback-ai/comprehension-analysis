@@ -331,6 +331,8 @@ def test_unfinished_work_isnt_exported(pilot, tmp_path):
 
 def test_a_pass_2_replacement_is_adjudicated_with_the_remaining_rater(full, tmp_path):
     _both_label(full)
+    # B leaves a note, then stalls: the note stays, but blind adjudication mustn't name B.
+    full.post("/label/s1/note", headers=_as(B), json={"ref": "main:8", "text": "unsure here"})
     _finish(full, A, 2)
     week_ago = (datetime.now(UTC) - timedelta(days=8)).isoformat(timespec="microseconds")
     with sqlite3.connect(tmp_path / "labels" / "labels.sqlite") as db:
@@ -352,6 +354,7 @@ def test_a_pass_2_replacement_is_adjudicated_with_the_remaining_rater(full, tmp_
     assert [(d.ref, d.values) for d in m1] == [("main:3", {A: "substantive", C: "acceptance"})]
     page = full.get("/agree/s1", headers=_as(PI)).text
     assert "Rater A: " in page and not any(name in page for name in (A, B, C))
+    assert "Rater C's note</span><span class=notetext>unsure here" in page
     for name in (A, B, C):  # nobody who took the session adjudicates it blind
         assert full.get("/agree/s1", headers=_as(name)).status_code == 403
 

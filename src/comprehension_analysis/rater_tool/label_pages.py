@@ -681,7 +681,8 @@ def agree_page(labeling: SessionLabeling, adjudicator: str, blind: bool = False)
         for _, _, at in listed
     )
     notes = labeling.all_notes()
-    controls = _with_notes(decisions, notes, names)
+    authors = note_authors(sid, names, {rater for ns in notes.values() for rater, _ in ns}, blind)
+    controls = _with_notes(decisions, notes, authors)
     header = (
         f"<header class=label><div class=titlerow><h1>Adjudicate session <span class=id>"
         f"{escape(sid)}</span></h1><span class=who>Deciding as "
@@ -700,15 +701,33 @@ def agree_page(labeling: SessionLabeling, adjudicator: str, blind: bool = False)
     return document(f"Adjudicate {sid}", LABEL_STYLE + view + state, AGREE_SCRIPT)
 
 
+def note_authors(
+    session_id: str, names: dict[str, str], authors: set[str], blind: bool
+) -> dict[str, str]:
+    """How the adjudication page names each note's author. The compared raters keep their
+    names from `names`; anyone else who left a note (a rater whose claim was released, say)
+    is shown by name in the pilot, and in the full sample as Rater C, Rater D and so on, in
+    an order set by a hash, like Rater A and B."""
+    out = dict(names)
+    others = sorted(
+        authors - set(names),
+        key=lambda r: hashlib.sha256(f"{session_id}:{r}".encode()).hexdigest(),
+    )
+    for i, rater in enumerate(others):
+        out[rater] = f"Rater {chr(ord('C') + i)}" if blind else rater
+    return out
+
+
 def _with_notes(decisions: Callable, notes: dict[str, list[tuple[str, str]]], names) -> Callable:
-    """Decisions under a message, followed by every rater's notes on it."""
+    """Decisions under a message, followed by every rater's notes on it. `names` names
+    every author (note_authors)."""
 
     def controls(row: dict[str, Any]) -> str:
         r = ref(row["transcript"], int(row["position"]))
         inner = decisions(row)
         for rater, text in notes.get(r, []):
             inner += (
-                f"<div class=note><span class=notelabel>{escape(names.get(rater, rater))}'s "
+                f"<div class=note><span class=notelabel>{escape(names[rater])}'s "
                 f"note</span><span class=notetext>{escape(text)}</span></div>"
             )
         return f"<div class=labels>{inner}</div>" if inner else ""
@@ -1009,14 +1028,17 @@ function renderChips(box) {
     box.append(chip);
   }
 }
+// A message's own band of questions, flags and notes: a direct child, since a message that
+// launched a subagent holds the subagent's messages, and their bands, inside its body.
+function bandOf(msg) {
+  let band = msg.querySelector(':scope > .labels');
+  if (!band) { band = document.createElement('div'); band.className = 'labels'; msg.append(band); }
+  return band;
+}
 function chipsFor(at) {
-  const msg = document.getElementById(at.replace(':', '-'));
-  let box = msg.querySelector('.m4chips');
-  if (!box) {  // a message with no questions yet: give it a band for the flag
-    let band = msg.querySelector('.labels');
-    if (!band) {
-      band = document.createElement('div'); band.className = 'labels'; msg.append(band);
-    }
+  const band = bandOf(document.getElementById(at.replace(':', '-')));
+  let box = band.querySelector(':scope > .m4chips');
+  if (!box) {
     box = document.createElement('div'); box.className = 'm4chips'; box.dataset.at = at;
     band.prepend(box);
   }
@@ -1102,13 +1124,9 @@ if (form) {
 // Notes: free text on any message, apart from the labels.
 const noteForm = document.getElementById('noteform');
 function notesBox(ref) {
-  const msg = document.getElementById(ref.replace(':', '-'));
-  let box = msg.querySelector('.notes');
+  const band = bandOf(document.getElementById(ref.replace(':', '-')));
+  let box = band.querySelector(':scope > .notes');
   if (!box) {
-    let band = msg.querySelector('.labels');
-    if (!band) {
-      band = document.createElement('div'); band.className = 'labels'; msg.append(band);
-    }
     box = document.createElement('div'); box.className = 'notes'; box.dataset.ref = ref;
     band.append(box);
   }
