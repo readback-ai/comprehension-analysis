@@ -71,6 +71,7 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
 | `uv run export-transluce` | Export Transluce's published overselling results to `$CA_DATA_DIR/transluce/` (anonymous reads, no LLM calls; about half an hour the first time; `--refresh` re-downloads the results). It also keys each Docent message (tool-call IDs and a text hash) so the rater tool can link Transluce's citations to our messages |
 | `uv run cluster-split` | Rebuild the cluster split (`sampling/cluster_split.csv`) from the pinned release and the committed seed, and print its report |
 | `uv run calibration-shortlist --sessions … --transcripts …` | Redraw the calibration shortlist (`sampling/calibration_shortlist.csv` and its note) from the pinned release and the Transluce export |
+| `uv run pilot-draw` | Check the calibration pick against the converter's frame, then draw the pilot sample's other 45 sessions (`sampling/pilot_sample.csv` and its note, with inclusion probabilities) |
 | `uv add <package>` | Add a dependency (updates `pyproject.toml` and `uv.lock`; commit both) |
 
 ## Where things live

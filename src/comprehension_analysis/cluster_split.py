@@ -115,27 +115,33 @@ def report(sizes: pd.Series, sides: pd.Series) -> str:
     return "\n".join(lines)
 
 
+SESSIONS_HELP = (
+    "a local copy of the pinned release's sessions.parquet (default: download it); "
+    "the caller vouches that it is the pinned file"
+)
+
+
+def pinned_sessions_parquet(local: Path | None, purpose: str) -> Path:
+    """The pinned release's sessions.parquet: `local` if given, else downloaded. Refuses to
+    download from another configured release, since `purpose` must use the pinned one."""
+    if local:
+        return local
+    settings = load_settings()
+    if not settings.is_pinned_release:
+        raise SystemExit(
+            f"Refusing to {purpose} from {settings.swe_chat_repo_id} @ "
+            f"{settings.swe_chat_revision[:8]}: it must come from the pinned release "
+            f"({SWE_CHAT_REPO_ID} @ {SWE_CHAT_REVISION[:8]}). Unset SWE_CHAT_REPO_ID and "
+            "SWE_CHAT_REVISION, or pass --sessions with a copy of the pinned file."
+        )
+    return fetch_sessions_parquet(settings)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Split user clusters into pilot and full sides.")
-    parser.add_argument(
-        "--sessions",
-        type=Path,
-        help="a local copy of the pinned release's sessions.parquet (default: download it); "
-        "the caller vouches that it is the pinned file",
-    )
+    parser.add_argument("--sessions", type=Path, help=SESSIONS_HELP)
     args = parser.parse_args()
-    if args.sessions:
-        sessions_parquet = args.sessions
-    else:
-        settings = load_settings()
-        if not settings.is_pinned_release:
-            raise SystemExit(
-                f"Refusing to rebuild the split from {settings.swe_chat_repo_id} @ "
-                f"{settings.swe_chat_revision[:8]}: it must come from the pinned release "
-                f"({SWE_CHAT_REPO_ID} @ {SWE_CHAT_REVISION[:8]}). Unset SWE_CHAT_REPO_ID and "
-                "SWE_CHAT_REVISION, or pass --sessions with a copy of the pinned file."
-            )
-        sessions_parquet = fetch_sessions_parquet(settings)
+    sessions_parquet = pinned_sessions_parquet(args.sessions, "rebuild the split")
 
     sessions = qualifying_sessions(sessions_parquet)
     sizes = user_clusters(sessions).value_counts()
