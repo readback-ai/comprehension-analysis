@@ -195,7 +195,8 @@ def test_human_input_in_a_tool_result_shows_as_a_human_turn():
     view = session_view("s", rows, propose(rows))
     message = _message(view, "main:2")
     assert message.startswith('<div class="msg human"')
-    assert "Edit · rejection_feedback" in message and "proposed move-on" in message
+    assert ">Human</span>" in message and "proposed move-on" in message
+    assert "Edit: declined a tool call, with feedback" in message
     assert "permission rejected" in message and "tool error" not in message
     assert '<a class=ref href="#main-2">main:2</a> Declined: use snake_case</li>' in view
 

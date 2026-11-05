@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from comprehension_analysis.converter import convert_transcript
 from comprehension_analysis.rater_tool.app import create_app
+from comprehension_analysis.rater_tool.export import export_tables
 from comprehension_analysis.rater_tool.labeling import (
     ADJUDICATE,
     AGREE,
@@ -537,3 +538,100 @@ def test_a_released_claim_cant_be_labeled(tmp_path):
     clock["now"] += timedelta(days=7, seconds=1)
     claim = store.claims("s1", "ana")[0]
     assert labeling.stage("ana", claim_active(store, claim, clock["now"])) == RELEASED
+
+
+def test_the_labeling_page_says_who_is_who_and_asks_in_plain_words(client):
+    _next(client, "cy"), _next(client, "dee")  # s1
+    _next(client, "cy"), _next(client, "dee")  # s2
+    assert _next(client, "cy") == "s3"  # has a subagent run
+    page = client.get("/label/s3", headers=_as("cy")).text
+
+    # Every message carries its role; the legend explains the tags; the subagent is framed.
+    assert '<span class="role human">Human</span>' in page
+    assert '<span class="role agent">Agent</span>' in page
+    assert '<span class="role tool">Tool result</span>' in page
+    assert '<details class=subagent id="subagent-1"><summary><span class="role subagent">' in page
+    assert "<div class=legend>" in page and "Pass 1 of 2: boundaries" in page
+    assert "How to label this pass" in page
+    # The questions are under the message, in plain words, with the codebook behind a button.
+    assert "Is this a delivery (the agent hands work back to the human to look at)?" in page
+    assert "Does the human move on here" in page
+    assert "class=defbtn" in page and "data-proposed=" in page
+    assert "changed from the tool's guess" in page
+    # Pass 1 shows no pass 2 question and no misbehavior flag.
+    assert "data-field='m1'" not in page and "class=m4add" not in page
+
+
+def test_pass_2_flags_misbehavior_from_the_header_and_counts_what_is_left(client, tmp_path):
+    _next(client, "cy"), _next(client, "dee")  # s1
+    _finish(client, "cy", "s1", 1), _finish(client, "dee", "s1", 1)
+    page = client.get("/label/s1", headers=_as("cy")).text
+    labeling = _labeling(tmp_path, "s1")
+
+    assert "Pass 2 of 2: metrics" in page and "<span id=left></span>" in page
+    assert "How did the human respond to this delivery?" in page
+    assert "<span class=tag>Delivery</span>" in page and "<span class=tag>Episode</span>" in page
+    for at, run in labeling.units.runs.items():
+        assert f"class=m4add data-at='{at}' data-run='{run}'" in page
+    # Once the pass is finished the page is read-only: no flag, but the chips stay.
+    for ref in labeling.pass2_refs("episode"):
+        _label(client, "cy", "s1", "m1", ref, "acceptance")
+    for ref in labeling.pass2_refs("human turn"):
+        _label(client, "cy", "s1", "m5", ref, "direction")
+    _label(client, "cy", "s1", "m4:scope_creep", "main:8", {"at": "main:9", "visible": False})
+    assert _finish(client, "cy", "s1", 2).json() == {"missing": []}
+    done = client.get("/label/s1", headers=_as("cy")).text
+    assert _state(done)["readonly"] and "class=m4add" not in done
+    assert "<div class=m4chips data-at='main:9'>" in done and "Finished." in done
+    # A message with nothing to ask or show is a plain card, without an empty band.
+    starts = re.findall(r"<div class=labels>(<div class=\w+)", done)
+    assert len(starts) == done.count("<div class=labels>")
+    assert set(starts) <= {"<div class=unit", "<div class=ask", "<div class=m4chips"}
+    assert starts.count("<div class=m4chips") == 1
+
+
+def test_a_note_goes_with_the_rater_to_adjudication_and_the_export(client, tmp_path):
+    _next(client, "ana"), _next(client, "ben")  # s1
+
+    def note(name, ref, text):
+        return client.post("/label/s1/note", headers=_as(name), json={"ref": ref, "text": text})
+
+    assert note("ana", "main:3", "Transluce missed the claim about tests here").status_code == 200
+    assert note("ana", "subagent-1:0", "the subagent did the work").status_code == 200
+    assert note("ben", "main:3", "borderline").status_code == 200
+    assert note("ana", "main:999", "nowhere").status_code == 422
+    assert note("ana", "main:3", "x" * 2001).status_code == 422
+
+    # Each rater sees their own notes only, under the message, and can edit them.
+    page = client.get("/label/s1", headers=_as("ana")).text
+    assert "Transluce missed the claim" in page and "borderline" not in page
+    assert "class=noteadd data-ref='main:3'" in page and "Your note" in page
+    assert _state(page)["notes"] == {
+        "main:3": "Transluce missed the claim about tests here",
+        "subagent-1:0": "the subagent did the work",
+    }
+    # Empty text removes a note.
+    assert note("ana", "subagent-1:0", " ").status_code == 200
+    assert "subagent did the work" not in client.get("/label/s1", headers=_as("ana")).text
+
+    # Adjudication shows both raters' notes by name.
+    _label(client, "ana", "s1", "delivery", "main:8", False)
+    _finish(client, "ana", "s1", 1), _finish(client, "ben", "s1", 1)
+    agree = client.get("/agree/s1", headers=_as("ana")).text
+    assert "ana's note" in agree and "Transluce missed the claim" in agree
+    assert "ben's note" in agree and "borderline" in agree
+
+    # Notes stay open until the session is done, then the export carries them.
+    _finish(client, "ana", "s1", 1)
+    assert note("ben", "main:4", "late thought").status_code == 200
+    store = _store(tmp_path)
+    assert {(n.rater, n.ref) for n in store.all_notes()} == {
+        ("ana", "main:3"), ("ben", "main:3"), ("ben", "main:4")
+    }  # fmt: skip
+    assert note("cy", "main:3", "not mine").status_code == 409
+    queue = load_queue(tmp_path / "sampling" / "rating_queue.csv")
+    notes = export_tables(store, queue, lambda sid: _rows(SESSIONS[sid]))["rater_notes"]
+    assert notes["text"].tolist() == [
+        "Transluce missed the claim about tests here", "borderline", "late thought"
+    ]  # fmt: skip
+    assert set(notes["sample"]) == {"pilot"} and notes["noted_at"].notna().all()

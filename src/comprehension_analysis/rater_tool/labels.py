@@ -7,7 +7,8 @@ raters' labels side by side. Gold labels carry who decided and, where the raters
 reason; a gold misbehavior value of null means the adjudicator found none. Claims record which
 rater took which session from the rating queue, and whether a claim is for pass 2 only (a
 rater replacing one whose pass 2 stalled); a session's pass 2 opening time starts that pass's
-week. The export (export.py) reads everything.
+week. Notes are a rater's free-text remarks on messages, apart from the labels: adjudication
+shows both raters' notes, and the export carries them. The export (export.py) reads everything.
 """
 
 from __future__ import annotations
@@ -62,6 +63,14 @@ CREATE TABLE IF NOT EXISTS pass2_open (
     session_id TEXT PRIMARY KEY,
     opened_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS notes (
+    session_id TEXT NOT NULL,
+    rater TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    text TEXT NOT NULL,
+    noted_at TEXT NOT NULL,
+    PRIMARY KEY (session_id, rater, ref)
+);
 CREATE TABLE IF NOT EXISTS gold (
     session_id TEXT NOT NULL,
     field TEXT NOT NULL,
@@ -97,6 +106,15 @@ class Claim:
     claimed_at: datetime
     joint: bool
     pass2_only: bool = False
+
+
+@dataclass(frozen=True)
+class Note:
+    session_id: str
+    rater: str
+    ref: str
+    text: str
+    noted_at: datetime
 
 
 @dataclass(frozen=True)
@@ -372,7 +390,40 @@ class LabelStore:
             for row in rows
         }
 
+    # Notes
+
+    def set_note(self, session_id: str, rater: str, ref: str, text: str) -> None:
+        """A rater's note on a message; an empty text removes it."""
+        with self._db() as db:
+            if not text.strip():
+                db.execute(
+                    "DELETE FROM notes WHERE session_id = ? AND rater = ? AND ref = ?",
+                    (session_id, rater, ref),
+                )
+                return
+            db.execute(
+                "INSERT INTO notes VALUES (?, ?, ?, ?, ?) ON CONFLICT (session_id, rater, ref) "
+                "DO UPDATE SET text = excluded.text, noted_at = excluded.noted_at",
+                (session_id, rater, ref, text.strip(), self._stamp()),
+            )
+
+    def notes(self, session_id: str, rater: str | None = None) -> list[Note]:
+        """A session's notes, one rater's or everyone's, in message order of writing."""
+        query = "SELECT * FROM notes WHERE session_id = ?"
+        params: tuple = (session_id,)
+        if rater is not None:
+            query += " AND rater = ?"
+            params += (rater,)
+        with self._db() as db:
+            rows = db.execute(query + " ORDER BY noted_at", params).fetchall()
+        return [_note(row) for row in rows]
+
     # Everything, for the export
+
+    def all_notes(self) -> list[Note]:
+        with self._db() as db:
+            rows = db.execute("SELECT * FROM notes ORDER BY session_id, rater, noted_at").fetchall()
+        return [_note(row) for row in rows]
 
     def all_labels(self) -> list[Label]:
         with self._db() as db:
@@ -443,6 +494,10 @@ def _opened(db: sqlite3.Connection, session_id: str) -> datetime | None:
 
 def _dump(value: Any) -> str | None:
     return None if value is None else json.dumps(value, sort_keys=True)
+
+
+def _note(row) -> Note:
+    return Note(row[0], row[1], row[2], row[3], datetime.fromisoformat(row[4]))
 
 
 def _label(row) -> Label:

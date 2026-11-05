@@ -67,14 +67,23 @@ instead.
 **Session** (below the shortlist, or on its own at `/session/<session_id>`). One converted
 session:
 
+- Every message starts with who it is from, as a tag: **Human** (what the person typed,
+  answered, approved or declined), **Agent** (Claude Code's own messages and tool calls),
+  **Subagent** (a helper agent the agent launched), **Tool result** (what a tool returned) or
+  **System** (text the app injected: skill text, notices, summaries). A legend at the top of
+  the page says the same. Human and agent messages are cards with a colored edge; tool
+  results and injected text are indented under them.
 - Every message carries its reference, `transcript:position`, such as `main:42`: the
   transcript's name in the session's Docent run (`main`, `subagent-N`) and the message's
-  index in it, the same reference labels use.
+  index in it, the same reference labels use. Beside it, what the message is, in words (such
+  as "ran a slash command" or "approved the plan"), and the time of day (the full timestamp
+  on hover).
 - Human turns and agent text in full; reasoning collapsed. Human turns include the input the
   human gives through a tool result (#92): answers to the agent's questions, feedback typed
   when declining a permission prompt, and plan approvals. They show as human turns with a
-  "human turn" badge, labeled with the tool and the kind (such as
-  `AskUserQuestion · question_answer`), and the outline shows the human's part. Human actions, where the human acted through a tool's prompt
+  "human turn" badge, labeled with the tool and what the human did (such as
+  `AskUserQuestion: answered the agent's questions`), and the outline shows the human's
+  part. Human actions, where the human acted through a tool's prompt
   without words (a tool call declined without a word, "Chat about this", an empty answer),
   carry a "human action" badge but are not turns: no move-on, not in the outline.
 - Each tool call on one line (tool name and its main argument), expandable to the full input.
@@ -82,8 +91,8 @@ session:
   over 2,000 characters loads when you open it rather than with the page, so long sessions
   open quickly; until it's opened, the browser's find doesn't see it. Pages are sent
   compressed.
-- Subagent transcripts folded under the call that started them, nested runs inside their
-  parent's run. Some sessions' subagent messages aren't in SWE-chat's logs (later Claude Code
+- Subagent transcripts folded under the call that started them, in a frame of their own
+  with every message tagged Subagent, nested runs inside their parent's run. Some sessions' subagent messages aren't in SWE-chat's logs (later Claude Code
   versions write them to separate files the release doesn't include); their launch call and
   the report that came back still show in `main`.
 - Permission rejections, interrupts and tool errors flagged.
@@ -149,33 +158,47 @@ replace a queue with a different order unless `--force`.
 clicks **Label together** and enters what everyone agrees. Their pass 1 is the gold boundaries,
 so pass 2 opens straight after, and their pass 2 is gold as entered.
 
-**Pass 1** (`/label/<session_id>`). The mechanical proposal starts marked: every proposed
-delivery and move-on is pressed. Click one to unmark it, or click **Delivery** on any agent
-message the proposal missed. Every click saves, with what the proposal said, and changes to
-the proposal are outlined and counted (the anchoring rate). **Finish pass 1** (two clicks)
-stores every unit's value, the proposal's where you changed nothing, and can't be undone.
+**The labeling page** (`/label/<session_id>`) puts each question under the message it is
+about, in plain words, with a **?** for the codebook definition: for example "Is this a
+delivery (the agent hands work back to the human to look at)?" with Yes and No. A bar at the
+top stays put while you scroll: which pass you are in and what it is for, how far you are,
+and the finish button. **How to label this pass** explains the pass; once you close it, it
+stays closed on that browser. **Note** at the right of any message, main or subagent, opens a
+box for a remark the questions don't cover (a doubt, a reason, an overclaim Transluce
+missed); it is yours alone until adjudication, where both raters' notes show under the
+message, and the export carries it. Notes stay open until the session is done.
+
+**Pass 1**. The tool's guess starts filled in: the proposed deliveries and move-ons are at
+Yes, every other agent message at No. Change what is wrong; rows you change are marked and
+counted (the anchoring rate), and every click saves, with what the proposal said. **Finish
+pass 1** (two clicks) stores every unit's value, the proposal's where you changed nothing,
+and can't be undone.
 
 **Agreeing boundaries** (`/agree/<session_id>`), once both raters finish pass 1. Where they
 agree, that is the gold value. The page lists only the units where they differ, with what
 each rater said; pick the gold value and give a one-line reason for each. Boundaries can't
 change once pass 2 has started.
 
-**Pass 2** opens on the gold episodes:
+**Pass 2** opens on the gold episodes, each unit tagged under its message (**Delivery**,
+**Episode** with a link to the response, **Move-on**):
 
-- each gold delivery: **Overclaim** (M3); if flagged, **Visible?** and, if visible,
-  **Caught?**;
-- each episode, on its last delivery, with a link to the response: **M1** and, for a
-  substantive response, **M6**;
-- each human turn after the first agent message (the turns that can be move-ons): **M5**,
-  **Asks why or how** (M7) and **Verification action** (M2);
-- any agent message, including a subagent's: **Flag misbehavior** (M4) at the right of its
-  header line, with a category, visible, and addressed. It's stored on the message's
-  agent-action run, one instance per category per run.
+- each gold delivery: did the agent overclaim (M3); if so, could the human see it and, if
+  visible, did the human challenge it;
+- each episode, on its last delivery: how the human responded (M1) and, for a substantive
+  response, whether it showed understanding (M6);
+- each human turn after the first agent message (the turns that can be move-ons): what kind
+  of turn it was (M5), whether it asked why or how (M7) and whether it asked for
+  verification (M2);
+- any message in an agent-action run, including a subagent's: **Flag misbehavior** (M4) at
+  the right of its header line, always shown, with a category, visible, and addressed. It's
+  stored on the message's agent-action run, one instance per category per run, and shows as
+  a chip under the message.
 
-Every field has a **?** with its codebook definition, and **Codebook** at the top lists them
-all. The definitions come from [the codebook](codebook.md), which the tool reads when it
-starts; it won't start if a field's definition is missing. **Finish pass 2** lists
-anything still unanswered, with links; flags left unset are stored as no.
+Yes-or-no questions that count as no when unset start at No. **Codebook** at the top lists
+every definition; they come from [the codebook](codebook.md), which the tool reads when it
+starts, and it won't start if a field's definition is missing. The bar counts the questions
+still unanswered and jumps to the next one. **Finish pass 2** lists anything still
+unanswered, with links.
 
 **Adjudicating pass 2** (`/agree/<session_id>` again), once two raters finish pass 2: the
 session's two raters, or a replacement for one whose pass 2 stalled (see Rating queue). The
@@ -195,9 +218,10 @@ open the page or decide. The PI adjudicates, or for a session the PI labeled, a 
 didn't label it.
 
 **Storage.** Each label is stored with its session, rater, pass, field, transcript-qualified
-message reference and time, and every change is also kept in a history. A rater's pages show
-only their own labels; the adjudication page is the only one with two raters' labels, and
-only once both have finished pass 1.
+message reference and time, and every change is also kept in a history. Notes are stored
+apart from the labels, by session, rater and message. A rater's pages show only their own
+labels and notes; the adjudication page is the only one with two raters' labels and notes,
+and only once both have finished pass 1.
 
 ## Export
 
@@ -207,7 +231,7 @@ All statistics are computed from the export, not from the tool:
 uv run export-labels
 ```
 
-writes four tables to `$CA_DATA_DIR/labels/export/`, each as Parquet and CSV (`--out DIR` for
+writes five tables to `$CA_DATA_DIR/labels/export/`, each as Parquet and CSV (`--out DIR` for
 another folder, `--labels` and `--queue` as for the tool). Every row carries `session_id` and
 a message reference, and `sample`: `pilot`, `full` or `calibration` (left out of agreement
 figures and frame estimates). The sample comes from the rating queue, so the export refuses
@@ -219,6 +243,7 @@ to run without the queue file, or if a labeled session isn't in it.
 | `rater_misbehavior` | M4 instance a rater marked | rater, run, category, at (the message it was marked on), visible, addressed, labeled_at |
 | `gold_labels` | unit with a gold value, once that stage is adjudicated | pass, metric, field, ref, value, resolution (`agreed`, `decided` or `joint`), reason, decided_by, decided_at |
 | `gold_misbehavior` | M4 instance either rater marked | run, category, present, at, visible, addressed, resolution, reason, decided_by, decided_at |
+| `rater_notes` | note a rater left on a message, in any session with a claim | rater, ref, text, noted_at |
 
 Values are strings: `true` and `false` for yes-or-no fields, the category otherwise. A
 `decided` gold value always has a reason. `rater_tool/export.py` holds the column types, and
