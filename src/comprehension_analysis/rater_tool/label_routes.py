@@ -4,11 +4,14 @@ adjudicating it (boundaries, then pass 2).
 Who the rater is comes from `rater_of(request)`: the `--rater` name when the tool runs on your
 own machine, and the signed-in contributor once it's hosted (#74). Without a rater the routes
 refuse, and the viewer and calibration pick work as before.
+
+Each request that writes does its reading and writing in one transaction (`store.atomic`):
+when the tool is hosted, copies of it run side by side, and a request that loses a race to
+another one's write on the same session runs again and sees that write (labels.py).
 """
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -86,7 +89,6 @@ def add_labeling_routes(
 ) -> None:
     """The labeling routes. `findings` gives Transluce's overselling finding on a session,
     shown on its labeling page (#99)."""
-    lock = threading.Lock()
 
     def queue() -> RatingQueue:
         return load_queue(queue_path) if queue_path.exists() else RatingQueue((), ())
@@ -100,7 +102,7 @@ def add_labeling_routes(
     def labeling(session_id: str) -> SessionLabeling:
         rows = session_rows(session_id)
         session = SessionLabeling(store, session_id, rows, session_units(rows))
-        session.settle()
+        store.atomic(session.settle)
         return session
 
     def has_active_claim(session_id: str, name: str) -> bool:
@@ -160,8 +162,7 @@ def add_labeling_routes(
     @app.post("/queue/next")
     def take_next(request: Request):
         name = rater(request)
-        with lock:
-            session_id = next_session(queue(), store, name, available)
+        session_id = next_session(queue(), store, name, available)
         if session_id is None:
             return RedirectResponse("/queue?none=1", status_code=303)
         return RedirectResponse(f"/label/{session_id}", status_code=303)
@@ -171,11 +172,10 @@ def add_labeling_routes(
         name = rater(request)
         if not available(session_id):
             raise HTTPException(404, "Session not converted: see docs/rater-tool.md")
-        with lock:
-            try:
-                claim_calibration(queue(), store, session_id, name)
-            except ValueError as error:
-                raise HTTPException(404, str(error)) from error
+        try:
+            claim_calibration(queue(), store, session_id, name)
+        except ValueError as error:
+            raise HTTPException(404, str(error)) from error
         return RedirectResponse(f"/label/{session_id}", status_code=303)
 
     @app.get("/label/{session_id}", response_class=HTMLResponse)
@@ -207,7 +207,8 @@ def add_labeling_routes(
     @app.post("/label/{session_id}")
     def save_label(session_id: str, body: LabelRequest, request: Request) -> dict:
         name = rater(request)
-        with lock:
+
+        def save() -> dict:
             session = labeling(session_id)
             session_stage = stage(session, name)
             wanted = IN_PASS1 if body.field in PASS1_NAMES else IN_PASS2
@@ -225,14 +226,17 @@ def add_labeling_routes(
                 session.set_pass2(name, body.field, body.ref, body.value)
             except LabelError as error:
                 raise HTTPException(422, str(error)) from error
-        return {}
+            return {}
+
+        return store.atomic(save)
 
     @app.post("/label/{session_id}/note")
     def note(session_id: str, body: NoteRequest, request: Request) -> dict:
         """A rater's note on a message: free text beside the labels, kept until the session
         is done. Empty text removes it."""
         name = rater(request)
-        with lock:
+
+        def save() -> dict:
             session = labeling(session_id)
             session_stage = stage(session, name)
             if session_stage in (UNCLAIMED, RELEASED, DONE):
@@ -243,12 +247,15 @@ def add_labeling_routes(
                 session.set_note(name, body.ref, body.text)
             except LabelError as error:
                 raise HTTPException(422, str(error)) from error
-        return {}
+            return {}
+
+        return store.atomic(save)
 
     @app.post("/label/{session_id}/finish")
     def finish(session_id: str, body: FinishRequest, request: Request) -> dict:
         name = rater(request)
-        with lock:
+
+        def finish_pass() -> dict:
             session = labeling(session_id)
             session_stage = stage(session, name)
             wanted = {PASS1: IN_PASS1, PASS2: IN_PASS2}.get(body.pass_)
@@ -260,6 +267,8 @@ def add_labeling_routes(
                 session.finish_pass1(name)
                 return {"missing": []}
             return {"missing": session.finish_pass2(name)}
+
+        return store.atomic(finish_pass)
 
     def adjudicator(session: SessionLabeling, name: str) -> RatingQueue:
         """The rating queue, once `name` may adjudicate the session. Whether a session is
@@ -297,7 +306,8 @@ def add_labeling_routes(
     @app.post("/agree/{session_id}")
     def decide(session_id: str, body: DecideRequest, request: Request) -> dict:
         name = rater(request)
-        with lock:
+
+        def decide_unit() -> dict:
             session = labeling(session_id)
             adjudicator(session, name)
             try:
@@ -315,3 +325,5 @@ def add_labeling_routes(
             except LabelError as error:
                 raise HTTPException(422, str(error)) from error
             return {"undecided": len(session.pass2_undecided()), "reload": before != after}
+
+        return store.atomic(decide_unit)

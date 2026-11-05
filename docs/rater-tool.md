@@ -143,8 +143,8 @@ takes the session for pass 2 only, on the agreed boundaries; the released rater'
 counts, and their unfinished pass 2 isn't used. The queue page shows when each claim would be
 released.
 Checking a session's raters and claiming it happen in one database transaction, so copies of
-the tool sharing a label file can't give a session a third rater. The page lists your
-sessions and their stage, and the calibration sessions.
+the tool sharing a database can't give a session a third rater (see Storage). The page lists
+your sessions and their stage, and the calibration sessions.
 
 The queue file has a `session_id` column in queue order, a `calibration` column (true for
 the 5 calibration sessions, which the queue never serves), and an optional `sample` column:
@@ -223,6 +223,15 @@ apart from the labels, by session, rater and message. A rater's pages show only 
 labels and notes; the adjudication page is the only one with two raters' labels and notes,
 and only once both have finished pass 1.
 
+On your own machine the labels are in a SQLite file; the hosted tool keeps them in Aurora
+DSQL (below), and the same code runs on both. Each request that writes reads and writes in
+one transaction, and every write to a session also bumps that session's row in a small
+`session_guard` table. DSQL takes no locks: it fails a transaction at commit when another
+committed a write to a row it also wrote. So when two copies of the tool change one session
+at once (two raters taking its last place, a claim and a finished pass), both bump its guard
+row, one commit fails, and that request runs again from the start and sees the other's
+write. SQLite gets the same result by letting one writing transaction run at a time.
+
 ## Export
 
 All statistics are computed from the export, not from the tool:
@@ -232,7 +241,9 @@ uv run export-labels
 ```
 
 writes five tables to `$CA_DATA_DIR/labels/export/`, each as Parquet and CSV (`--out DIR` for
-another folder, `--labels` and `--queue` as for the tool). Every row carries `session_id` and
+another folder, `--labels` and `--queue` as for the tool; `--db dsql://ENDPOINT?user=admin`
+reads the hosted tool's database, with AWS credentials that may connect as its admin). Every
+row carries `session_id` and
 a message reference, and `sample`: `pilot`, `full` or `calibration` (left out of agreement
 figures and frame estimates). The sample comes from the rating queue, so the export refuses
 to run without the queue file, or if a labeled session isn't in it.
@@ -251,64 +262,23 @@ a test pins them.
 
 ## Hosting
 
-The hosted tool, `rater-tool-server`, is the same app for every contributor at once, on one
-small server with its own disk. Raters sign in with Hugging Face instead of `--rater`; only
-members of the Readback organization on Hugging Face get in, and their Hugging Face username
-is their rater name. Every page needs sign-in, since transcripts are private data, and the
-PI's calibration pick stays on the PI's own machine.
+The hosted tool, `rater-tool-server`, is the same app for every contributor at once. It runs
+on AWS Lambda behind a function URL, keeps the labels in Aurora DSQL, and reads the pilot's
+session files from a private S3 bucket when it starts (`deploy/aws.yaml` sets all of this
+up). Raters sign in with Hugging Face instead of `--rater`; only members of the Readback
+organization on Hugging Face get in, and their Hugging Face username is their rater name.
+Every page needs sign-in, since transcripts are private data, and the PI's calibration pick
+stays on the PI's own machine.
 
-**Why a server, not a Hugging Face Space.** #74 planned a Space with its paid persistent disk
-at `/data`, or a small server if `/data` turned out to be a network mount. Hugging Face has
-since retired persistent disks for Spaces: new Spaces get storage buckets instead, which are
-mounted from object storage. A write to a bucket mount is uploaded seconds after it's made (a
-crash before that loses it), and locks aren't shared between copies, so SQLite isn't safe on
-it. That's the case #74 says to use a server for. The steps below use Fly.io: one machine with
-a volume, its own disk, for about $3.50 a month.
+The function keeps nothing: the labels are in the database, so a redeploy, a second copy (Lambda
+starts more when raters overlap) or a new machine can't lose them, and the database keeps
+concurrent writes apart (Storage, above). AWS Backup backs up the database every hour and keeps
+each backup 35 days; a restore makes a new cluster. Backups have no point-in-time restore, but
+`label_history` keeps every change to a label. Both DSQL and Lambda cost nothing while idle;
+the pilot should stay within or near DSQL's free tier.
 
-### What it checks before serving
-
-- **The disk.** The label database is `labels.sqlite` on the server's disk, mounted at
-  `/data` (`CA_STORAGE`). The tool won't start if `/data` is missing or isn't a mounted disk,
-  rather than create an empty database where a restart would lose it.
-- **One writer.** It holds an exclusive lock on `/data/rater-tool.lock` while it runs; a second
-  copy waits for it, then gives up. Fly attaches a volume to one machine only, so a deploy
-  stops the old copy before starting the new one.
-- **SQLite's locking.** Before serving, it opens a scratch database on the disk in WAL mode,
-  checks that a second process can't write while one holds the write lock, and runs four
-  rater processes claiming and labeling at once: every session must end with exactly two
-  raters, never a third, and every claim and label must be there. `rater-tool-check-storage
-  DIR` runs a longer version (8 raters, 120 sessions) on any folder.
-- **The sessions.** It downloads the pilot pack from the private dataset, checks every file
-  against the pack's manifest, and checks that every queue session opens with the judge
-  collection's message references (below).
-- **The database.** No database and no backups is a first start: it makes a new database. No
-  database but backups is a lost disk, or a second server that mustn't write: it refuses, and
-  says which backup to restore.
-
-### Backups and restoring
-
-Every 10 minutes (`CA_BACKUP_MINUTES`), and once more when it stops, the tool snapshots the
-database with SQLite's backup API (never a copy of the live file), checks the snapshot, and
-uploads it to the private dataset as `backups/labels-<UTC time>.sqlite` if the labels
-changed. It checks the dataset is private before every upload. `/status` shows the last
-backup to signed-in raters.
-
-To restore on the server, set `CA_RESTORE` to a backup's name (`fly secrets set
-CA_RESTORE=labels-….sqlite`, which restarts it). On that start it checks the backup, keeps the
-database it replaces beside it (`labels.sqlite.replaced-<time>`, with its WAL), and puts the
-backup in its place, once per name. To read the labels on your own machine (to export them),
-restore a copy there:
-
-```sh
-uv run rater-tool-restore --repo ORG/rater-tool-data --list
-uv run rater-tool-restore --repo ORG/rater-tool-data --to ~/labels-copy/labels.sqlite
-uv run export-labels --labels ~/labels-copy/labels.sqlite --out ~/labels-copy/export
-```
-
-`rater-tool-restore` takes the latest backup unless `--backup NAME`, refuses to replace a
-database without `--force` (and keeps the replaced one), and won't run while a copy of the
-tool is writing there. Adjudicated exports are committed to git as the reviewable record; the
-database never is, since it holds every rater's labels and can't be merged.
+At start the tool opens the database (refusing if its tables are missing), downloads the pack
+and checks every file against its manifest, and checks that every queue session is in it.
 
 ### Load the pilot
 
@@ -317,53 +287,86 @@ export-transluce` done):
 
 ```sh
 uv run load-pilot
-hf auth login
-hf upload ORG/rater-tool-data PACK_FOLDER pack --repo-type dataset --private
 ```
 
-`load-pilot` checks every session in the queue and packs them, with their part of the
-Transluce export, into the folder it names (`$CA_DATA_DIR/pilot-pack/`); it reports problems
-by queue row, never by session ID. A session passes when it was converted by the current
-converter, the tool can work out its units and its delivery proposal, and its message
-references are the judge collection's: `--docent` uploads each transcript in the order it
-first appears, one message per row, so the tool's `main:3` is a judge's `T0B3` and
+checks every session in the queue and packs them, with their part of the Transluce export,
+into the folder it names (`$CA_DATA_DIR/pilot-pack/`); it reports problems by queue row, never
+by session ID. A session passes when it was converted by the current converter, the tool can
+work out its units and its delivery proposal, finishing its pass 1 fits in one DSQL
+transaction (at most 900 pass-1 questions; DSQL allows 3,000 rows per transaction), and its
+message references are the judge collection's: `--docent` uploads each transcript in the
+order it first appears, one message per row, so the tool's `main:3` is a judge's `T0B3` and
 `subagent-1:2` is `T1B2` (`docent_runs.block_refs`). The check builds each session's Docent
-run as `--docent` does and compares them message by message. `hf upload` makes the dataset
-private if it doesn't exist yet; check that it is.
+run as `--docent` does and compares them message by message.
 
-### Set up the server (once)
+### Set up AWS (once)
 
-Someone with the accounts does this. Secrets are typed into Fly and Hugging Face directly,
-never into chat, issues or files.
+Someone with access to the AWS account and the AWS CLI does this. Secrets are typed into AWS
+and Hugging Face directly, never into chat, issues or files.
 
-1. **Hugging Face.** In the organization, the private dataset `rater-tool-data` (made by the
-   upload above) holds the pack and the backups. Create a fine-grained token that can write
-   to that dataset only. Create an OAuth app (Settings, Connected Apps): redirect URL
-   `https://APP.fly.dev/login/callback`, scopes `openid profile read-memberships`. An app
-   owned by an organization needs a paid plan; one owned by a person works the same.
-2. **Fly.io** (an account with a card on file, and `flyctl`). Put the app's name, its URL,
-   the organization and the dataset in `deploy/fly.toml`, then:
+1. **The image.** Make a repository for it in ECR, then build the image and push it (on an
+   Apple silicon Mac it builds for arm64, the template's default):
 
    ```sh
-   fly apps create APP
-   fly volumes create rater_data --app APP --region sjc --size 1
-   fly secrets set --app APP HF_TOKEN=… OAUTH_CLIENT_ID=… OAUTH_CLIENT_SECRET=…
-   fly deploy --config deploy/fly.toml --dockerfile deploy/Dockerfile --ha=false
+   aws ecr create-repository --repository-name rater-tool
+   aws ecr get-login-password | docker login --username AWS --password-stdin ACCOUNT.dkr.ecr.REGION.amazonaws.com
+   docker build --platform linux/arm64 --provenance=false -f deploy/Dockerfile -t ACCOUNT.dkr.ecr.REGION.amazonaws.com/rater-tool:1 .
+   docker push ACCOUNT.dkr.ecr.REGION.amazonaws.com/rater-tool:1
    ```
 
-   `--ha=false` matters: a second machine would get a second volume and a second database.
-   `fly scale count 1 --app APP` keeps it at one. `fly logs --app APP` shows the start-up
-   checks and `Serving 50 sessions`.
+2. **The stack.** It makes the DSQL cluster (with deletion protection), the bucket, the
+   function and its URL, and the hourly backup plan:
 
-Any other host with a local disk works the same way: build `deploy/Dockerfile` from the
-repository root, mount the disk at `/data`, run one container, and set the variables listed
-in `server.py`. Not a network mount: run `rater-tool-check-storage` there first.
+   ```sh
+   aws cloudformation deploy --template-file deploy/aws.yaml --stack-name rater-tool \
+     --capabilities CAPABILITY_IAM --parameter-overrides \
+     ImageUri=ACCOUNT.dkr.ecr.REGION.amazonaws.com/rater-tool:1 AllowedOrg=HF_ORG
+   aws cloudformation describe-stacks --stack-name rater-tool --query "Stacks[0].Outputs"
+   ```
+
+   The outputs give `FunctionUrl`, `ClusterEndpoint`, `FunctionRoleArn` and `PackBucket`.
+
+3. **The database.** With AWS credentials that may connect to the cluster as admin
+   (`dsql:DbConnectAdmin`):
+
+   ```sh
+   uv run rater-tool-db-setup CLUSTER_ENDPOINT --app-role-arn FUNCTION_ROLE_ARN
+   uv run rater-tool-check-db "dsql://CLUSTER_ENDPOINT?user=admin"
+   ```
+
+   The setup makes the tables (one schema change per transaction, as DSQL requires) and a
+   database role, `rater_tool_app`, for the function's IAM role, which may read and write
+   the tables and nothing more. The check (`db_check.py`) says whether `ON CONFLICT ... DO
+   UPDATE` works on DSQL (the store doesn't rely on it), runs the claim race with and without
+   the session guard (without it, the session should end with 3 raters; with it, 2), and
+   runs 4 raters claiming and labeling at once; it works on sessions of its own and deletes
+   them.
+
+4. **The sessions.** Upload the pack: `aws s3 sync PACK_FOLDER s3://PACK_BUCKET/pack/`.
+
+5. **Sign-in.** On Hugging Face (Settings, Connected Apps), create an OAuth app with the
+   redirect URL `FUNCTION_URL` + `login/callback` and the scopes `openid profile
+   read-memberships`, then deploy the stack again with its ID and secret:
+
+   ```sh
+   aws cloudformation deploy --template-file deploy/aws.yaml --stack-name rater-tool \
+     --capabilities CAPABILITY_IAM --parameter-overrides \
+     ImageUri=ACCOUNT.dkr.ecr.REGION.amazonaws.com/rater-tool:1 AllowedOrg=HF_ORG \
+     OAuthClientId=… OAuthClientSecret=…
+   ```
+
+To update the tool, push a new image tag and deploy with it. `aws logs tail
+/aws/lambda/FUNCTION_NAME` shows the start-up checks and `Serving 50 queue sessions`.
 
 ### Dry run
 
-1. A contributor opens `https://APP.fly.dev/`, signs in, clicks **Next session**, labels a
-   message, and finishes pass 1.
-2. Once `/status` shows a backup from after that, restore it and export it on your own machine
-   (above): the session's labels are in `rater_labels`. That's the restore tested once.
-3. Put the database back as it was before the dry run: `fly secrets set --app APP
-   CA_RESTORE=<the first backup's name>`. The dry run's database is kept beside it.
+1. A contributor opens the function URL, signs in, clicks **Next session**, labels a message,
+   and finishes pass 1.
+2. On your own machine, `uv run export-labels --db "dsql://CLUSTER_ENDPOINT?user=admin"`: the
+   session's labels are in `rater_labels`. Adjudicated exports are committed to git as the
+   reviewable record; the database never is.
+3. In AWS Backup, check that a backup job of the cluster has completed. Restore one once, to
+   a new cluster, and export from it the same way.
+4. If the dry run's labels shouldn't count, remove its session before labeling starts:
+   `uv run rater-tool-check-db "dsql://CLUSTER_ENDPOINT?user=admin" --remove-session
+   SESSION_ID` (the ID is in the labeling page's address), and it goes back to the queue.

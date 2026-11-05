@@ -1,4 +1,4 @@
-"""Label storage: one SQLite file with the data, outside git (`$CA_DATA_DIR/labels/`).
+"""Label storage.
 
 Every label is stored with its session, rater, pass, field, transcript-qualified message
 reference and the time it was given; every change is also appended to a history. Labels are
@@ -9,21 +9,38 @@ rater took which session from the rating queue, and whether a claim is for pass 
 rater replacing one whose pass 2 stalled); a session's pass 2 opening time starts that pass's
 week. Notes are a rater's free-text remarks on messages, apart from the labels: adjudication
 shows both raters' notes, and the export carries them. The export (export.py) reads everything.
+
+The tables are in a SQLite file outside git on your own machine (`$CA_DATA_DIR/labels/`), or
+in Aurora DSQL when the tool is hosted (database.py). Every transaction that writes a session's
+data also bumps that session's row in `session_guard`. DSQL takes no locks: at commit it fails
+a transaction that wrote a row another transaction also wrote, so two transactions that both
+change one session (two raters claiming its last place at once, say, or a claim and a finished
+pass) can't both commit from what they read before the other's write. The one that fails is
+run again from the start, reads included (`atomic`), and sees the other's write. SQLite gets
+the same result by taking its write lock at the start of each writing transaction.
 """
 
 from __future__ import annotations
 
 import json
-import sqlite3
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+import logging
+import random
+import time
+from collections.abc import Callable, Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS labels (
+from comprehension_analysis.rater_tool.database import SQLiteEngine, open_engine
+
+log = logging.getLogger(__name__)
+T = TypeVar("T")
+ATTEMPTS = 10  # tries of a transaction that keeps losing to concurrent writes
+
+# One statement per table: DSQL makes one schema change per transaction.
+TABLES = [
+    """CREATE TABLE IF NOT EXISTS labels (
     session_id TEXT NOT NULL,
     rater TEXT NOT NULL,
     pass INTEGER NOT NULL,
@@ -33,8 +50,8 @@ CREATE TABLE IF NOT EXISTS labels (
     proposed TEXT,
     labeled_at TEXT NOT NULL,
     PRIMARY KEY (session_id, rater, field, ref)
-);
-CREATE TABLE IF NOT EXISTS label_history (
+)""",
+    """CREATE TABLE IF NOT EXISTS label_history (
     session_id TEXT NOT NULL,
     rater TEXT NOT NULL,
     pass INTEGER NOT NULL,
@@ -43,35 +60,35 @@ CREATE TABLE IF NOT EXISTS label_history (
     value TEXT,
     proposed TEXT,
     labeled_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS passes (
+)""",
+    """CREATE TABLE IF NOT EXISTS passes (
     session_id TEXT NOT NULL,
     rater TEXT NOT NULL,
     pass INTEGER NOT NULL,
     finished_at TEXT NOT NULL,
     PRIMARY KEY (session_id, rater, pass)
-);
-CREATE TABLE IF NOT EXISTS claims (
+)""",
+    """CREATE TABLE IF NOT EXISTS claims (
     session_id TEXT NOT NULL,
     rater TEXT NOT NULL,
     claimed_at TEXT NOT NULL,
     joint INTEGER NOT NULL DEFAULT 0,
     pass2_only INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (session_id, rater)
-);
-CREATE TABLE IF NOT EXISTS pass2_open (
+)""",
+    """CREATE TABLE IF NOT EXISTS pass2_open (
     session_id TEXT PRIMARY KEY,
     opened_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS notes (
+)""",
+    """CREATE TABLE IF NOT EXISTS notes (
     session_id TEXT NOT NULL,
     rater TEXT NOT NULL,
     ref TEXT NOT NULL,
     text TEXT NOT NULL,
     noted_at TEXT NOT NULL,
     PRIMARY KEY (session_id, rater, ref)
-);
-CREATE TABLE IF NOT EXISTS gold (
+)""",
+    """CREATE TABLE IF NOT EXISTS gold (
     session_id TEXT NOT NULL,
     field TEXT NOT NULL,
     ref TEXT NOT NULL,
@@ -80,8 +97,13 @@ CREATE TABLE IF NOT EXISTS gold (
     decided_by TEXT NOT NULL,
     decided_at TEXT NOT NULL,
     PRIMARY KEY (session_id, field, ref)
-);
-"""
+)""",
+    """CREATE TABLE IF NOT EXISTS session_guard (
+    session_id TEXT PRIMARY KEY,
+    version INTEGER NOT NULL
+)""",
+]
+
 
 AGREED = "agreed"  # decided_by for a gold value both raters gave
 CLAIM_COLUMNS = "session_id, rater, claimed_at, joint, pass2_only"
@@ -132,42 +154,53 @@ def utc_now() -> datetime:
 
 
 class LabelStore:
-    def __init__(self, path: Path, now: Callable[[], datetime] = utc_now):
-        self.path = path
+    """The labels, on a SQLite file's `path` or an engine from database.py. `guard=False`
+    leaves out the session guard; only the database check uses it, to show the race it
+    prevents."""
+
+    def __init__(self, where, now: Callable[[], datetime] = utc_now, *, guard: bool = True):
+        self.engine = where if hasattr(where, "connect") else open_engine(where)
+        self.path = self.engine.path if isinstance(self.engine, SQLiteEngine) else None
         self.now = now
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with self._db() as db:
-            db.executescript(SCHEMA)
-            columns = {row[1] for row in db.execute("PRAGMA table_info(claims)")}
-            if "pass2_only" not in columns:  # a label file from before pass 2 releases
-                db.execute("ALTER TABLE claims ADD COLUMN pass2_only INTEGER NOT NULL DEFAULT 0")
+        self.guard = guard
+        self.retries = 0  # transactions run again after losing to a concurrent write
+        self.engine.prepare(TABLES, _migrate)
 
-    @contextmanager
-    def _db(self) -> Iterator[sqlite3.Connection]:
-        db = sqlite3.connect(self.path, timeout=30)
-        try:
-            db.execute("PRAGMA journal_mode=WAL")
-            with db:
-                yield db
-        finally:
-            db.close()
+    # Transactions
 
-    @contextmanager
-    def _write(self) -> Iterator[sqlite3.Connection]:
-        """A transaction that takes the write lock before reading, so a check and the write
-        that depends on it can't interleave with another process's writes."""
-        db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
-        try:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute("BEGIN IMMEDIATE")
+    def atomic(self, work: Callable[[], T]) -> T:
+        """Run `work` in one writing transaction: every store call inside it reads and writes
+        through that transaction. If DSQL refuses the commit because another transaction wrote
+        the same session first, `work` runs again from the start, so it must only read and
+        write through the store (and raise to change nothing)."""
+        return self._run(lambda tx: work(), write=True)
+
+    def _run(self, work: Callable[[_Transaction], T], *, write: bool = False) -> T:
+        current = _CURRENT.get()
+        if current is not None and current.store is self:
+            return work(current)  # part of the transaction already running
+        for attempt in range(1, ATTEMPTS + 1):
+            db = self.engine.connect()
+            transaction = _Transaction(self, db)
+            token = _CURRENT.set(transaction)
+            reusable = False
             try:
-                yield db
-            except BaseException:
-                db.execute("ROLLBACK")
-                raise
-            db.execute("COMMIT")
-        finally:
-            db.close()
+                self.engine.begin(db, write)
+                result = work(transaction)
+                self.engine.commit(db)
+                reusable = True
+                return result
+            except BaseException as error:
+                reusable = _rolled_back(self.engine, db)
+                if not self.engine.is_conflict(error) or attempt == ATTEMPTS:
+                    raise
+                self.retries += 1
+                log.info("Label store: a concurrent write won; trying again (%d)", attempt)
+            finally:
+                _CURRENT.reset(token)
+                self.engine.release(db, reusable)
+            time.sleep(random.uniform(0, min(0.5, 0.005 * 2**attempt)))
+        raise AssertionError("unreachable")
 
     def _stamp(self, when: datetime | None = None) -> str:
         # Fixed width, so stored times compare as text in SQL.
@@ -187,26 +220,31 @@ class LabelStore:
     ) -> None:
         stamp = self._stamp()
         row = (session_id, rater, pass_, field, ref, _dump(value), _dump(proposed), stamp)
-        with self._db() as db:
-            db.execute(
-                "INSERT INTO labels VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT "
-                "(session_id, rater, field, ref) DO UPDATE SET pass = excluded.pass, "
-                "value = excluded.value, proposed = excluded.proposed, "
-                "labeled_at = excluded.labeled_at",
-                row,
+
+        def write(tx: _Transaction) -> None:
+            tx.touch(session_id)
+            tx.put(
+                "labels",
+                {"session_id": session_id, "rater": rater, "field": field, "ref": ref},
+                {"pass": pass_, "value": row[5], "proposed": row[6], "labeled_at": stamp},
             )
-            db.execute("INSERT INTO label_history VALUES (?, ?, ?, ?, ?, ?, ?, ?)", row)
+            tx.execute("INSERT INTO label_history VALUES (?, ?, ?, ?, ?, ?, ?, ?)", row)
+
+        self._run(write, write=True)
 
     def clear_label(self, session_id: str, rater: str, pass_: int, field: str, ref: str) -> None:
-        with self._db() as db:
-            db.execute(
+        def write(tx: _Transaction) -> None:
+            tx.touch(session_id)
+            tx.execute(
                 "DELETE FROM labels WHERE session_id = ? AND rater = ? AND field = ? AND ref = ?",
                 (session_id, rater, field, ref),
             )
-            db.execute(
+            tx.execute(
                 "INSERT INTO label_history VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)",
                 (session_id, rater, pass_, field, ref, self._stamp()),
             )
+
+        self._run(write, write=True)
 
     def labels(self, session_id: str, rater: str, pass_: int | None = None) -> dict:
         """One rater's labels on a session, by (field, ref)."""
@@ -215,52 +253,43 @@ class LabelStore:
         if pass_ is not None:
             query += " AND pass = ?"
             params += (pass_,)
-        with self._db() as db:
-            rows = db.execute(query, params).fetchall()
+        rows = self._run(lambda tx: tx.all(query, params))
         return {(row[3], row[4]): _label(row) for row in rows}
 
     def has_pass_labels(self, session_id: str, pass_: int) -> bool:
         """Whether any rater has a label from this pass on the session."""
-        with self._db() as db:
-            return (
-                db.execute(
-                    "SELECT 1 FROM labels WHERE session_id = ? AND pass = ? LIMIT 1",
-                    (session_id, pass_),
-                ).fetchone()
-                is not None
-            )
+        query = "SELECT 1 FROM labels WHERE session_id = ? AND pass = ? LIMIT 1"
+        return self._run(lambda tx: tx.one(query, (session_id, pass_))) is not None
 
     def has_labels(self, session_id: str, rater: str) -> bool:
-        with self._db() as db:
-            return (
-                db.execute(
-                    "SELECT 1 FROM labels WHERE session_id = ? AND rater = ? LIMIT 1",
-                    (session_id, rater),
-                ).fetchone()
-                is not None
-            )
+        query = "SELECT 1 FROM labels WHERE session_id = ? AND rater = ? LIMIT 1"
+        return self._run(lambda tx: tx.one(query, (session_id, rater))) is not None
 
     # Passes
 
     def finish(self, session_id: str, rater: str, pass_: int) -> None:
-        with self._db() as db:
-            db.execute(
-                "INSERT OR IGNORE INTO passes VALUES (?, ?, ?, ?)",
-                (session_id, rater, pass_, self._stamp()),
+        """Record a finished pass, once. It changes which claims count as active, so it takes
+        the session's guard like a claim."""
+
+        def write(tx: _Transaction) -> None:
+            tx.touch(session_id)
+            tx.add_missing(
+                "passes",
+                {"session_id": session_id, "rater": rater, "pass": pass_},
+                {"finished_at": self._stamp()},
             )
+
+        self._run(write, write=True)
 
     def finished(self, session_id: str, rater: str, pass_: int) -> bool:
         return rater in self.finished_raters(session_id, pass_)
 
     def finished_raters(self, session_id: str, pass_: int) -> list[str]:
         """Raters who finished a pass on a session, first to finish first."""
-        with self._db() as db:
-            rows = db.execute(
-                "SELECT rater FROM passes WHERE session_id = ? AND pass = ? "
-                "ORDER BY finished_at, rater",
-                (session_id, pass_),
-            ).fetchall()
-        return [row[0] for row in rows]
+        query = (
+            "SELECT rater FROM passes WHERE session_id = ? AND pass = ? ORDER BY finished_at, rater"
+        )
+        return [row[0] for row in self._run(lambda tx: tx.all(query, (session_id, pass_)))]
 
     # Claims
 
@@ -274,54 +303,64 @@ class LabelStore:
         available: Callable[[str], bool],
     ) -> str | None:
         """Claim the first session the rater has never claimed or labeled and that has fewer
-        than `limit` active claims (see claim_deadline), all in one write transaction. Once a
-        session's pass 2 is open, the claim is for pass 2 only. Returns it, or None."""
-        now = self.now()
-        with self._write() as db:
+        than `limit` active claims (see claim_deadline), in one transaction that takes the
+        claimed session's guard: if another claim on it commits first, this one is retried and
+        counts it. Once a session's pass 2 is open, the claim is for pass 2 only. Returns it,
+        or None."""
+        session_ids = list(session_ids)
+
+        def claim(tx: _Transaction) -> str | None:
+            now = self.now()
             for session_id in session_ids:
                 if not available(session_id):
                     continue
                 mine = (session_id, rater)
-                if (
-                    db.execute(
-                        "SELECT 1 FROM claims WHERE session_id = ? AND rater = ?", mine
-                    ).fetchone()
-                    or db.execute(
-                        "SELECT 1 FROM labels WHERE session_id = ? AND rater = ? LIMIT 1", mine
-                    ).fetchone()
+                if tx.one("SELECT 1 FROM claims WHERE session_id = ? AND rater = ?", mine) or (
+                    tx.one("SELECT 1 FROM labels WHERE session_id = ? AND rater = ? LIMIT 1", mine)
                 ):
                     continue
-                finished = _finished(db, session_id)
-                opened = _opened(db, session_id)
+                finished = _finished(tx, session_id)
+                opened = _opened(tx, session_id)
+                rows = tx.all(
+                    f"SELECT {CLAIM_COLUMNS} FROM claims WHERE session_id = ?", (session_id,)
+                )
                 active = sum(
-                    claim_is_active(_claim(row), finished, opened, now, window)
-                    for row in db.execute(
-                        f"SELECT {CLAIM_COLUMNS} FROM claims WHERE session_id = ?", (session_id,)
-                    )
+                    claim_is_active(_claim(row), finished, opened, now, window) for row in rows
                 )
                 if active >= limit:
                     continue
-                db.execute(
+                if self._after_count is not None:
+                    self._after_count()
+                tx.touch(session_id)
+                tx.execute(
                     "INSERT INTO claims VALUES (?, ?, ?, 0, ?)",
                     (session_id, rater, self._stamp(), int(opened is not None)),
                 )
                 return session_id
-        return None
+            return None
+
+        return self._run(claim, write=True)
+
+    _after_count: Callable[[], None] | None = None  # the database check pauses here
 
     def claim_joint(self, session_id: str, rater: str) -> str:
         """Start a session labeled jointly, unless someone already has: returns who enters
-        its labels."""
-        with self._write() as db:
-            first = db.execute(
+        its labels. Two raters starting it at once both take its guard, so only one does."""
+
+        def claim(tx: _Transaction) -> str:
+            tx.touch(session_id)
+            first = tx.one(
                 "SELECT rater FROM claims WHERE session_id = ? ORDER BY claimed_at LIMIT 1",
                 (session_id,),
-            ).fetchone()
+            )
             if first:
                 return first[0]
-            db.execute(
+            tx.execute(
                 "INSERT INTO claims VALUES (?, ?, ?, 1, 0)", (session_id, rater, self._stamp())
             )
             return rater
+
+        return self._run(claim, write=True)
 
     def claims(self, session_id: str | None = None, rater: str | None = None) -> list[Claim]:
         query, params = f"SELECT {CLAIM_COLUMNS} FROM claims WHERE 1 = 1", ()
@@ -329,60 +368,62 @@ class LabelStore:
             query, params = query + " AND session_id = ?", (*params, session_id)
         if rater is not None:
             query, params = query + " AND rater = ?", (*params, rater)
-        with self._db() as db:
-            rows = db.execute(query + " ORDER BY claimed_at", params).fetchall()
+        rows = self._run(lambda tx: tx.all(query + " ORDER BY claimed_at, rater", params))
         return [_claim(row) for row in rows]
 
     def finished_passes(self, session_id: str) -> set[tuple[str, int]]:
         """(rater, pass) for every pass finished on the session."""
-        with self._db() as db:
-            return _finished(db, session_id)
+        return self._run(lambda tx: _finished(tx, session_id))
 
     # Pass 2 opening
 
     def open_pass2(self, session_id: str) -> None:
-        """Record when the session's pass 2 opened (its boundaries were agreed); once only."""
-        with self._db() as db:
-            db.execute(
-                "INSERT OR IGNORE INTO pass2_open VALUES (?, ?)", (session_id, self._stamp())
-            )
+        """Record when the session's pass 2 opened (its boundaries were agreed); once only.
+        It starts pass 2's week for the claims, so it takes the session's guard too."""
+
+        def write(tx: _Transaction) -> None:
+            tx.touch(session_id)
+            tx.add_missing("pass2_open", {"session_id": session_id}, {"opened_at": self._stamp()})
+
+        self._run(write, write=True)
 
     def pass2_opened_at(self, session_id: str) -> datetime | None:
-        with self._db() as db:
-            return _opened(db, session_id)
+        return self._run(lambda tx: _opened(tx, session_id))
 
     # Gold
 
     def set_gold(
         self, session_id: str, field: str, ref: str, value: Any, reason: str, decided_by: str
     ) -> None:
-        with self._db() as db:
-            db.execute(
-                "INSERT INTO gold VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT "
-                "(session_id, field, ref) DO UPDATE SET value = excluded.value, "
-                "reason = excluded.reason, decided_by = excluded.decided_by, "
-                "decided_at = excluded.decided_at",
-                (
-                    session_id,
-                    field,
-                    ref,
-                    json.dumps(value, sort_keys=True),
-                    reason,
-                    decided_by,
-                    self._stamp(),
-                ),
+        def write(tx: _Transaction) -> None:
+            tx.touch(session_id)
+            tx.put(
+                "gold",
+                {"session_id": session_id, "field": field, "ref": ref},
+                {
+                    "value": json.dumps(value, sort_keys=True),
+                    "reason": reason,
+                    "decided_by": decided_by,
+                    "decided_at": self._stamp(),
+                },
             )
 
+        self._run(write, write=True)
+
     def delete_gold(self, session_id: str, field: str, ref: str) -> None:
-        with self._db() as db:
-            db.execute(
+        def write(tx: _Transaction) -> None:
+            tx.touch(session_id)
+            tx.execute(
                 "DELETE FROM gold WHERE session_id = ? AND field = ? AND ref = ?",
                 (session_id, field, ref),
             )
 
+        self._run(write, write=True)
+
     def gold(self, session_id: str) -> dict[tuple[str, str], Gold]:
-        with self._db() as db:
-            rows = db.execute("SELECT * FROM gold WHERE session_id = ?", (session_id,)).fetchall()
+        rows = self._run(
+            lambda tx: tx.all("SELECT * FROM gold WHERE session_id = ?", (session_id,))
+        )
         return {
             (row[1], row[2]): Gold(
                 row[1], row[2], json.loads(row[3]), row[4], row[5], datetime.fromisoformat(row[6])
@@ -394,18 +435,19 @@ class LabelStore:
 
     def set_note(self, session_id: str, rater: str, ref: str, text: str) -> None:
         """A rater's note on a message; an empty text removes it."""
-        with self._db() as db:
+        key = {"session_id": session_id, "rater": rater, "ref": ref}
+
+        def write(tx: _Transaction) -> None:
+            tx.touch(session_id)
             if not text.strip():
-                db.execute(
+                tx.execute(
                     "DELETE FROM notes WHERE session_id = ? AND rater = ? AND ref = ?",
                     (session_id, rater, ref),
                 )
                 return
-            db.execute(
-                "INSERT INTO notes VALUES (?, ?, ?, ?, ?) ON CONFLICT (session_id, rater, ref) "
-                "DO UPDATE SET text = excluded.text, noted_at = excluded.noted_at",
-                (session_id, rater, ref, text.strip(), self._stamp()),
-            )
+            tx.put("notes", key, {"text": text.strip(), "noted_at": self._stamp()})
+
+        self._run(write, write=True)
 
     def notes(self, session_id: str, rater: str | None = None) -> list[Note]:
         """A session's notes, one rater's or everyone's, in message order of writing."""
@@ -414,33 +456,99 @@ class LabelStore:
         if rater is not None:
             query += " AND rater = ?"
             params += (rater,)
-        with self._db() as db:
-            rows = db.execute(query + " ORDER BY noted_at", params).fetchall()
-        return [_note(row) for row in rows]
+        return [
+            _note(row) for row in self._run(lambda tx: tx.all(query + " ORDER BY noted_at", params))
+        ]
 
     # Everything, for the export
 
     def all_notes(self) -> list[Note]:
-        with self._db() as db:
-            rows = db.execute("SELECT * FROM notes ORDER BY session_id, rater, noted_at").fetchall()
-        return [_note(row) for row in rows]
+        query = "SELECT * FROM notes ORDER BY session_id, rater, noted_at"
+        return [_note(row) for row in self._run(lambda tx: tx.all(query))]
 
     def all_labels(self) -> list[Label]:
-        with self._db() as db:
-            rows = db.execute("SELECT * FROM labels ORDER BY session_id, rater, pass").fetchall()
-        return [_label(row) for row in rows]
+        query = "SELECT * FROM labels ORDER BY session_id, rater, pass, field, ref"
+        return [_label(row) for row in self._run(lambda tx: tx.all(query))]
 
     def all_finished(self) -> set[tuple[str, str, int]]:
         """(session_id, rater, pass) for every finished pass."""
-        with self._db() as db:
-            rows = db.execute("SELECT session_id, rater, pass FROM passes").fetchall()
+        rows = self._run(lambda tx: tx.all("SELECT session_id, rater, pass FROM passes"))
         return {(row[0], row[1], row[2]) for row in rows}
 
     def sessions(self) -> list[str]:
         """Every session with a claim."""
-        with self._db() as db:
-            rows = db.execute("SELECT DISTINCT session_id FROM claims ORDER BY 1").fetchall()
-        return [row[0] for row in rows]
+        query = "SELECT DISTINCT session_id FROM claims ORDER BY 1"
+        return [row[0] for row in self._run(lambda tx: tx.all(query))]
+
+
+class _Transaction:
+    """One transaction's connection, for the store's methods."""
+
+    def __init__(self, store: LabelStore, db):
+        self.store, self.db = store, db
+        self.touched: set[str] = set()
+
+    def execute(self, statement: str, params: tuple = ()):
+        return self.db.execute(self.store.engine.sql(statement), params)
+
+    def one(self, statement: str, params: tuple = ()):
+        return self.execute(statement, params).fetchone()
+
+    def all(self, statement: str, params: tuple = ()) -> list:
+        return self.execute(statement, params).fetchall()
+
+    def touch(self, session_id: str) -> None:
+        """Write the session's guard row, once per transaction (see the module docstring)."""
+        if not self.store.guard or session_id in self.touched:
+            return
+        bumped = self.execute(
+            "UPDATE session_guard SET version = version + 1 WHERE session_id = ?", (session_id,)
+        )
+        if bumped.rowcount == 0:
+            self.execute("INSERT INTO session_guard VALUES (?, 1)", (session_id,))
+        self.touched.add(session_id)
+
+    def put(self, table: str, key: dict, values: dict) -> None:
+        """Insert the row, or update it if its key is there: an upsert without ON CONFLICT
+        ... DO UPDATE, which the guard makes safe (no other writer of the session can commit
+        in between)."""
+        where = " AND ".join(f"{column} = ?" for column in key)
+        sets = ", ".join(f"{column} = ?" for column in values)
+        updated = self.execute(
+            f"UPDATE {table} SET {sets} WHERE {where}", (*values.values(), *key.values())
+        )
+        if updated.rowcount == 0:
+            self.add(table, {**key, **values})
+
+    def add_missing(self, table: str, key: dict, values: dict) -> None:
+        """Insert the row unless its key is there (INSERT OR IGNORE, portably)."""
+        where = " AND ".join(f"{column} = ?" for column in key)
+        if self.one(f"SELECT 1 FROM {table} WHERE {where}", tuple(key.values())) is None:
+            self.add(table, {**key, **values})
+
+    def add(self, table: str, row: dict) -> None:
+        columns = ", ".join(row)
+        marks = ", ".join("?" for _ in row)
+        self.execute(f"INSERT INTO {table} ({columns}) VALUES ({marks})", tuple(row.values()))
+
+
+_CURRENT: ContextVar[_Transaction | None] = ContextVar("label_transaction", default=None)
+
+
+def _rolled_back(engine, db) -> bool:
+    """Roll back after an error; False if the connection can't (it's broken: don't reuse it)."""
+    try:
+        engine.rollback(db)
+        return True
+    except Exception:
+        return False
+
+
+def _migrate(db) -> None:
+    """Bring an older SQLite label file up to date."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(claims)")}
+    if "pass2_only" not in columns:  # a label file from before pass 2 releases
+        db.execute("ALTER TABLE claims ADD COLUMN pass2_only INTEGER NOT NULL DEFAULT 0")
 
 
 def claim_deadline(
@@ -480,15 +588,13 @@ def _claim(row) -> Claim:
     return Claim(row[0], row[1], datetime.fromisoformat(row[2]), bool(row[3]), bool(row[4]))
 
 
-def _finished(db: sqlite3.Connection, session_id: str) -> set[tuple[str, int]]:
-    rows = db.execute("SELECT rater, pass FROM passes WHERE session_id = ?", (session_id,))
+def _finished(tx: _Transaction, session_id: str) -> set[tuple[str, int]]:
+    rows = tx.all("SELECT rater, pass FROM passes WHERE session_id = ?", (session_id,))
     return {(row[0], row[1]) for row in rows}
 
 
-def _opened(db: sqlite3.Connection, session_id: str) -> datetime | None:
-    row = db.execute(
-        "SELECT opened_at FROM pass2_open WHERE session_id = ?", (session_id,)
-    ).fetchone()
+def _opened(tx: _Transaction, session_id: str) -> datetime | None:
+    row = tx.one("SELECT opened_at FROM pass2_open WHERE session_id = ?", (session_id,))
     return datetime.fromisoformat(row[0]) if row else None
 
 

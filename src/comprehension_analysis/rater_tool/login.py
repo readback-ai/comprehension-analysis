@@ -98,15 +98,23 @@ def add_login(
     app: FastAPI,
     login: LoginClient,
     *,
-    public_url: str,
+    public_url: str | None,
     org: str,
     secret: str,
     closed_paths: set[str] = frozenset(),
     home: str | None = None,
 ) -> None:
-    """Require sign-in on every page of `app`. `closed_paths` answer 404 even when signed in
-    (pages that only make sense on a rater's own machine); `home` is where `/` goes."""
-    public_url = public_url.rstrip("/")
+    """Require sign-in on every page of `app`. `public_url` is the tool's address as raters
+    open it; without one, it's https:// and the address the request came to (a Lambda
+    function URL). `closed_paths` answer 404 even when signed in (pages that only make sense
+    on a rater's own machine); `home` is where `/` goes."""
+    public_url = public_url.rstrip("/") if public_url else None
+
+    def callback_url(request: Request) -> str:
+        # Hugging Face only sends a rater back to a redirect URL registered on the OAuth app,
+        # so a request naming another host can't sign anyone in there.
+        base = public_url or f"https://{request.headers.get('host', '')}"
+        return f"{base}/login/callback"
 
     @app.get("/healthz", response_class=PlainTextResponse)
     def healthz() -> str:
@@ -118,7 +126,7 @@ def add_login(
         local = target.startswith("/") and not target.startswith("//")  # never another site
         request.session["next"] = target if local else "/queue"
         try:
-            return await login.redirect(request, f"{public_url}/login/callback")
+            return await login.redirect(request, callback_url(request))
         except Exception:
             log.exception("Couldn't start sign-in")
             return _page("Couldn't reach Hugging Face to sign in. Try again in a minute.", 502)
@@ -176,7 +184,7 @@ def add_login(
         session_cookie="rater_session",
         max_age=SESSION_DAYS * 24 * 3600,
         same_site="lax",
-        https_only=public_url.startswith("https://"),
+        https_only=(public_url or "https://").startswith("https://"),
     )
 
 

@@ -168,3 +168,11 @@ def test_the_pack_holds_the_sessions_and_their_part_of_the_transluce_export(tmp_
         "intermediate/messages/b.parquet",
         "transluce/message_keys/run-a.json",
     ]
+
+
+def test_a_session_too_big_to_finish_in_one_dsql_transaction_is_reported(monkeypatch):
+    from comprehension_analysis.rater_tool import pilot_load
+
+    monkeypatch.setattr(pilot_load, "MAX_UNITS", 3)
+    (problem,) = session_problems("s", _rows("claude_code_session"))
+    assert "more than 3: finishing pass 1 wouldn't fit" in problem

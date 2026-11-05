@@ -84,13 +84,15 @@ def create_app(
     labels_path: Path | None = None,
     queue_path: Path | None = None,
     rater_of: Callable[[Request], str | None] | None = None,
+    store: LabelStore | None = None,
 ) -> FastAPI:
     """The app. `transluce_dir` holds the `export-transluce` files; raters see Transluce's
-    overselling findings on each session (#99). Labels go to `labels_path` (default:
-    `labels/labels.sqlite` beside the intermediate files); the rating queue is read from
-    `queue_path` (default: `rating_queue.csv` beside the shortlist); `rater_of` says who is
-    labeling (default: no one, so labeling is refused). Refuses to start without a definition
-    for every field in the codebook (CodebookError)."""
+        overselling findings on each session (#99). Labels go to `labels_path` (default:
+        `labels/labels.sqlite` beside the intermediate files), or to `store` (the hosted tool's
+    database); the rating queue is read from
+        `queue_path` (default: `rating_queue.csv` beside the shortlist); `rater_of` says who is
+        labeling (default: no one, so labeling is refused). Refuses to start without a definition
+        for every field in the codebook (CodebookError)."""
     codebook()
     app = FastAPI(title="Rater tool", docs_url=None, redoc_url=None)
     transluce = TransluceFindings(transluce_dir)
@@ -154,7 +156,8 @@ def create_app(
 
     add_labeling_routes(
         app,
-        store=LabelStore(labels_path or intermediate_dir.parent / "labels" / LABELS_FILE_NAME),
+        store=store
+        or LabelStore(labels_path or intermediate_dir.parent / "labels" / LABELS_FILE_NAME),
         queue_path=queue_path or shortlist_path.parent / QUEUE_FILE.name,
         session_rows=session_rows,
         available=lambda sid: (

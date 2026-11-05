@@ -9,7 +9,10 @@ A session passes when:
   the rater tool's `transcript:position` is Docent's `T<i>B<position>` only if every
   transcript's positions run 0, 1, 2, … with no gaps. The check builds the Docent run the way
   `--docent` does and compares it message by message;
-- the tool can work out its units and its mechanical delivery proposal.
+- the tool can work out its units and its mechanical delivery proposal;
+- finishing its pass 1 fits in one DSQL transaction (at most 3,000 rows): it writes up to
+  three rows per pass-1 question (the label, its history, the gold value), so a session may
+  have at most `MAX_UNITS` of them.
 
 The pack is one folder: the sessions' message files under `intermediate/messages/` and their
 part of the Transluce export under `transluce/`, laid out as the tool reads them. Problems are
@@ -29,12 +32,12 @@ import pandas as pd
 
 from comprehension_analysis.claude_code import MAIN_TRANSCRIPT
 from comprehension_analysis.config import load_settings
-from comprehension_analysis.docent_runs import agent_run, block_refs
 from comprehension_analysis.rater_tool.rating_queue import QUEUE_FILE
 from comprehension_analysis.rater_tool.units import ref, session_units
 from comprehension_analysis.transluce_findings import KEYS_DIR, LABELS_FILE, REASONING_FILE
 
 PACK_MANIFEST = "pack.json"
+MAX_UNITS = 900  # pass-1 questions a session may have: 3 rows each, under DSQL's 3,000
 CURRENT_COLUMNS = ("is_human_turn", "is_human_action")
 DOCENT_ROLES = {"assistant": "assistant", "tool": "tool", "user": "user"}
 
@@ -60,6 +63,8 @@ def session_problems(session_id: str, rows: pd.DataFrame) -> list[str]:
             problems.append(f"transcript {name}'s positions skip or repeat")
     if problems:
         return problems
+    from comprehension_analysis.docent_runs import agent_run, block_refs  # imports Docent
+
     run = agent_run(session_id, rows, revision="check")
     blocks = block_refs(rows)
     for index, (name, transcript) in enumerate(zip(names, run.transcripts, strict=True)):
@@ -73,9 +78,16 @@ def session_problems(session_id: str, rows: pd.DataFrame) -> list[str]:
             if blocks[ref(name, row.position)] != f"T{index}B{row.position}":
                 problems.append(f"{ref(name, row.position)} has the wrong Docent reference")
     try:
-        session_units(rows)
+        units = session_units(rows)
     except Exception as error:  # the page would fail the same way
         problems.append(f"the tool can't work out its units: {type(error).__name__}: {error}")
+        return problems
+    questions = len(units.agent_messages) + len(units.move_on_candidates)
+    if questions > MAX_UNITS:
+        problems.append(
+            f"{questions} pass-1 questions, more than {MAX_UNITS}: finishing pass 1 wouldn't "
+            "fit in one database transaction"
+        )
     return problems
 
 

@@ -260,13 +260,18 @@ def write_tables(tables: dict[str, pd.DataFrame], out: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Export rater and gold labels as tables")
-    parser.add_argument("--labels", type=Path, help="the label database")
+    parser.add_argument("--labels", type=Path, help="the label database (a SQLite file)")
+    parser.add_argument(
+        "--db",
+        help="the hosted tool's database instead: dsql://ENDPOINT?user=admin (with AWS "
+        "credentials that may connect as admin)",
+    )
     parser.add_argument("--queue", type=Path, default=QUEUE_FILE, help="the rating queue CSV")
     parser.add_argument("--out", type=Path, help="where to write the tables")
     args = parser.parse_args()
     settings = load_settings()
-    labels = args.labels or settings.data_dir / "labels" / "labels.sqlite"
-    if not labels.exists():
+    labels = args.db or args.labels or settings.data_dir / "labels" / "labels.sqlite"
+    if not args.db and not Path(labels).exists():
         parser.error(f"no label database at {labels}")
     out = args.out or settings.data_dir / "labels" / "export"
     if not args.queue.exists():

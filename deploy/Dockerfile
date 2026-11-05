@@ -1,7 +1,10 @@
-# The hosted rater tool (#74), built from the repository root (the build context):
-#   fly deploy --config deploy/fly.toml --dockerfile deploy/Dockerfile --ha=false
+# The hosted rater tool (#74, #107) as a Lambda container image, built from the repository
+# root (the build context):
+#   docker build --platform linux/arm64 --provenance=false -f deploy/Dockerfile -t rater-tool .
+# The Lambda Web Adapter passes the function URL's requests to the app on port 8080.
 # .dockerignore lets in only what the tool needs: no .env, no data, no git history.
-FROM python:3.12-slim
+FROM public.ecr.aws/docker/library/python:3.12-slim
+COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0 /lambda-adapter /opt/extensions/lambda-adapter
 COPY --from=ghcr.io/astral-sh/uv:0.11.32 /uv /usr/local/bin/uv
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
@@ -12,8 +15,7 @@ COPY src ./src
 COPY docs/codebook.md ./docs/codebook.md
 COPY sampling/rating_queue.csv ./sampling/rating_queue.csv
 RUN uv sync --locked --no-dev
-ENV PATH="/app/.venv/bin:$PATH" CA_STORAGE=/data PORT=8080
-EXPOSE 8080
-# The image has no /data: the server's disk is mounted there, and the tool won't start
-# without it.
+# Lambda's disk is read-only but /tmp, so caches go there.
+ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 HOME=/tmp \
+    PORT=8080 AWS_LWA_PORT=8080 AWS_LWA_READINESS_CHECK_PATH=/healthz
 CMD ["rater-tool-server"]

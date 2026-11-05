@@ -1,0 +1,185 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  The hosted rater tool (comprehension-analysis #74, #107): one Lambda function behind a
+  function URL, the labels in Aurora DSQL with hourly AWS Backup backups, and a private bucket
+  for the pilot's session files. docs/rater-tool.md (Hosting) has the steps.
+
+Parameters:
+  ImageUri:
+    Type: String
+    Description: The rater tool's image in ECR, REPOSITORY_URI:TAG (deploy/Dockerfile).
+  Architecture:
+    Type: String
+    Default: arm64
+    AllowedValues: [arm64, x86_64]
+    Description: The image's architecture (arm64 when built on an Apple silicon Mac).
+  AllowedOrg:
+    Type: String
+    Description: The Hugging Face organization whose members may sign in.
+  OAuthClientId:
+    Type: String
+    Default: set-after-the-first-deploy
+    Description: The Hugging Face OAuth app's client ID.
+  OAuthClientSecret:
+    Type: String
+    NoEcho: true
+    Default: set-after-the-first-deploy
+    Description: The Hugging Face OAuth app's client secret.
+
+Resources:
+  Cluster:
+    Type: AWS::DSQL::Cluster
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      DeletionProtectionEnabled: true
+      Tags:
+        - Key: Name
+          Value: rater-tool-labels
+
+  PackBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: rater-tool
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow  # connect as rater_tool_app, not admin
+                Action: dsql:DbConnect
+                Resource: !GetAtt Cluster.ResourceArn
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt PackBucket.Arn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub ${PackBucket.Arn}/*
+
+  Function:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: The rater tool (comprehension-analysis)
+      PackageType: Image
+      Code:
+        ImageUri: !Ref ImageUri
+      Architectures:
+        - !Ref Architecture
+      MemorySize: 1024
+      Timeout: 60
+      Role: !GetAtt FunctionRole.Arn
+      Environment:
+        Variables:
+          CA_DB: !Sub dsql://${Cluster.Endpoint}
+          CA_PACK: !Sub s3://${PackBucket}/pack/
+          CA_ALLOWED_ORG: !Ref AllowedOrg
+          OAUTH_CLIENT_ID: !Ref OAuthClientId
+          OAUTH_CLIENT_SECRET: !Ref OAuthClientSecret
+
+  FunctionUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      AuthType: NONE  # the app signs raters in with Hugging Face
+      TargetFunctionArn: !GetAtt Function.Arn
+
+  # A function URL without IAM auth needs both permissions.
+  UrlInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Function
+      Action: lambda:InvokeFunctionUrl
+      Principal: "*"
+      FunctionUrlAuthType: NONE
+
+  UrlFunctionPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Function
+      Action: lambda:InvokeFunction
+      Principal: "*"
+      InvokedViaFunctionUrl: true
+
+  BackupVault:
+    Type: AWS::Backup::BackupVault
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BackupVaultName: !Sub ${AWS::StackName}-labels
+
+  BackupRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: backup.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForRestores
+
+  BackupPlan:
+    Type: AWS::Backup::BackupPlan
+    Properties:
+      BackupPlan:
+        BackupPlanName: !Sub ${AWS::StackName}-labels
+        BackupPlanRule:
+          - RuleName: hourly  # DSQL backups have no point-in-time restore, so take them often
+            TargetBackupVault: !Ref BackupVault
+            ScheduleExpression: cron(0 * ? * * *)
+            StartWindowMinutes: 60
+            CompletionWindowMinutes: 120
+            Lifecycle:
+              DeleteAfterDays: 35
+
+  BackupSelection:
+    Type: AWS::Backup::BackupSelection
+    Properties:
+      BackupPlanId: !Ref BackupPlan
+      BackupSelection:
+        SelectionName: rater-tool-labels
+        IamRoleArn: !GetAtt BackupRole.Arn
+        Resources:
+          - !GetAtt Cluster.ResourceArn
+
+Outputs:
+  FunctionUrl:
+    Description: The tool's address; the OAuth app's redirect URL is this plus login/callback.
+    Value: !GetAtt FunctionUrl.FunctionUrl
+  ClusterEndpoint:
+    Description: The label database, for rater-tool-db-setup, rater-tool-check-db and export-labels.
+    Value: !GetAtt Cluster.Endpoint
+  FunctionRoleArn:
+    Description: The function's IAM role, which rater-tool-db-setup maps to rater_tool_app.
+    Value: !GetAtt FunctionRole.Arn
+  PackBucket:
+    Description: Where the pilot pack goes, under pack/.
+    Value: !Ref PackBucket
