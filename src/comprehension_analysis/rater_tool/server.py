@@ -27,6 +27,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,6 +49,7 @@ from comprehension_analysis.rater_tool.rating_queue import QUEUE_FILE
 log = logging.getLogger("rater_tool.server")
 
 PACK_COPY = Path("/tmp/rater-tool-pack")  # Lambda's only writable folder
+FETCHERS = 16  # pack files downloaded at once
 LOCAL_ONLY = {"/coverage", "/pick"}  # the PI's calibration pick, on their own machine
 
 
@@ -132,16 +134,21 @@ def prepare(config: ServerConfig, login: LoginClient | None = None, s3=None):
 
 
 def fetch_pack(where: str, s3=None) -> Path:
-    """The pack as a folder: `where` itself, or a copy of `s3://BUCKET/PREFIX` in /tmp."""
+    """The pack as a folder: `where` itself, or a copy of `s3://BUCKET/PREFIX` in /tmp.
+
+    The files download `FETCHERS` at a time: one after another, the pilot's 103 took Lambda
+    more than the 10 seconds it gives a function to start."""
     if not where.startswith("s3://"):
         return Path(where)
     bucket, _, prefix = where.removeprefix("s3://").partition("/")
     prefix = prefix.rstrip("/") + "/" if prefix else ""
     if s3 is None:
         import boto3
+        from botocore.config import Config
 
-        s3 = boto3.client("s3")
+        s3 = boto3.client("s3", config=Config(max_pool_connections=FETCHERS))
     try:
+        needed = []
         pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
         for page in pages:
             for item in page.get("Contents", []):
@@ -151,11 +158,21 @@ def fetch_pack(where: str, s3=None) -> Path:
                 local = PACK_COPY / name
                 if local.exists() and local.stat().st_size == item["Size"]:
                     continue  # a warm start that already has it (the manifest checks content)
-                local.parent.mkdir(parents=True, exist_ok=True)
-                s3.download_file(bucket, item["Key"], str(local))
+                needed.append((item["Key"], local))
+        with ThreadPoolExecutor(FETCHERS) as pool:
+            list(pool.map(lambda job: _download(s3, bucket, *job), needed))
     except Exception as error:
         raise StartError(f"Couldn't read the pilot pack from {where}: {error}") from None
     return PACK_COPY
+
+
+def _download(s3, bucket: str, key: str, local: Path) -> None:
+    """One file, saved under its own name only once it's all there, so that a download cut
+    short (Lambda stops a start that runs too long) isn't kept as the file."""
+    local.parent.mkdir(parents=True, exist_ok=True)
+    partial = local.with_name(local.name + ".part")
+    partial.write_bytes(s3.get_object(Bucket=bucket, Key=key)["Body"].read())
+    partial.replace(local)
 
 
 def main() -> None:

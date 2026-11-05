@@ -314,6 +314,9 @@ and Hugging Face directly, never into chat, issues or files.
    docker push ACCOUNT.dkr.ecr.REGION.amazonaws.com/rater-tool:1
    ```
 
+   AWS CloudShell works too. It's x86_64, so build there with `--platform linux/amd64` and
+   deploy the stack with `Architecture=x86_64`.
+
 2. **The stack.** It makes the DSQL cluster (with deletion protection), the bucket, the
    function and its URL, and the hourly backup plan:
 
@@ -356,7 +359,10 @@ and Hugging Face directly, never into chat, issues or files.
    ```
 
 To update the tool, push a new image tag and deploy with it. `aws logs tail
-/aws/lambda/FUNCTION_NAME` shows the start-up checks and `Serving 50 queue sessions`.
+/aws/lambda/FUNCTION_NAME` shows the start-up checks and `Serving 50 queue sessions`. The
+first request after a deploy waits about a minute while Lambda fetches the new image, so open
+`FUNCTION_URL` + `healthz` once yourself before raters do. After that, a copy starting from
+cold takes a few seconds.
 
 ### Dry run
 

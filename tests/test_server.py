@@ -2,6 +2,8 @@
 run in which one contributor claims, labels and exports a session. Hugging Face and S3 are
 faked; the database is SQLite here (test_label_database.py runs the store on PostgreSQL)."""
 
+import io
+import threading
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -152,6 +154,7 @@ class FakeS3:
 
     def __init__(self, root: Path):
         self.root, self.downloads = root, 0
+        self.lock = threading.Lock()
 
     def get_paginator(self, name):
         root = self.root
@@ -167,9 +170,10 @@ class FakeS3:
 
         return Pages()
 
-    def download_file(self, bucket, key, local):
-        self.downloads += 1
-        Path(local).write_bytes((self.root / key).read_bytes())
+    def get_object(self, Bucket, Key):
+        with self.lock:
+            self.downloads += 1
+        return {"Body": io.BytesIO((self.root / Key).read_bytes())}
 
 
 def test_the_pack_comes_from_s3_and_is_checked(setup, tmp_path, monkeypatch):

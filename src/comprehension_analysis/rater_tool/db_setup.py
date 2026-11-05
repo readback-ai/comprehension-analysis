@@ -32,7 +32,8 @@ def statements(role_arn: str | None) -> list[str]:
     out = [f"CREATE ROLE {APP_USER} WITH LOGIN"]
     if role_arn is not None:
         out.append(f"AWS IAM GRANT {APP_USER} TO '{role_arn}'")
-    out.append(f"GRANT USAGE ON SCHEMA public TO {APP_USER}")
+    # Nothing on the schema itself: every role may use `public`, and DSQL refuses grants on it
+    # ("feature not supported on system entity").
     out += [
         f"GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {APP_USER}" for table in table_names()
     ]

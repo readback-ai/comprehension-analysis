@@ -15,7 +15,10 @@ COPY src ./src
 COPY docs/codebook.md ./docs/codebook.md
 COPY sampling/rating_queue.csv ./sampling/rating_queue.csv
 RUN uv sync --locked --no-dev
-# Lambda's disk is read-only but /tmp, so caches go there.
+# Lambda's disk is read-only but /tmp, so caches go there. Lambda gives a function 10 seconds
+# to start and starts it over if it takes longer, as the first start after a deploy does (Lambda
+# is still fetching the image): with AWS_LWA_ASYNC_INIT the adapter lets the start run on into
+# the first request instead.
 ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 HOME=/tmp \
-    PORT=8080 AWS_LWA_PORT=8080 AWS_LWA_READINESS_CHECK_PATH=/healthz
+    PORT=8080 AWS_LWA_PORT=8080 AWS_LWA_READINESS_CHECK_PATH=/healthz AWS_LWA_ASYNC_INIT=true
 CMD ["rater-tool-server"]
