@@ -44,50 +44,85 @@ LAZY_CHARS = 2000
 REJECTION_FEEDBACK = "To tell you how to proceed, the user said:"
 
 STYLE = """
-body { font: 14px/1.45 system-ui, sans-serif; margin: 0; color: #1d1d1f; background: #fff; }
-header { padding: 12px 20px; border-bottom: 1px solid #ddd; }
-header h1 { font-size: 17px; margin: 0 0 4px; }
+:root { --ink: #1d1d1f; --muted: #6b7280; --line: #e3e5e9; --paper: #fff; --shade: #f6f7f8;
+  --human: #2f6fde; --human-tint: #f1f5ff; --agent: #2e8b57; --subagent: #7a5cc4;
+  --subagent-tint: #f7f4fc; --tool: #a9b0ba; --system: #c9ced6; --alert: #9b1c1c;
+  --mark: #c0760a; --mark-tint: #fff6e3; }
+body { font: 14px/1.5 system-ui, sans-serif; margin: 0; color: var(--ink);
+  background: var(--paper); }
+header { padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--paper); }
+header h1 { font-size: 15px; margin: 0; }
+header h1 .id { font-family: ui-monospace, monospace; font-weight: 500; }
 .layout { display: flex; }
 nav.outline { width: 260px; flex: none; position: sticky; top: 0; align-self: flex-start;
-  max-height: 100vh; overflow: auto; padding: 12px 16px; border-right: 1px solid #ddd;
-  font-size: 13px; box-sizing: border-box; }
-nav.outline ol { padding-left: 18px; margin: 6px 0; }
+  max-height: 100vh; overflow: auto; padding: 12px 16px; border-right: 1px solid var(--line);
+  font-size: 13px; box-sizing: border-box; background: var(--shade); }
+nav.outline ol { padding-left: 20px; margin: 6px 0; }
 nav.outline li { margin-bottom: 6px; }
-main { flex: 1; min-width: 0; padding: 12px 20px 60px; }
-.msg { border-left: 3px solid #ccc; margin: 10px 0; padding: 4px 10px;
-  content-visibility: auto; contain-intrinsic-size: auto 64px; }
+main { flex: 1; min-width: 0; padding: 14px 24px 80px; max-width: 1040px; }
+.msg { border: 1px solid var(--line); border-left: 4px solid var(--tool); border-radius: 6px;
+  margin: 10px 0; padding: 6px 12px 8px; background: var(--paper);
+  content-visibility: auto; contain-intrinsic-size: auto 72px; }
 pre.lazy:empty::before { content: "Loading…"; color: #888; }
-.msg.human { border-color: #2f6fde; background: #f3f7ff; }
-.msg.agent { border-color: #3a9a5b; }
-.msg.tool { border-color: #bbb; font-size: 13px; }
-.msg.action { border-color: #8fb0ea; font-size: 13px; }
-.msg.injected { border-color: #e0e0e0; color: #666; font-size: 13px; }
-.head { font-size: 12px; color: #666; }
-.ref { font-family: ui-monospace, monospace; color: #1d1d1f; font-weight: 600; }
+.msg.human { border-left-color: var(--human); background: var(--human-tint); }
+.msg.agent { border-left-color: var(--agent); }
+.msg.tool, .msg.action, .msg.injected { margin: 6px 0 6px 22px; font-size: 13px;
+  padding-top: 3px; padding-bottom: 4px; contain-intrinsic-size: auto 52px; }
+.msg.tool .tools button, .msg.injected .tools button { color: #8a919c; border-color: #dfe3e8; }
+.msg.tool { border-left-color: var(--tool); }
+.msg.action { border-left-color: var(--human); background: var(--human-tint); }
+.msg.injected { border-left-color: var(--system); color: #666; border-left-style: dotted; }
+.subagent .msg.agent { border-left-color: var(--subagent); }
+.head { font-size: 12px; color: var(--muted); }
+.msg > .head { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.head .tools { margin-left: auto; display: flex; gap: 6px; }
+.role { font-weight: 600; font-size: 11px; padding: 0 7px; border-radius: 4px; line-height: 18px;
+  letter-spacing: 0.01em; }
+.role.human { background: var(--human); color: #fff; }
+.role.agent { background: var(--agent); color: #fff; }
+.role.subagent { background: var(--subagent); color: #fff; }
+.role.tool { background: #e6e9ee; color: #4b5563; }
+.role.system { background: transparent; color: #6b7280; border: 1px solid var(--system); }
+.kind { color: var(--muted); }
+.when { color: #9aa1ab; font-variant-numeric: tabular-nums; }
+.ref { font-family: ui-monospace, monospace; color: var(--ink); font-weight: 600; }
+.body { margin-top: 4px; }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f6f6f6; padding: 6px 8px;
-  margin: 4px 0; font-size: 12px; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--shade); padding: 6px 8px;
+  margin: 4px 0; font-size: 12px; border-radius: 4px; }
+details > summary { cursor: pointer; }
 .badge { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 8px;
-  margin-left: 4px; background: #eee; color: #333; }
-.badge.rejected, .badge.error { background: #fde2e1; color: #9b1c1c; }
+  background: #eef0f3; color: #333; line-height: 18px; }
+.badge.rejected, .badge.error { background: #fde2e1; color: var(--alert); }
 .badge.interrupt, .badge.interrupted { background: #fff1d6; color: #8a5300; }
-.badge.delivery, .badge.move-on { background: #e4ecff; color: #1f4fae; }
-.badge.action { background: #eef3fb; color: #1f4fae; }
-.badge.human { background: #2f6fde; color: #fff; }
+.badge.delivery, .badge.move-on { background: var(--mark-tint); color: #7a4a00;
+  border: 1px solid #ecd6a6; }
+.badge.action { background: #e4ecff; color: #1f4fae; }
+.badge.human { background: #e4ecff; color: #1f4fae; }
 .badge.synthetic { background: #eee; color: #777; }
 .call { font-family: ui-monospace, monospace; font-size: 12px; margin: 2px 0; }
-details.subagent { margin: 6px 0 6px 18px; border: 1px dashed #b9c7b9; padding: 4px 8px; }
-details.subagent > summary { font-size: 13px; color: #2d6a3e; }
-.gap { font-size: 12px; color: #8a5300; margin: 8px 0 0; }
+details.subagent { margin: 10px 0 10px 22px; border: 1px dashed #c9bde6; border-left: 4px solid
+  var(--subagent); border-radius: 6px; padding: 4px 10px 6px; background: var(--subagent-tint); }
+details.subagent > summary { font-size: 13px; color: #4a3b7a; display: flex; flex-wrap: wrap;
+  gap: 4px 8px; align-items: center; }
+details.subagent > summary .prompt { color: #6b6480; }
+details.subagent .msg { background: var(--paper); }
+.gap { font-size: 12px; color: #8a5300; margin: 10px 0 0; text-align: center; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: #444;
+  margin: 6px 0 2px; align-items: center; }
+.legend > span { white-space: nowrap; }
+.legend .role { margin-right: 3px; }
 table { border-collapse: collapse; }
-th, td { border-bottom: 1px solid #e5e5e5; padding: 5px 8px; text-align: left; font-size: 13px; }
+th, td { border-bottom: 1px solid #e5e5e5; padding: 6px 10px; text-align: left; font-size: 13px; }
+th { color: #444; font-weight: 600; }
 td.id { font-family: ui-monospace, monospace; font-size: 12px; }
 td.num { text-align: right; }
-td.stale { color: #9b1c1c; }
+td.stale { color: var(--alert); }
 th[title] { text-decoration: underline dotted; cursor: help; }
 input[type=text] { width: 320px; }
+button { font: inherit; }
 #coverage li.met { color: #2d6a3e; }
-#coverage li.unmet { color: #9b1c1c; }
+#coverage li.unmet { color: var(--alert); }
 tr.open td { background: #dbe7ff; }
 #viewer:empty { display: none; }
 #viewer header button { float: right; }
@@ -98,15 +133,15 @@ body.split > header .head { display: none; }
 body.split > #list { flex: none; max-height: 34vh; overflow: auto; padding-bottom: 6px; }
 body.split > #list h2 { font-size: 14px; margin: 8px 0 2px; }
 body.split > #viewer { flex: 1; min-height: 0; display: flex; flex-direction: column;
-  border-top: 2px solid #2f6fde; }
+  border-top: 2px solid var(--human); }
 #viewer > header { flex: none; }
 body.split #viewer > .layout { flex: 1; min-height: 0; }
 body.split #viewer nav.outline { position: static; align-self: stretch; max-height: none; }
 body.split #viewer .layout > main { overflow: auto; }
 @media (max-width: 800px) { .layout { display: block; } nav.outline { width: auto;
-  position: static; max-height: none; border-right: 0; border-bottom: 1px solid #ddd; } }
+  position: static; max-height: none; border-right: 0; border-bottom: 1px solid var(--line); }
+  main { padding: 12px 14px 60px; } }
 """
-
 
 # Opening a collapsed part that isn't in the page fetches it. `toggle` doesn't bubble, so it's
 # caught on the way down; this also covers sessions opened below the shortlist.
@@ -157,6 +192,7 @@ def session_view(
     *,
     below_list: bool = False,
     controls: Callable[[dict[str, Any]], str] | None = None,
+    tools: Callable[[dict[str, Any]], str] | None = None,
     header: str | None = None,
     transluce: SessionFindings | None = None,
 ) -> str:
@@ -165,8 +201,9 @@ def session_view(
 
     `below_list` is the view the shortlist page opens under its list, with a Close button
     instead of the link back to the shortlist. Labeling pages pass `controls`, which adds HTML
-    under each message, and their own `header`. `transluce` adds Transluce's overselling
-    findings at the top, for raters (#99), and marks the messages they cite."""
+    under each message's text, `tools`, which adds buttons at the right of its header line,
+    and their own `header`. `transluce` adds Transluce's overselling findings at the top, for
+    raters (#99), and marks the messages they cite."""
     rows = rows.sort_values(["transcript", "position"])
     transcripts = {name: group for name, group in rows.groupby("transcript", sort=False)}
     main = transcripts.get(MAIN_TRANSCRIPT, rows[:0])
@@ -181,7 +218,7 @@ def session_view(
         for call in json.loads(value)
     }
     cited = cited_positions(transluce) if transluce else set()
-    page = _Renderer(session_id, transcripts, launched, proposal, controls, cited)
+    page = _Renderer(session_id, transcripts, launched, proposal, controls, cited, tools)
     body = (transluce_panel(transluce) if transluce else "") + page.transcript(MAIN_TRANSCRIPT)
     unlinked = [name for parent, names in launched.items() if parent not in calls for name in names]
     if unlinked:
@@ -200,16 +237,83 @@ def session_view(
         else "<a href='/'>Shortlist</a>"
     )
     header = header or (
-        f"<header><h1>Session {escape(session_id)}</h1><div class=head>"
-        f"{len(main)} messages in main, {len(human)} human turns, "
-        f"{len(transcripts) - (1 if len(main) else 0)} subagent runs. "
-        "References are <span class=ref>transcript:position</span>. "
-        '<span class="badge delivery">proposed delivery</span>'
+        f"<header><h1>Session <span class=id>{escape(session_id)}</span></h1><div class=head>"
+        f"{session_summary(rows)}. References are <span class=ref>transcript:position</span>. "
+        '<span class="badge delivery">proposed delivery</span> '
         '<span class="badge move-on">proposed move-on</span> are the mechanical proposal '
-        f"(read-only). {back}</div></header>"
+        f"(read-only). {back}</div>{legend()}</header>"
     )
-    nav = f"<nav class=outline><strong>Human turns</strong><ol>{outline}</ol></nav>"
+    nav = f"<nav class=outline><strong>Human turns ({len(human)})</strong><ol>{outline}</ol></nav>"
     return f"{header}<div class=layout>{nav}<main>{body}</main></div>"
+
+
+ROLES = (
+    ("human", "Human", "what the person typed, answered, approved or declined"),
+    ("agent", "Agent", "Claude Code's own messages and tool calls"),
+    ("subagent", "Subagent", "a helper agent the agent launched, folded under the call that "
+     "started it"),
+    ("tool", "Tool result", "what a tool returned to the agent"),
+    ("system", "System", "text the app injected: skill text, notices, summaries"),
+)  # fmt: skip
+
+
+ROLE_NAMES = {css: name for css, name, _ in ROLES}
+
+
+def legend() -> str:
+    """What the role tags mean, for a page header."""
+    return (
+        "<div class=legend>"
+        + "".join(
+            f'<span><span class="role {css}">{name}</span> {escape(meaning)}</span>'
+            for css, name, meaning in ROLES
+        )
+        + "</div>"
+    )
+
+
+def session_summary(rows: pd.DataFrame) -> str:
+    """Counts and the start time, for a page header."""
+    main = rows[rows["transcript"] == MAIN_TRANSCRIPT]
+    subagents = rows.loc[rows["transcript"] != MAIN_TRANSCRIPT, "transcript"].nunique()
+    started = _time(main["timestamp"].min()) if len(main) else ""
+    parts = [
+        f"{len(main)} messages in main",
+        f"{int(main['is_human_turn'].sum())} human turns",
+        f"{subagents} subagent run{'' if subagents == 1 else 's'}",
+    ]
+    return ", ".join(parts) + (f"; started {started}" if started else "")
+
+
+# What the page calls each kind of message, in the words a rater uses.
+KIND_WORDS = {
+    "prompt": "typed",
+    "slash_command": "ran a slash command",
+    "bash_input": "ran a shell command",
+    "queued_prompt": "typed while the agent worked",
+    "plan_approval": "approved the plan",
+    "edited_plan_approval": "edited and approved the plan",
+    "question_answer": "answered the agent's questions",
+    "rejection_feedback": "declined a tool call, with feedback",
+    "rejection": "declined a tool call",
+    "chat_about_this": "chose to chat instead of answering",
+    "empty_answer": "sent an empty answer",
+    "interrupt": "interrupted the agent",
+    "response": "",
+    "subagent_prompt": "instructions to the subagent",
+    "tool_result": "",
+    "skill_body": "skill text",
+    "compact_summary": "context summary",
+    "task_notification": "task notice",
+    "system_instruction": "app instruction",
+    "teammate_message": "teammate message",
+    "command_output": "command output",
+    "injected": "injected text",
+}
+
+
+def kind_words(kind: str) -> str:
+    return KIND_WORDS.get(kind, kind.replace("_", " ")) if kind else ""
 
 
 class _Renderer:
@@ -221,11 +325,13 @@ class _Renderer:
         proposal: Proposal,
         controls=None,
         cited: frozenset[int] | set[int] = frozenset(),
+        tools=None,
     ):
         self.part_url = f"/session/{quote(session_id, safe='')}/part"
         self.transcripts = transcripts
         self.launched = launched
         self.controls = controls
+        self.tools = tools
         self.deliveries = set(proposal.deliveries)
         self.move_ons = set(proposal.move_ons)
         self.cited = cited  # main positions Transluce's reasoning cites
@@ -246,8 +352,10 @@ class _Renderer:
         prompt = _first_line(group.iloc[0]["text"], 80)
         count = f"{len(group)} message{'s' if len(group) != 1 else ''}"
         return (
-            f'<details class=subagent id="{escape(name)}"><summary>{escape(name)}: '
-            f"{count}. {escape(prompt)}</summary>{self.transcript(name)}</details>"
+            f'<details class=subagent id="{escape(name)}"><summary>'
+            f'<span class="role subagent">Subagent</span><span class=ref>{escape(name)}</span> '
+            f"<span>{count}, folded here under the call that started it</span>"
+            f"<span class=prompt>{escape(prompt)}</span></summary>{self.transcript(name)}</details>"
         )
 
     def message(self, row: dict[str, Any]) -> str:
@@ -311,21 +419,31 @@ class _Renderer:
             inner = _collapsed(text, self.src(transcript, position, "text"))
         if in_main and position in self.cited:
             badges.append(("transluce", "cited by Transluce"))
-        label = row["kind"]
+        role = {"human": "human", "action": "human", "tool": "tool", "injected": "system"}.get(
+            css, "subagent" if not in_main else "agent"
+        )
+        if row["kind"] == "subagent_prompt":
+            role = "agent"
+        label = kind_words(str(row["kind"] or ""))
         if row["role"] == "tool":
-            label = _value(row.get("tool_name")) or "tool"
-            if row["kind"] != "tool_result":
-                label += f" · {row['kind']}"
+            tool = _value(row.get("tool_name")) or "tool"
+            label = f"{tool}" + (f": {label}" if label else "")
         stamp = _time(row.get("timestamp"))
+        clock = stamp[11:19] if stamp else ""
         head = (
-            f"<div class=head><span class=ref>{escape(transcript)}:{position}</span> "
-            f"{escape(str(label))}{f' · {stamp}' if stamp else ''}"
+            f'<div class=head><span class="role {role}">{ROLE_NAMES[role]}</span>'
+            f"<span class=ref>{escape(transcript)}:{position}</span>"
+            + (f"<span class=kind>{escape(label)}</span>" if label else "")
+            + (f'<span class=when title="{stamp}">{clock}</span>' if clock else "")
             + "".join(f'<span class="badge {cls}">{text}</span>' for cls, text in badges)
+            + (f"<span class=tools>{self.tools(row)}</span>" if self.tools else "")
             + "</div>"
         )
         anchor = _anchor(transcript, position)
         extra = self.controls(row) if self.controls else ""
-        return f'<div class="msg {css}" id="{anchor}">{head}{extra}{inner}</div>'
+        return (
+            f'<div class="msg {css}" id="{anchor}">{head}<div class=body>{inner}</div>{extra}</div>'
+        )
 
     def src(self, transcript: str, position: int, part: str) -> str:
         ref = quote(f"{transcript}:{position}", safe=":")

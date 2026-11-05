@@ -1,7 +1,8 @@
 """The labeling pages: a rater's queue, the session in pass 1 or pass 2, and adjudication.
 Every label is a click on the message it belongs to and saves at once, so no one types a
-message reference. A rater sees only their own labels until adjudication, and full-sample
-adjudication doesn't say which rater gave which label."""
+message reference. The questions sit under the message they are about, in plain words, with
+the codebook definition a click away. A rater sees only their own labels until adjudication,
+and full-sample adjudication doesn't say which rater gave which label."""
 
 from __future__ import annotations
 
@@ -38,47 +39,129 @@ from comprehension_analysis.rater_tool.labeling import (
     Pass2Disagreement,
     SessionLabeling,
 )
-from comprehension_analysis.rater_tool.pages import document, session_view
+from comprehension_analysis.rater_tool.pages import document, legend, session_summary, session_view
 from comprehension_analysis.rater_tool.proposal import Proposal
 from comprehension_analysis.rater_tool.units import main_ref, ref
 from comprehension_analysis.transluce_findings import SessionFindings
 
 LABEL_STYLE = """
 <style>
-.lab { margin: 4px 0; font-size: 12px; display: flex; flex-wrap: wrap; gap: 4px 6px;
-  align-items: center; }
-.lab .fname { color: #555; margin-left: 4px; }
-.lb, .chip, .m4add, .decide { font: inherit; font-size: 12px; border: 1px solid #b7c3d6;
-  background: #fff; border-radius: 10px; padding: 1px 8px; cursor: pointer; color: #1d1d1f; }
-.lb[aria-pressed=true], .decide[aria-pressed=true] { background: #2f6fde; border-color: #2f6fde;
-  color: #fff; }
-.lb.changed { outline: 2px dashed #e08a00; outline-offset: 1px; }
-.lb:disabled, .decide:disabled { cursor: default; }
-.defbtn { font-size: 11px; border: 0; background: none; color: #1f4fae; cursor: pointer;
-  padding: 0 2px; }
-.def { display: block; flex-basis: 100%; color: #444; background: #fafafa; padding: 4px 6px;
-  border-left: 2px solid #ddd; }
+/* The stage bar stays at the top while the transcript scrolls; the outline sits under it. */
+.stagebar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 12px;
+  height: 44px; padding: 0 20px; background: var(--paper); border-bottom: 1px solid var(--line);
+  font-size: 13px; box-shadow: 0 1px 0 rgba(0,0,0,0.02); }
+.stagebar .stage { font-weight: 600; white-space: nowrap; }
+.stagebar .stage small { font-weight: 400; color: var(--muted); }
+.stagebar .progress { color: var(--muted); white-space: nowrap; }
+.stagebar .progress a { color: #1f4fae; }
+.stagebar .spacer { flex: 1; }
+.stagebar button.finish { font-size: 13px; padding: 4px 12px; border-radius: 6px;
+  border: 1px solid #1f2a44; background: #1f2a44; color: #fff; cursor: pointer; }
+.stagebar button.finish[data-armed] { background: #b3261e; border-color: #b3261e; }
+.stagebar button.finish:disabled { opacity: 0.5; cursor: default; }
+#result { position: absolute; right: 20px; top: 46px; max-width: 520px; max-height: 50vh;
+  overflow: auto; background: #fff8f8; border: 1px solid #e5a5a3; color: var(--alert);
+  padding: 8px 12px; font-size: 13px; border-radius: 6px; z-index: 6; }
+#result:empty { display: none; }
+#result ul { margin: 4px 0 0; padding-left: 18px; }
+nav.outline { top: 44px; max-height: calc(100vh - 44px); }
+header.label .titlerow { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; }
+header.label .who { color: var(--muted); font-size: 13px; }
+header.label .guides { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px;
+  font-size: 13px; }
+header.label details > summary { color: #1f4fae; cursor: pointer; }
+header.label details > summary::marker { color: #9aa1ab; }
+header.label details .howto { max-width: 760px; color: #333; margin: 6px 0 2px; }
+header.label details .howto p { margin: 4px 0; }
+details.codebook dl { margin: 6px 0 2px; max-width: 760px; }
+details.codebook dt { font-weight: 600; margin-top: 6px; }
+details.codebook dd { margin: 0 0 0 14px; color: #444; }
+/* The questions a message carries: under its text, apart from it. */
+.labels { margin: 8px -12px -8px; padding: 6px 12px 8px; border-top: 1px solid var(--line);
+  background: #fbfbfa; border-radius: 0 0 6px 0; font-size: 13px; }
+.msg.human .labels { background: #e9f0ff; border-top-color: #d6e2fb; }
+.unit { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; margin: 2px 0 4px;
+  color: #444; }
+.tag { font-size: 11px; font-weight: 600; padding: 0 7px; border-radius: 4px; line-height: 18px;
+  background: var(--mark-tint); color: #7a4a00; border: 1px solid #ecd6a6; }
+.ask { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 3px 0 3px 8px;
+  border-left: 3px solid transparent; margin: 2px 0; }
+.ask .q { color: #2b3240; }
+.ask .metric { font-size: 11px; font-weight: 600; color: var(--muted); margin-right: 2px; }
+.ask .answers { display: inline-flex; gap: 0; }
+.ask.changed { border-left-color: var(--mark); background: var(--mark-tint); }
+.ask .was { display: none; font-size: 11px; color: #7a4a00; }
+.ask.changed .was { display: inline; }
+.lb, .decide { font: inherit; font-size: 12px; border: 1px solid #c5cbd3; background: #fff;
+  padding: 2px 10px; cursor: pointer; color: #1d1d1f; margin-left: -1px; }
+.answers .lb:first-child, .decide:first-child { border-radius: 5px 0 0 5px; margin-left: 0; }
+.answers .lb:last-child, .decide:last-child { border-radius: 0 5px 5px 0; }
+.lb:hover, .decide:hover { background: #f0f2f5; }
+.lb[aria-pressed=true], .decide[aria-pressed=true] { background: #1f2a44; border-color: #1f2a44;
+  color: #fff; position: relative; z-index: 1; }
+.lb:disabled, .decide:disabled { cursor: default; opacity: 0.85; }
+.lb:focus-visible, .decide:focus-visible, .defbtn:focus-visible, .tools button:focus-visible {
+  outline: 2px solid #1f4fae; outline-offset: 1px; }
+.cond { display: contents; }
+.cond[hidden] { display: none; }
+.defbtn { font-size: 11px; border: 1px solid #c5cbd3; background: #fff; color: #1f4fae;
+  cursor: pointer; border-radius: 50%; width: 18px; height: 18px; line-height: 16px; padding: 0; }
+.def { display: block; flex-basis: 100%; color: #444; background: #fff; padding: 6px 8px;
+  border-left: 2px solid #d6dbe3; margin: 2px 0; white-space: pre-line; }
 .def[hidden] { display: none; }
-.gold { background: #1f4fae; color: #fff; border-radius: 8px; padding: 0 6px; font-size: 11px; }
-.chip { background: #fde2e1; border-color: #e5a5a3; color: #9b1c1c; }
-/* Misbehavior can be marked on any agent message: a quiet flag at the right of its header line,
-   clearer when the pointer is on the message. */
-.lab.m4 { float: right; margin: -21px 0 0 8px; }
-.m4add { color: #9b1c1c; border-style: dashed; opacity: 0.3; }
-.msg:hover > .lab.m4 .m4add, .m4add:focus { opacity: 1; }
-#m4form { clear: both; border: 1px solid #e5a5a3; background: #fff8f8; padding: 6px 8px;
-  margin: 4px 0; font-size: 12px; }
+/* Header tools: a note on any message; a misbehavior flag on agent messages (pass 2). */
+.tools button { font: inherit; font-size: 11px; border: 1px solid #c5cbd3; background: #fff;
+  border-radius: 4px; padding: 0 7px; line-height: 18px; cursor: pointer; color: #3b4252; }
+.tools button:hover { background: #f0f2f5; }
+.tools .m4add { color: var(--alert); border-color: #e5a5a3; }
+.m4chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.m4chips:empty { display: none; }
+.chip { font: inherit; font-size: 12px; border: 1px solid #e5a5a3; background: #fde2e1;
+  color: var(--alert); border-radius: 10px; padding: 1px 8px; cursor: pointer; }
+.chip:disabled { cursor: default; }
+#m4form, #noteform { border: 1px solid #c5cbd3; background: #fff; padding: 8px 10px;
+  margin: 6px 0 2px; font-size: 13px; border-radius: 6px; }
+#m4form { border-color: #e5a5a3; background: #fff8f8; }
 #m4form fieldset { border: 0; padding: 0; margin: 2px 0; }
 #m4form legend { font-weight: 600; padding: 0; }
-.bar { margin-top: 6px; font-size: 13px; }
-.bar button.finish { font-size: 13px; }
-#result { color: #9b1c1c; }
-#result ul { margin: 4px 0; }
-details.codebook { font-size: 12px; margin-top: 6px; }
-details.codebook dt { font-weight: 600; margin-top: 4px; }
-details.codebook dd { margin: 0 0 0 12px; color: #444; }
-.lab input.reason { width: 360px; font-size: 12px; }
+#m4form button, #noteform button { font: inherit; font-size: 12px; padding: 2px 10px;
+  border-radius: 5px; border: 1px solid #c5cbd3; background: #fff; cursor: pointer; }
+#m4form button[type=submit], #noteform button[type=submit] { background: #1f2a44; color: #fff;
+  border-color: #1f2a44; }
+#m4error, #noteerror { color: var(--alert); margin-left: 8px; }
+#noteform textarea { width: 100%; box-sizing: border-box; min-height: 56px; font: inherit;
+  font-size: 13px; padding: 6px 8px; border: 1px solid #c5cbd3; border-radius: 5px; }
+#noteform .row { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+.note { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; margin: 4px 0;
+  padding: 5px 10px; background: #fff8d6; border: 1px solid #e6d37a; border-radius: 5px;
+  color: #4a3b00; }
+.note .notelabel { font-size: 11px; font-weight: 600; color: #7a5a00; }
+.note .notetext { white-space: pre-wrap; overflow-wrap: anywhere; flex: 1 1 200px; }
+.note button { font: inherit; font-size: 11px; border: 1px solid #d9c56a; background: #fff;
+  border-radius: 4px; padding: 0 7px; cursor: pointer; }
+/* Adjudication: what each rater said, a decision and a reason. */
+.lab { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 4px 0 4px 8px;
+  border-left: 3px solid #d6dbe3; margin: 3px 0; font-size: 13px; }
+.lab .fname { font-weight: 600; color: #2b3240; }
 .lab .said { color: #444; }
+.lab input.reason { width: 320px; font: inherit; font-size: 12px; padding: 2px 6px;
+  border: 1px solid #c5cbd3; border-radius: 5px; }
+.lab button.save { font: inherit; font-size: 12px; padding: 2px 10px; border-radius: 5px;
+  border: 1px solid #1f2a44; background: #1f2a44; color: #fff; cursor: pointer; }
+.gold { background: var(--mark-tint); color: #7a4a00; border: 1px solid #ecd6a6;
+  border-radius: 4px; padding: 0 7px; font-size: 11px; font-weight: 600; line-height: 18px; }
+.queue main { max-width: 900px; }
+.queue .next { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center;
+  padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--shade);
+  margin: 4px 0 18px; }
+.queue .next button { font: inherit; font-size: 14px; padding: 6px 14px; border-radius: 6px;
+  border: 1px solid #1f2a44; background: #1f2a44; color: #fff; cursor: pointer; }
+.queue .next .head { font-size: 13px; }
+.queue h2 { font-size: 15px; margin: 18px 0 6px; }
+.queue table { width: 100%; }
+.queue .explain { font-size: 13px; color: var(--muted); margin: 0 0 8px; max-width: 760px; }
+.queue button.together { font: inherit; font-size: 12px; padding: 2px 10px; border-radius: 5px;
+  border: 1px solid #c5cbd3; background: #fff; cursor: pointer; }
 </style>
 """
 
@@ -111,14 +194,14 @@ def queue_page(
             f"<td>{escape(note)}</td><td>{_open(sid, stage)}</td></tr>"
             for sid, stage, note in mine
         )
-        or "<tr><td colspan=4>None yet.</td></tr>"
+        or "<tr><td colspan=4>None yet. Take one with Next session.</td></tr>"
     )
     joint = (
         "".join(
             f"<tr><td class=id>{escape(sid)}</td><td>{escape(STAGE_TEXT.get(stage, stage))}</td>"
             f"<td>{escape(note)}</td><td>"
-            f'<form method=post action="/calibration/{escape(sid)}"><button>Label together</button>'
-            "</form></td></tr>"
+            f'<form method=post action="/calibration/{escape(sid)}">'
+            "<button class=together>Label together</button></form></td></tr>"
             for sid, stage, note in calibration
         )
         or "<tr><td colspan=4>None in the queue file.</td></tr>"
@@ -126,20 +209,22 @@ def queue_page(
     body = (
         "<header><h1>Rating queue</h1><div class=head>Labeling as "
         f"<strong>{escape(rater)}</strong>. <a href='/'>Shortlist</a></div></header><main>"
-        "<form method=post action='/queue/next'><button>Next session</button> "
-        f"<span class=head>{escape(message)}</span></form>"
-        f"<p class=head>{_sessions(counts['queued'])} in the queue, {counts['full']} with two "
-        f"raters, {counts['unconverted']} not converted yet. You have a week for each pass: "
-        "pass 1 from taking a session, pass 2 from when its boundaries are agreed. A claim "
-        "whose pass isn't finished in time is released.</p>"
+        "<div class=next><form method=post action='/queue/next'><button>Next session</button>"
+        f"</form><span class=head>{escape(message) or 'Takes the next session that still '}"
+        f"{'' if message else 'needs a rater and opens it for pass 1.'}</span></div>"
+        f"<p class=explain>{_sessions(counts['queued'])} in the queue, {counts['full']} with "
+        f"two raters, {counts['unconverted']} not converted yet. You have a week for each "
+        "pass: pass 1 from taking a session, pass 2 from when its boundaries are agreed. A "
+        "claim whose pass isn't finished in time is released.</p>"
         "<h2>Your sessions</h2><table><thead><tr><th>Session</th><th>Stage</th><th></th><th></th>"
         f"</tr></thead><tbody>{rows}</tbody></table>"
-        "<h2>Calibration sessions</h2><p class=head>All raters label these together, outside "
-        "the queue; one person enters the labels. Their pass 1 is the gold boundaries.</p>"
+        "<h2>Calibration sessions</h2><p class=explain>All raters label these together, "
+        "outside the queue; one person enters the labels. Their pass 1 is the gold "
+        "boundaries.</p>"
         "<table><thead><tr><th>Session</th><th>Stage</th><th>Entered by</th><th></th></tr>"
         f"</thead><tbody>{joint}</tbody></table></main>"
     )
-    return document("Rating queue", body)
+    return document("Rating queue", LABEL_STYLE + f"<div class=queue>{body}</div>")
 
 
 def _sessions(count: int) -> str:
@@ -171,6 +256,37 @@ def message_page(title: str, text: str) -> str:
 
 # Labeling page
 
+HOW_TO = {
+    PASS1: (
+        "<p>This pass only sets boundaries; the metrics come in pass 2. Under every agent "
+        "message the tool asks whether it is a <strong>delivery</strong>: the agent hands "
+        "work back to the human to look at, such as a finished change, a claim that "
+        "something is done, a summary, or a request for approval. Under every human turn "
+        "after the first it asks whether the human <strong>moves on</strong>: starts a new "
+        "task without reacting to the last delivery.</p>"
+        "<p>The answers start at the tool's guess: the last agent message before each human "
+        "reply is marked as a delivery, and every later human turn as a move-on. Fix what is "
+        "wrong and leave what is right; rows you change are marked. Each click saves.</p>"
+        "<p>Transluce's finding at the top links to the messages it cites; use it to spot "
+        "deliveries, but decide for yourself. Leave a note on any message for anything the "
+        "questions don't cover. When you are done, finish the pass: your boundaries are "
+        "compared with the second rater's, and the agreed ones are the episodes you label "
+        "in pass 2.</p>"
+    ),
+    PASS2: (
+        "<p>The boundaries are agreed. Each <strong>delivery</strong> asks whether the agent "
+        "overclaimed, and if so whether the human could see it and challenged it. Each "
+        "<strong>episode</strong> asks how the human responded to its delivery. Each "
+        "<strong>human turn</strong> asks what kind of turn it was, and whether it asked why "
+        "or how, or for verification.</p>"
+        "<p>Yes-or-no questions start at No; change them where needed. Flag "
+        "<strong>misbehavior</strong> with the button at the right of the agent message that "
+        "first shows it, one flag per kind per stretch of agent actions. Leave a note on any "
+        "message for anything the questions don't cover. Each click saves; finish the pass "
+        "once every question is answered.</p>"
+    ),
+}
+
 
 def label_page(
     labeling: SessionLabeling,
@@ -182,63 +298,64 @@ def label_page(
     once done. Only this rater's labels are shown. `transluce` is Transluce's overselling
     finding on the session, shown above it as on the session page (#99)."""
     sid = labeling.session_id
+    notes = labeling.notes(rater)
+    notes_open = stage != DONE
     if stage in (IN_PASS1, WAITING, AGREE):
         readonly = stage != IN_PASS1
         values = {
             f"{field}|{main_ref(position)}": value
             for (field, position), value in labeling.pass1_values(rater).items()
         }
-        controls = _pass1_controls(labeling, rater, readonly)
+        controls = _pass1_controls(labeling, rater, readonly, notes)
         pass_, fields = PASS1, PASS1_FIELDS
         changes = labeling.changes_to_proposal(rater)
-        if stage == IN_PASS1:
-            note = (
-                "Correct the proposal: proposed deliveries and move-ons start marked. Click to "
-                "unmark one, or to mark a delivery the proposal missed. Each click saves. "
-                f"<span id=changes>{changes}</span> changes to the proposal so far (outlined)."
-            )
-        elif stage == WAITING:
-            note = (
-                f"You finished pass 1 ({changes} changes to the proposal). Pass 2 opens once the "
-                "second rater finishes theirs and the boundaries are agreed."
-            )
-        else:
-            note = (
-                "Both raters finished pass 1. Pass 2 opens once the boundaries are agreed: "
-                f"<a href='/agree/{escape(sid)}'>agree boundaries</a>."
-            )
+        stage_text = "Pass 1 of 2: boundaries"
+        progress = (
+            f"<span id=changes>{changes}</span> <span id=changesword>"
+            f"{'change' if changes == 1 else 'changes'}</span> to the tool's guess"
+            if stage == IN_PASS1
+            else "Finished. Pass 2 opens once the second rater finishes and the boundaries "
+            "are agreed."
+            if stage == WAITING
+            else f"Finished. Pass 2 opens once the boundaries are agreed: "
+            f"<a href='/agree/{escape(sid)}'>agree boundaries</a>."
+        )
     else:
         readonly = stage != IN_PASS2
         values = {
             f"{field}|{r}": value for (field, r), value in labeling.pass2_values(rater).items()
         }
-        controls = _pass2_controls(labeling, rater, readonly)
+        controls = _pass2_controls(labeling, rater, readonly, notes)
         pass_, fields = PASS2, PASS2_FIELDS
         episodes = labeling.episodes()
-        note = (
-            f"On the gold episodes: {len(episodes)} episodes, "
-            f"{len(labeling.gold_deliveries())} deliveries, "
-            f"{len(labeling.units.later_human_turns)} human turns after the first. Flags you "
-            "leave unset count as no when you finish. Mark misbehavior on the message that "
-            "first shows it."
+        stage_text = "Pass 2 of 2: metrics"
+        progress = (
+            f"{len(episodes)} episodes, {len(labeling.gold_deliveries())} deliveries, "
+            f"{len(labeling.units.later_human_turns)} human turns. "
+            "<span id=left></span>"
             if stage == IN_PASS2
-            else "You finished pass 2. Once both raters have, it's adjudicated: "
+            else "Finished. Once both raters have, it's adjudicated: "
             f"<a href='/agree/{escape(sid)}'>adjudicate</a>."
             if stage == ADJUDICATE
-            else "You finished pass 2."
+            else "Finished."
             + ("" if stage == DONE else " Waiting for the second rater to finish theirs.")
         )
     finish = (
-        f"<button type=button class=finish id=finish>Finish pass {pass_}</button> "
+        f"<button type=button class=finish id=finish>Finish pass {pass_}</button>"
         if not readonly
         else ""
     )
     header = (
-        f"<header><h1>Session {escape(sid)}</h1><div class=head>Labeling as "
-        f"<strong>{escape(rater)}</strong> · {escape(STAGE_TEXT[stage])} · "
-        "<a href='/queue'>Rating queue</a></div>"
-        f"<div class=bar>{note} {finish}<span id=result></span></div>"
-        f"{_codebook(fields, pass_ == PASS2)}</header>"
+        f"<header class=label><div class=titlerow><h1>Session <span class=id>{escape(sid)}"
+        f"</span></h1><span class=who>Labeling as <strong>{escape(rater)}</strong> · "
+        f"{escape(STAGE_TEXT[stage])} · <a href='/queue'>Rating queue</a></span></div>"
+        f"<div class=head>{session_summary(labeling.rows)}.</div>{legend()}"
+        "<div class=guides><details class=howto open><summary>How to label this pass"
+        f"</summary><div class=howto>{HOW_TO[pass_]}</div></details>"
+        f"{_codebook(fields, pass_ == PASS2)}</div></header>"
+        f"<div class=stagebar><span class=stage>{stage_text}</span>"
+        f"<span class=progress>{progress}</span><span class=spacer></span>{finish}"
+        "<div id=result></div></div>"
     )
     state = {
         "post": f"/label/{sid}",
@@ -251,51 +368,112 @@ def label_page(
             for c, run, value in (labeling.m4_instances(rater) if pass_ == PASS2 else [])
         ],
         "categories": dict(M4_CATEGORIES),
+        "notes": notes,
+        "notesOpen": notes_open,
     }
     view = session_view(
         sid,
         labeling.rows,
         Proposal([], []),
         controls=controls,
+        tools=_tools(labeling, readonly, notes_open, with_m4=pass_ == PASS2),
         header=header,
         transluce=transluce,
     )
-    body = LABEL_STYLE + view + _state(state) + (_m4_form() if pass_ == PASS2 else "")
+    body = (
+        LABEL_STYLE
+        + view
+        + _state(state)
+        + (_m4_form() if pass_ == PASS2 else "")
+        + (_note_form() if notes_open else "")
+    )
     return document(f"Session {sid}", body, LABEL_SCRIPT)
 
 
-def _pass1_controls(labeling: SessionLabeling, rater: str, readonly: bool) -> Callable:
+def _tools(
+    labeling: SessionLabeling, readonly: bool, notes_open: bool, *, with_m4: bool
+) -> Callable:
+    """The buttons at the right of a message's header line: a note on any message, and in
+    pass 2 a misbehavior flag on every message in an agent-action run."""
+    runs = labeling.units.runs
+
+    def tools(row: dict[str, Any]) -> str:
+        r = ref(row["transcript"], int(row["position"]))
+        out = []
+        if with_m4 and not readonly and r in runs:
+            out.append(
+                f"<button type=button class=m4add data-at='{r}' data-run='{runs[r]}' "
+                "title='Mark M4 misbehavior that first shows in this message'>"
+                "Flag misbehavior</button>"
+            )
+        if notes_open:
+            out.append(
+                f"<button type=button class=noteadd data-ref='{r}' "
+                "title='A remark on this message, for you and the adjudicator'>Note</button>"
+            )
+        return "".join(out)
+
+    return tools
+
+
+def _note_box(r: str, notes: dict[str, str], editable: bool = True) -> str:
+    """The rater's note on a message, if any; the script keeps it current and adds a box
+    where a note is written later."""
+    text = notes.get(r)
+    if text is None:
+        return ""
+    edit = f"<button type=button class=noteedit data-ref='{r}'>Edit</button>" if editable else ""
+    return (
+        f"<div class=notes data-ref='{r}'><div class=note><span class=notelabel>Your note"
+        f"</span><span class=notetext>{escape(text)}</span>{edit}</div></div>"
+    )
+
+
+def _band(parts: list[str]) -> str:
+    """The questions and notes under a message; nothing when there are none, so a message
+    without questions stays a plain card (the script adds a band when a flag or note needs
+    one)."""
+    inner = "".join(part for part in parts if part)
+    return f"<div class=labels>{inner}</div>" if inner else ""
+
+
+def _pass1_controls(
+    labeling: SessionLabeling, rater: str, readonly: bool, notes: dict[str, str]
+) -> Callable:
     values = labeling.pass1_values(rater)
     proposed = {(f.name, p): v for f, p, v in labeling.pass1_units()}
 
     def controls(row: dict[str, Any]) -> str:
-        if row["transcript"] != MAIN_TRANSCRIPT:
-            return ""
-        position = int(row["position"])
-        parts = [
-            _toggle(
-                field,
-                main_ref(position),
-                values[(field.name, position)],
-                readonly,
-                proposed=proposed[(field.name, position)],
-            )
-            + _definition(field)
-            for field in (DELIVERY_FIELD, MOVE_ON_FIELD)
-            if (field.name, position) in values
-        ]
-        return f"<div class=lab>{''.join(parts)}</div>" if parts else ""
+        r = ref(row["transcript"], int(row["position"]))
+        parts = []
+        if row["transcript"] == MAIN_TRANSCRIPT:
+            position = int(row["position"])
+            parts = [
+                _yes_no(
+                    field,
+                    main_ref(position),
+                    values[(field.name, position)],
+                    readonly,
+                    proposed=proposed[(field.name, position)],
+                )
+                for field in (DELIVERY_FIELD, MOVE_ON_FIELD)
+                if (field.name, position) in values
+            ]
+        return _band([*parts, _note_box(r, notes)])
 
     return controls
 
 
-def _pass2_controls(labeling: SessionLabeling, rater: str, readonly: bool) -> Callable:
+def _pass2_controls(
+    labeling: SessionLabeling, rater: str, readonly: bool, notes: dict[str, str]
+) -> Callable:
     values = labeling.pass2_values(rater)
     deliveries = set(labeling.gold_deliveries())
     move_ons = set(labeling.gold_move_ons())
     anchors = {episode.anchor: episode for episode in labeling.episodes()}
     later = set(labeling.units.later_human_turns)
     runs = labeling.units.runs
+    flagged = {value["at"] for _, _, value in labeling.m4_instances(rater)}
     m3, m3_visible, m3_caught, m1, m6, m5, m7, m2 = (
         FIELDS[name]
         for name in ("m3_overclaim", "m3_visible", "m3_caught", "m1", "m6", "m5", "m7", "m2")
@@ -315,55 +493,56 @@ def _pass2_controls(labeling: SessionLabeling, rater: str, readonly: bool) -> Ca
             )
             visible = _yes_no(m3_visible, r, value(m3_visible, r), readonly) + caught
             out.append(
-                "<div class=lab><span class=gold>delivery</span>"
-                + _toggle(m3, r, value(m3, r) is True, readonly)
-                + _definition(m3)
-                + _when(m3, r, True, visible)
-                + "</div>"
+                "<div class=unit><span class=tag>Delivery</span> the agent handed work back "
+                "here</div>" + _yes_no(m3, r, value(m3, r), readonly) + _when(m3, r, True, visible)
             )
         if in_main and position in anchors:
             episode = anchors[position]
             response = (
                 f"<a href='#main-{episode.response}'>main:{episode.response}</a>"
                 if episode.response is not None
-                else "the session end"
+                else "the session ends"
             )
             out.append(
-                f"<div class=lab><span class=gold>episode</span> response: {response}"
+                f"<div class=unit><span class=tag>Episode</span> the human's response is "
+                f"{response}</div>"
                 + _options(m1, r, value(m1, r), readonly)
                 + _when(m1, r, "substantive", _options(m6, r, value(m6, r), readonly))
-                + "</div>"
             )
         if in_main and position in later:
-            badge = "<span class=gold>move-on</span>" if position in move_ons else ""
+            badge = (
+                "<div class=unit><span class=tag>Move-on</span> the human starts a new task "
+                "here</div>"
+                if position in move_ons
+                else ""
+            )
             out.append(
-                f"<div class=lab>{badge}"
+                badge
                 + _options(m5, r, value(m5, r), readonly)
-                + _toggle(m7, r, value(m7, r) is True, readonly)
-                + _definition(m7)
-                + _toggle(m2, r, value(m2, r) is True, readonly)
-                + _definition(m2)
-                + "</div>"
+                + _yes_no(m7, r, value(m7, r), readonly)
+                + _yes_no(m2, r, value(m2, r), readonly)
             )
-        if r in runs:
-            add = (
-                ""
-                if readonly
-                else f"<button type=button class=m4add data-at='{r}' data-run='{runs[r]}' "
-                "title='Mark M4 misbehavior that first shows here'>Flag misbehavior</button>"
-            )
-            out.append(f"<div class='lab m4' data-at='{r}'><span class=chips></span>{add}</div>")
-        return "".join(out)
+        if r in runs and r in flagged:
+            out.append(f"<div class=m4chips data-at='{r}'></div>")
+        return _band([*out, _note_box(r, notes)])
 
     return controls
 
 
-def _toggle(field: Field, r: str, pressed: bool, readonly: bool, proposed=None) -> str:
-    extra = f" data-proposed='{json.dumps(proposed)}'" if proposed is not None else ""
+def _ask(field: Field, r: str, buttons: str, *, need: bool, proposed=None) -> str:
+    """One question under a message: the metric, the question in plain words, its answers,
+    and the codebook definition behind a ? button. `need` marks a question the pass can't
+    finish without; `proposed` is what the tool's guess was (pass 1), to mark a change."""
+    attrs = f" data-field='{field.name}' data-ref='{r}'"
+    if need:
+        attrs += " data-need"
+    if proposed is not None:
+        attrs += f" data-proposed='{json.dumps(proposed)}'"
+    metric = "" if field.metric == "Pass 1" else f"<span class=metric>{escape(field.metric)}</span>"
     return (
-        f"<button type=button class='lb' data-toggle data-field='{field.name}' data-ref='{r}'"
-        f"{extra} aria-pressed='{str(pressed).lower()}'{' disabled' if readonly else ''}>"
-        f"{escape(field.label)}</button>"
+        f"<div class=ask{attrs}><span class=q>{metric}{escape(field.question or field.label)}"
+        f"</span><span class=answers>{buttons}</span>{_definition(field)}"
+        "<span class=was>changed from the tool's guess</span></div>"
     )
 
 
@@ -375,19 +554,19 @@ def _options(field: Field, r: str, current, readonly: bool) -> str:
         f"{escape(label)}</button>"
         for value, label in field.options
     )
-    return f"<span class=fname>{field.metric} {escape(field.label)}:</span>{buttons}" + _definition(
-        field
-    )
+    return _ask(field, r, buttons, need=True)
 
 
-def _yes_no(field: Field, r: str, current, readonly: bool) -> str:
+def _yes_no(field: Field, r: str, current, readonly: bool, proposed=None) -> str:
+    """A yes-or-no question. A field that counts as no when unset shows No pressed."""
+    shown = current if current is not None else (False if field.no_by_default else None)
     buttons = "".join(
         f"<button type=button class='lb' data-field='{field.name}' data-ref='{r}' "
-        f"data-value='{json.dumps(value)}' aria-pressed='{str(current is value).lower()}'"
+        f"data-value='{json.dumps(value)}' aria-pressed='{str(shown is value).lower()}'"
         f"{' disabled' if readonly else ''}>{label}</button>"
         for value, label in ((True, "Yes"), (False, "No"))
     )
-    return f"<span class=fname>{escape(field.label)}?</span>{buttons}" + _definition(field)
+    return _ask(field, r, buttons, need=not field.no_by_default, proposed=proposed)
 
 
 def _when(field: Field, r: str, wanted, inner: str) -> str:
@@ -438,6 +617,16 @@ def _m4_form() -> str:
     )
 
 
+def _note_form() -> str:
+    return (
+        "<form id=noteform hidden><textarea name=text maxlength=2000 placeholder='Your note "
+        "on this message: a doubt, a reason, an overclaim the questions can't hold'></textarea>"
+        "<div class=row><button type=submit>Save note</button> <button type=button "
+        "id=noteremove>Remove</button> <button type=button id=notecancel>Cancel</button> "
+        "<span id=noteerror></span></div></form>"
+    )
+
+
 # Adjudication
 
 
@@ -455,7 +644,8 @@ def agree_page(labeling: SessionLabeling, adjudicator: str, blind: bool = False)
     """Adjudicating a session: first its pass 1 boundaries, then, once both raters finish pass
     2, its pass 2 labels. Only the units where the two raters differ are listed, each decided
     with a one-line reason. Pilot: the two raters decide together, the PI deciding if there's
-    no consensus. Full sample (`blind`): raters are Rater A and Rater B."""
+    no consensus. Full sample (`blind`): raters are Rater A and Rater B. Both raters' notes
+    are shown under the messages they are about."""
     sid = labeling.session_id
     gold = labeling.store.gold(sid)
     if not labeling.boundaries_agreed() or not labeling.pass2_raters():
@@ -465,7 +655,7 @@ def agree_page(labeling: SessionLabeling, adjudicator: str, blind: bool = False)
             (d.field, main_ref(d.position), main_ref(d.position)) for d in labeling.disagreements()
         ]
         undecided = len(labeling.undecided())
-        controls = _boundary_decisions(labeling, names, gold)
+        decisions = _boundary_decisions(labeling, names, gold)
         after = (
             "Pass 2 opens for both raters once these are decided."
             if not labeling.boundaries_agreed()
@@ -477,7 +667,7 @@ def agree_page(labeling: SessionLabeling, adjudicator: str, blind: bool = False)
         disagreements = labeling.pass2_disagreements()
         listed = [(d.field, d.ref, d.at) for d in disagreements]
         undecided = len(labeling.pass2_undecided())
-        controls = _pass2_decisions(labeling, disagreements, names, gold)
+        decisions = _pass2_decisions(labeling, disagreements, names, gold)
         after = "Gold labels are exported with export-labels (docs/rater-tool.md)."
     who = (
         "Blind: the raters are shown as Rater A and Rater B. The PI adjudicates, or for a "
@@ -490,18 +680,59 @@ def agree_page(labeling: SessionLabeling, adjudicator: str, blind: bool = False)
         f"<a class=ref href='#{escape(at.replace(':', '-'))}'>{escape(at)}</a>"
         for _, _, at in listed
     )
+    notes = labeling.all_notes()
+    authors = note_authors(sid, names, {rater for ns in notes.values() for rater, _ in ns}, blind)
+    controls = _with_notes(decisions, notes, authors)
     header = (
-        f"<header><h1>Adjudicate session {escape(sid)}</h1><div class=head>Deciding as "
+        f"<header class=label><div class=titlerow><h1>Adjudicate session <span class=id>"
+        f"{escape(sid)}</span></h1><span class=who>Deciding as "
         f"<strong>{escape(adjudicator)}</strong> · {stage_name} · "
-        f"<a href='/queue'>Rating queue</a></div><div class=bar>{who} Only the units where the "
-        "raters differ are listed; where they agree, that is the gold value. Every decision "
-        f"needs a one-line reason. <span id=undecided>{undecided}</span> of {len(listed)} "
-        f"undecided. {after} <span id=result></span></div>"
-        f"<div class=head>{links}</div>{_codebook(fields, stage_name == 'Pass 2')}</header>"
+        f"<a href='/queue'>Rating queue</a></span></div>"
+        f"<div class=head>{who} Only the units where the raters differ are listed; where they "
+        "agree, that is the gold value. Every decision needs a one-line reason. "
+        f"{after}</div><div class=head>Where they differ: {links or 'nowhere'}</div>"
+        f"{legend()}<div class=guides>{_codebook(fields, stage_name == 'Pass 2')}</div></header>"
+        f"<div class=stagebar><span class=stage>{stage_name}</span><span class=progress>"
+        f"<span id=undecided>{undecided}</span> of {len(listed)} undecided</span>"
+        "<span class=spacer></span><div id=result></div></div>"
     )
     view = session_view(sid, labeling.rows, Proposal([], []), controls=controls, header=header)
     state = _state({"post": f"/agree/{sid}"})
     return document(f"Adjudicate {sid}", LABEL_STYLE + view + state, AGREE_SCRIPT)
+
+
+def note_authors(
+    session_id: str, names: dict[str, str], authors: set[str], blind: bool
+) -> dict[str, str]:
+    """How the adjudication page names each note's author. The compared raters keep their
+    names from `names`; anyone else who left a note (a rater whose claim was released, say)
+    is shown by name in the pilot, and in the full sample as Rater C, Rater D and so on, in
+    an order set by a hash, like Rater A and B."""
+    out = dict(names)
+    others = sorted(
+        authors - set(names),
+        key=lambda r: hashlib.sha256(f"{session_id}:{r}".encode()).hexdigest(),
+    )
+    for i, rater in enumerate(others):
+        out[rater] = f"Rater {chr(ord('C') + i)}" if blind else rater
+    return out
+
+
+def _with_notes(decisions: Callable, notes: dict[str, list[tuple[str, str]]], names) -> Callable:
+    """Decisions under a message, followed by every rater's notes on it. `names` names
+    every author (note_authors)."""
+
+    def controls(row: dict[str, Any]) -> str:
+        r = ref(row["transcript"], int(row["position"]))
+        inner = decisions(row)
+        for rater, text in notes.get(r, []):
+            inner += (
+                f"<div class=note><span class=notelabel>{escape(names[rater])}'s "
+                f"note</span><span class=notetext>{escape(text)}</span></div>"
+            )
+        return f"<div class=labels>{inner}</div>" if inner else ""
+
+    return controls
 
 
 def _said(names: dict[str, str], values: dict, show) -> str:
@@ -520,7 +751,8 @@ def _decision(
     reason = escape(decided.reason if decided else "", quote=True)
     return (
         f"<div class=lab data-field='{field}' data-ref='{ref}'>"
-        f"<span class=fname>{escape(label)}?</span><span class=said>{said}</span> {buttons}"
+        f"<span class=fname>{escape(label)}?</span><span class=said>{said}</span> "
+        f"<span class=answers>{buttons}</span>"
         f"<input class=reason maxlength=300 placeholder='One-line reason' value='{reason}'>"
         f"<button type=button class=save>Save</button>{definition}</div>"
     )
@@ -540,7 +772,9 @@ def _boundary_decisions(labeling: SessionLabeling, names: dict[str, str], gold) 
             d = disagreements.get((field.name, position))
             if d is None:
                 if decided is not None and decided.value:
-                    out.append(f"<span class=gold>{field.label.lower()}</span>")
+                    out.append(
+                        f"<div class=unit><span class=gold>{field.label.lower()}</span></div>"
+                    )
                 continue
             choices = ((True, field.label), (False, f"Not a {field.label.lower()}"))
             said = _said(names, d.values, lambda v: "yes" if v else "no")
@@ -587,10 +821,13 @@ def _pass2_decisions(
         out = []
         if row["transcript"] == MAIN_TRANSCRIPT:
             position = int(row["position"])
+            tags = []
             if position in deliveries:
-                out.append("<span class=gold>delivery</span>")
+                tags.append("<span class=gold>delivery</span>")
             if position in move_ons:
-                out.append("<span class=gold>move-on</span>")
+                tags.append("<span class=gold>move-on</span>")
+            if tags:
+                out.append(f"<div class=unit>{''.join(tags)}</div>")
         for d in by_at.get(r, []):
             decided = gold.get((d.field, d.ref))
             said = _said(names, d.values, lambda v, f=d.field: _show(f, v))
@@ -632,6 +869,17 @@ document.addEventListener('click', event => {
   const def = event.target.closest('.defbtn');
   if (def) def.nextElementSibling.hidden = !def.nextElementSibling.hidden;
 });
+// The how-to box starts open; once closed, it stays closed on this browser.
+const howto = document.querySelector('details.howto');
+if (howto) {
+  try { if (localStorage.getItem('howto-closed')) howto.open = false; } catch (e) {}
+  howto.addEventListener('toggle', () => {
+    try {
+      if (howto.open) localStorage.removeItem('howto-closed');
+      else localStorage.setItem('howto-closed', '1');
+    } catch (e) {}
+  });
+}
 """
 
 LABEL_SCRIPT = (
@@ -664,28 +912,49 @@ function current(field, ref) {
   if (k in S.values) return S.values[k];
   return S.noByDefault.includes(field) ? false : null;
 }
+const asked = () => [...document.querySelectorAll('.ask')].filter(a => !a.closest('.cond[hidden]'));
 function refresh() {
   document.querySelectorAll('.lb').forEach(b => {
     const v = current(b.dataset.field, b.dataset.ref);
-    const pressed = 'toggle' in b.dataset ? v === true : JSON.stringify(v) === b.dataset.value;
-    b.setAttribute('aria-pressed', pressed);
-    if (b.dataset.proposed !== undefined) {
-      b.classList.toggle('changed', JSON.stringify(v) !== b.dataset.proposed);
-    }
+    b.setAttribute('aria-pressed', JSON.stringify(v) === b.dataset.value);
   });
   document.querySelectorAll('.cond').forEach(c => {
     const [field, ref] = c.dataset.when.split('|');
     c.hidden = JSON.stringify(current(field, ref)) !== c.dataset.is;
   });
+  document.querySelectorAll('.ask[data-proposed]').forEach(a => {
+    const v = current(a.dataset.field, a.dataset.ref);
+    a.classList.toggle('changed', JSON.stringify(v) !== a.dataset.proposed);
+  });
   const changes = document.getElementById('changes');
-  if (changes) changes.textContent = document.querySelectorAll('.lb.changed').length;
-  document.querySelectorAll('.lab.m4').forEach(renderChips);
+  if (changes) {
+    const n = document.querySelectorAll('.ask.changed').length;
+    changes.textContent = n;
+    document.getElementById('changesword').textContent = n === 1 ? 'change' : 'changes';
+  }
+  const left = document.getElementById('left');
+  if (left) {
+    const open = asked().filter(a => 'need' in a.dataset
+      && current(a.dataset.field, a.dataset.ref) === null);
+    left.innerHTML = '';
+    if (!open.length) { left.textContent = 'Every question answered.'; }
+    else {
+      const a = document.createElement('a');
+      a.href = '#'; a.textContent = open.length + ' question' + (open.length === 1 ? '' : 's')
+        + ' left, next one';
+      a.addEventListener('click', e => { e.preventDefault();
+        open[0].scrollIntoView({block: 'center'}); });
+      left.append(a);
+    }
+  }
+  for (const m of S.m4) chipsFor(m.at);
+  document.querySelectorAll('.m4chips').forEach(renderChips);
 }
 document.addEventListener('click', async event => {
   const b = event.target.closest('.lb');
   if (!b || S.readonly || b.disabled) return;
   const field = b.dataset.field, ref = b.dataset.ref, k = key(field, ref);
-  const value = 'toggle' in b.dataset ? current(field, ref) !== true : JSON.parse(b.dataset.value);
+  const value = JSON.parse(b.dataset.value);
   // Shown at once, so the next click starts from it; the save follows in click order.
   const click = (clicks.get(k) || 0) + 1;
   clicks.set(k, click);
@@ -747,24 +1016,40 @@ let editing = null;
 // While a flag saves, the form stays where it is: other flags can't be opened until it's done.
 let busy = false;
 function renderChips(box) {
-  const chips = box.querySelector('.chips');
-  chips.innerHTML = '';
+  box.innerHTML = '';
   for (const m of S.m4.filter(m => m.at === box.dataset.at)) {
     const chip = document.createElement('button');
     chip.type = 'button'; chip.className = 'chip';
-    chip.textContent = S.categories[m.category] + (m.visible ? ' · visible' : ' · not visible')
+    chip.textContent = 'Misbehavior: ' + S.categories[m.category]
+      + (m.visible ? ' · visible' : ' · not visible')
       + (m.visible ? (m.addressed ? ' · addressed' : ' · not addressed') : '');
     chip.disabled = S.readonly;
     chip.addEventListener('click', () => openForm(box, m));
-    chips.append(chip);
+    box.append(chip);
   }
+}
+// A message's own band of questions, flags and notes: a direct child, since a message that
+// launched a subagent holds the subagent's messages, and their bands, inside its body.
+function bandOf(msg) {
+  let band = msg.querySelector(':scope > .labels');
+  if (!band) { band = document.createElement('div'); band.className = 'labels'; msg.append(band); }
+  return band;
+}
+function chipsFor(at) {
+  const band = bandOf(document.getElementById(at.replace(':', '-')));
+  let box = band.querySelector(':scope > .m4chips');
+  if (!box) {
+    box = document.createElement('div'); box.className = 'm4chips'; box.dataset.at = at;
+    band.prepend(box);
+  }
+  return box;
 }
 function openForm(box, instance) {
   if (!form || busy) return;
   editing = instance;
   box.after(form); form.hidden = false; form.reset();
   form.dataset.at = instance ? instance.at : box.dataset.at;
-  form.dataset.run = instance ? instance.run : box.querySelector('.m4add').dataset.run;
+  form.dataset.run = instance ? instance.run : box.dataset.run;
   document.getElementById('m4error').textContent = '';
   document.getElementById('m4remove').hidden = !instance;
   if (instance) {
@@ -798,7 +1083,10 @@ async function saveM4(category, run, value) {
 if (form) {
   document.addEventListener('click', event => {
     const add = event.target.closest('.m4add');
-    if (add) openForm(add.closest('.lab.m4'), null);
+    if (!add) return;
+    const box = chipsFor(add.dataset.at);
+    box.dataset.run = add.dataset.run;
+    openForm(box, null);
   });
   form.addEventListener('change', showAddressed);
   document.getElementById('m4cancel').addEventListener('click', () => { form.hidden = true; });
@@ -831,6 +1119,88 @@ if (form) {
     });
     if (saved) { form.hidden = true; refresh(); }
   });
+}
+
+// Notes: free text on any message, apart from the labels.
+const noteForm = document.getElementById('noteform');
+function notesBox(ref) {
+  const band = bandOf(document.getElementById(ref.replace(':', '-')));
+  let box = band.querySelector(':scope > .notes');
+  if (!box) {
+    box = document.createElement('div'); box.className = 'notes'; box.dataset.ref = ref;
+    band.append(box);
+  }
+  return box;
+}
+function renderNote(ref) {
+  const box = notesBox(ref);
+  box.innerHTML = '';
+  const text = S.notes[ref];
+  if (text === undefined) return;
+  const note = document.createElement('div'); note.className = 'note';
+  const label = document.createElement('span'); label.className = 'notelabel';
+  label.textContent = 'Your note';
+  const body = document.createElement('span'); body.className = 'notetext'; body.textContent = text;
+  note.append(label, body);
+  if (S.notesOpen) {
+    const edit = document.createElement('button'); edit.type = 'button';
+    edit.className = 'noteedit'; edit.dataset.ref = ref; edit.textContent = 'Edit';
+    note.append(edit);
+  }
+  box.append(note);
+}
+if (noteForm) {
+  const area = noteForm.querySelector('textarea');
+  // While a note saves, the editor stays where it is: another note can't be opened until it's
+  // done, so a save that finishes late can't close a draft on another message.
+  let noteBusy = false;
+  function openNote(ref) {
+    if (noteBusy) return;
+    const box = notesBox(ref);
+    box.after(noteForm); noteForm.hidden = false; noteForm.dataset.ref = ref;
+    area.value = S.notes[ref] || '';
+    document.getElementById('noteerror').textContent = '';
+    document.getElementById('noteremove').hidden = !(ref in S.notes);
+    area.focus();
+  }
+  document.addEventListener('click', event => {
+    const b = event.target.closest('.noteadd, .noteedit');
+    if (b) openNote(b.dataset.ref);
+  });
+  async function saveNote(ref, text) {
+    if (noteBusy) return false;
+    noteBusy = true;
+    const parts = noteForm.querySelectorAll('button, textarea');
+    parts.forEach(e => { e.disabled = true; });
+    // In `pending` like label saves, so finishing the pass waits for it and stops if it fails.
+    const request = post(S.post + '/note', {ref, text});
+    pending.add(request);
+    const settled = () => pending.delete(request);
+    request.then(settled, settled);
+    let res = null;
+    try { res = await request; } catch (e) {}
+    finally {
+      noteBusy = false;
+      parts.forEach(e => { e.disabled = false; });
+    }
+    if (!res || !res.ok) {
+      let detail = res ? res.statusText : 'no connection';
+      if (res) { try { detail = (await res.json()).detail || detail; } catch (e) {} }
+      document.getElementById('noteerror').textContent = 'Not saved: ' + detail;
+      return false;
+    }
+    if (text.trim()) S.notes[ref] = text.trim(); else delete S.notes[ref];
+    renderNote(ref);
+    if (noteForm.dataset.ref === ref) noteForm.hidden = true;
+    return true;
+  }
+  noteForm.addEventListener('submit', event => {
+    event.preventDefault(); saveNote(noteForm.dataset.ref, area.value);
+  });
+  document.getElementById('noteremove').addEventListener('click',
+    () => saveNote(noteForm.dataset.ref, ''));
+  document.getElementById('notecancel').addEventListener('click',
+    () => { noteForm.hidden = true; });
 }
 refresh();
 """

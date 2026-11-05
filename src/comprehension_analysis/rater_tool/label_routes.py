@@ -26,6 +26,7 @@ from comprehension_analysis.rater_tool.label_pages import (
     queue_page,
 )
 from comprehension_analysis.rater_tool.labeling import (
+    DONE,
     IN_PASS1,
     IN_PASS2,
     PASS1,
@@ -59,6 +60,11 @@ class LabelRequest(BaseModel):
 
 class FinishRequest(BaseModel):
     pass_: int = Field(alias="pass")
+
+
+class NoteRequest(BaseModel):
+    ref: str
+    text: str = ""
 
 
 class DecideRequest(BaseModel):
@@ -217,6 +223,24 @@ def add_labeling_routes(
                     session.set_pass1(name, body.field, int(position), body.value)
                     return {"changes": session.changes_to_proposal(name)}
                 session.set_pass2(name, body.field, body.ref, body.value)
+            except LabelError as error:
+                raise HTTPException(422, str(error)) from error
+        return {}
+
+    @app.post("/label/{session_id}/note")
+    def note(session_id: str, body: NoteRequest, request: Request) -> dict:
+        """A rater's note on a message: free text beside the labels, kept until the session
+        is done. Empty text removes it."""
+        name = rater(request)
+        with lock:
+            session = labeling(session_id)
+            session_stage = stage(session, name)
+            if session_stage in (UNCLAIMED, RELEASED, DONE):
+                raise HTTPException(
+                    409, f"This session is at: {STAGE_TEXT.get(session_stage, session_stage)}"
+                )
+            try:
+                session.set_note(name, body.ref, body.text)
             except LabelError as error:
                 raise HTTPException(422, str(error)) from error
         return {}
