@@ -11,7 +11,8 @@ database (no PRAGMA, no INSERT OR IGNORE, no upserts), and an engine runs it:
   that wrote a row another transaction also wrote (SQLSTATE 40001, OC000), and the label store
   retries it (`is_conflict`). DSQL connects with short-lived IAM tokens, made by AWS's
   connector for each new connection; a connection lasts at most an hour, so ones older than
-  `MAX_AGE` are closed rather than reused.
+  `MAX_AGE` are closed rather than reused. One that sat idle (Lambda freezes between
+requests) is checked with `SELECT 1` first, and replaced if it's gone.
 
 `open_engine` picks one: `dsql://HOST` (the cluster's endpoint; `?region=…&user=…` when not
 the defaults), `postgresql://…`, or a path to a SQLite file. Tables live in the `public`
@@ -29,6 +30,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 MAX_AGE = 50 * 60  # seconds a DSQL connection is reused; DSQL closes them after an hour
+PING_AFTER = 30  # seconds idle after which a connection is checked before it's reused
 IDLE = 4  # connections kept open for reuse
 APP_USER = "rater_tool_app"  # the database role the hosted tool connects as
 NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
@@ -90,7 +92,7 @@ class PostgresEngine:
     def __init__(self, conninfo: str, *, create: bool = True):
         self.conninfo = conninfo
         self.create = create
-        self._idle: list[tuple[Any, float]] = []
+        self._idle: list[tuple[Any, float]] = []  # (connection, when it was put back)
         self._born: dict[int, float] = {}  # when each open connection was made
         self._lock = threading.Lock()
 
@@ -109,12 +111,22 @@ class PostgresEngine:
         return db
 
     def connect(self):
-        with self._lock:
-            while self._idle:
-                db, born = self._idle.pop()
-                if not db.closed and time.monotonic() - born < MAX_AGE:
-                    return db
-                self._close(db)
+        while True:
+            with self._lock:
+                if not self._idle:
+                    break
+                db, idle_since = self._idle.pop()
+                born = self._born.get(id(db), 0.0)
+            now = time.monotonic()
+            if (
+                db.closed
+                or now - born >= MAX_AGE
+                or (now - idle_since >= PING_AFTER and not _answers(db))
+            ):
+                with self._lock:
+                    self._close(db)
+                continue
+            return db
         db = self._new()
         with self._lock:
             self._born[id(db)] = time.monotonic()
@@ -136,9 +148,8 @@ class PostgresEngine:
 
     def release(self, db, reusable: bool) -> None:
         with self._lock:
-            born = self._born.get(id(db), 0.0)
             if reusable and not db.closed and len(self._idle) < IDLE:
-                self._idle.append((db, born))
+                self._idle.append((db, time.monotonic()))
                 return
             self._close(db)
 
@@ -197,6 +208,15 @@ class DSQLEngine(PostgresEngine):
 
     def _new(self):
         return self._open()  # DSQL is always at repeatable read
+
+
+def _answers(db) -> bool:
+    try:
+        db.execute("SELECT 1")
+        db.rollback()
+        return True
+    except Exception:
+        return False
 
 
 def open_engine(spec: str | Path):

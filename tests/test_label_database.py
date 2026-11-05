@@ -256,3 +256,18 @@ def test_a_dry_runs_session_can_be_removed(tmp_path, capsys):
     assert "Removed 4 rows" in capsys.readouterr().out  # claim, label, history, guard
     assert [c.session_id for c in store.claims()] == ["s2"]
     assert store.claim_first(["s1"], "ben", limit=2, window=window, available=lambda _: True)
+
+
+def test_a_connection_that_went_away_while_idle_is_replaced(database, monkeypatch):
+    from comprehension_analysis.rater_tool import database as engines
+
+    store = LabelStore(database)
+    store.claims()  # leaves one connection idle in the pool
+    ((idle, _),) = store.engine._idle
+    idle.close()  # what a frozen Lambda's connection can come back as
+    assert store.claims() == []
+    ((alive, _),) = store.engine._idle
+    monkeypatch.setattr(engines, "PING_AFTER", 0)
+    alive.pgconn.finish()  # gone without psycopg noticing: only a query finds out
+    assert store.claims() == []
+    assert store.engine._idle[0][0] is not alive
