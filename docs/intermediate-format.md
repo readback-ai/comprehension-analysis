@@ -19,7 +19,7 @@ backwards in places (parallel tool results finish out of order).
 | `position` | int | 0-based position in its transcript. A message reference is (`transcript`, `position`). |
 | `role` | string | `user`, `assistant` or `tool`. |
 | `kind` | string | What the message is; see Kinds below. |
-| `is_human_turn` | bool | Whether the row is a human turn (spec §3): typed by the human, or explicit feedback or approval given through a tool result (an answer to the agent's question, feedback typed when declining a permission prompt, a plan approval). True only for the human-turn kinds below, and never in a subagent transcript. |
+| `is_human_turn` | bool | Whether the row is a human turn (spec §3): typed by the human, or explicit feedback or approval given through a tool result (an answer to the agent's question, feedback typed when declining a permission prompt, a plan approval). A local slash command such as `/context` is not one (#98). True only for the human-turn kinds below, and never in a subagent transcript. |
 | `is_human_action` | bool | Whether the row is a human action (PI decision, Oct 26, #92): the human acted through a tool's prompt without words of their own, such as declining a tool call. Raters see it and it counts as oversight, but it is not a human turn. True only for the human-action kinds below, and never in a subagent transcript. |
 | `is_interrupt` | bool | An interrupt notice (`[Request interrupted by user…]`). |
 | `timestamp` | timestamp (UTC) | When the message was logged; for a merged response, its first entry. |
@@ -78,7 +78,8 @@ User rows:
 | Kind | Human turn | What it is |
 | --- | --- | --- |
 | `prompt` | yes | Text the human typed, with any pasted images or IDE context. |
-| `slash_command` | yes | A slash command the human ran, such as `/clear` or a custom command. |
+| `slash_command` | yes | A prompt command: a slash command that expands into instructions for the agent, such as `/commit` or a custom or plugin command. Its expanded text follows it as `injected` or `skill_body`. |
+| `local_command` | no | A local command (#98): a slash command that runs inside Claude Code and gives the agent no work, such as `/context`, `/model`, `/clear`, `/compact`, `/plan` or `/exit`. Raters see it and its output, but it doesn't move on or answer a delivery; the human's next turn does. |
 | `bash_input` | yes | A shell command the human ran with `!` (spec §4, M2). |
 | `queued_prompt` | yes | A prompt typed while the agent worked, delivered mid-turn: as its own entry, or as text beside the result of the tool that was running. |
 | `interrupt` | no | An interrupt notice. M1 treats it and the next human turn as one turn. |
@@ -91,6 +92,16 @@ User rows:
 | `command_output` | no | Output and caveats from local commands and `!` commands. |
 | `injected` | no | Anything else the agent product adds: meta entries, hook feedback, Claude Code's notices beside tool results ("Tool loaded."), CI monitor events, IDE context on its own. |
 | `subagent_prompt` | no | The first row of a subagent transcript: the prompt its launching call sent. |
+
+A slash command is `slash_command` or `local_command` by what follows it, not by its name,
+since plugins add their own commands (PI decision, Oct 27, #98). If the next row is an
+expansion (`skill_body`, or `injected` other than a `<local-command-caveat>`), it is a prompt
+command; anything else makes it a local command: its output (`command_output`), the caveat of
+the next local command, the next message (for a `/context` run while the agent works, the
+agent's reply that was already under way) or nothing. On the pinned release this reads 3 of
+7,060 slash commands wrongly: two `/context` runs followed at once by injected text (a hook's
+feedback, Claude Code's "Continue from where you left off.") count as prompt commands, and one
+plugin command whose setup step failed, printing an error before its expansion, counts as local.
 
 Assistant rows have kind `response`. Tool rows (PI decision, Oct 26, #92):
 

@@ -29,7 +29,7 @@ def _rows(name: str) -> pd.DataFrame:
         ("claude_code_session", [3, 8, 17], [7, 16, 18, 19]),
         ("claude_code_subagents", [1], [4]),  # subagent rows never count
         # main:2 declines the edit with feedback, a human turn since #92.
-        ("claude_code_session_fields", [1, 6], [2, 3, 7]),
+        ("claude_code_session_fields", [1, 6], [2, 3]),  # main:7 is /exit, not a turn (#98)
     ],
 )
 def test_delivery_proposal(name, deliveries, move_ons):
@@ -128,6 +128,7 @@ def test_session_page(client):
 
     fields = client.get("/session/claude_code_session_fields").text
     assert "permission rejected" in fields
+    assert "ran a local command" in fields  # /exit stays visible (#98)
 
     subagents = client.get("/session/claude_code_subagents").text
     # Folded under the call that started it, a nested run inside its parent's run.
@@ -182,7 +183,8 @@ def test_the_shortlist_counts_human_turns_and_actions(client, tmp_path):
 
     assert ">SWE-chat prompts</th>" in page and ">Prompts</th>" not in page
     assert ">Human turns</th>" in page and ">Human actions</th>" in page
-    assert counts("claude_code_session_fields") == ["6", "4", "0"]  # main:2 declined with words
+    # main:2 declined with words; main:7 is /exit, a local command (#98).
+    assert counts("claude_code_session_fields") == ["6", "3", "0"]
     assert counts("s5") == ["40", "8", "3"]  # answers, approvals; declined without a word
     assert counts("s4") == ["12"] and "<td></td><td></td>" in row("s4")  # not converted
     assert "convert again" in row("claude_code_session")
@@ -199,6 +201,17 @@ def test_human_input_in_a_tool_result_shows_as_a_human_turn():
     assert "Edit: declined a tool call, with feedback" in message
     assert "permission rejected" in message and "tool error" not in message
     assert '<a class=ref href="#main-2">main:2</a> Declined: use snake_case</li>' in view
+
+
+def test_a_local_command_shows_as_the_humans_but_is_not_a_turn():
+    # /exit ran in Claude Code and gave the agent no work (#98).
+    rows = _rows("claude_code_session_fields")
+
+    message = _message(session_view("s", rows, propose(rows)), "main:7")
+    assert message.startswith('<div class="msg action"')
+    assert ">Human</span>" in message and "ran a local command" in message
+    assert "/exit" in message
+    assert "human turn" not in message and "proposed move-on" not in message
 
 
 def test_human_actions_are_flagged_but_are_not_turns():
