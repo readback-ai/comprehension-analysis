@@ -1,8 +1,9 @@
-"""The labeling pages: a rater's queue, the session in pass 1 or pass 2, and adjudication.
-Every label is a click on the message it belongs to and saves at once, so no one types a
-message reference. The questions sit under the message they are about, in plain words, with
-the codebook definition a click away. A rater sees only their own labels until adjudication,
-and full-sample adjudication doesn't say which rater gave which label."""
+"""The labeling pages: a rater's queue and the calibration sessions, the session in pass 1 or
+pass 2, and adjudication. Every label is a click on the message it belongs to and saves at
+once, so no one types a message reference. The questions sit under the message they are
+about, in plain words, with the codebook definition a click away. A rater sees only their own
+labels until adjudication, and full-sample adjudication doesn't say which rater gave which
+label."""
 
 from __future__ import annotations
 
@@ -160,8 +161,10 @@ details.codebook dd { margin: 0 0 0 14px; color: #444; }
 .queue h2 { font-size: 15px; margin: 18px 0 6px; }
 .queue table { width: 100%; }
 .queue .explain { font-size: 13px; color: var(--muted); margin: 0 0 8px; max-width: 760px; }
-.queue button.together { font: inherit; font-size: 12px; padding: 2px 10px; border-radius: 5px;
-  border: 1px solid #c5cbd3; background: #fff; cursor: pointer; }
+.queue button.take { font: inherit; font-size: 12px; padding: 2px 10px; border-radius: 5px;
+  border: 1px solid #1f2a44; background: #1f2a44; color: #fff; cursor: pointer; }
+.queue .when { color: var(--muted); }
+.queue .next.later button { background: #fff; color: #1f2a44; }
 </style>
 """
 
@@ -176,55 +179,104 @@ STAGE_TEXT = {
     UNCLAIMED: "Not yours",
     RELEASED: "Released",
 }
+# A calibration session is compared across every rater who took it, not two.
+CALIBRATION_STAGE_TEXT = {
+    **STAGE_TEXT,
+    WAITING: "Pass 1 finished; waiting for another rater to finish theirs",
+    AGREE: "Pass 1 finished; the boundaries need agreeing",
+    WAITING2: "Pass 2 finished; waiting for the other raters to finish theirs",
+    ADJUDICATE: "Every rater finished pass 2; it needs adjudicating",
+}
+# Where a rater stands on a session they haven't taken, on the queue page.
+NOT_STARTED, CLOSED, NOT_CONVERTED = "not started", "closed", "not converted"
+QUEUE_TEXT = {
+    NOT_STARTED: "Not started",
+    CLOSED: "Closed: its boundaries are agreed",
+    NOT_CONVERTED: "Not converted",
+}
+
+
+def stage_text(stage: str, calibration: bool = False) -> str:
+    """A stage in words, for a queue session's rater or a calibration session's."""
+    return (CALIBRATION_STAGE_TEXT if calibration else STAGE_TEXT).get(stage, stage)
 
 
 def queue_page(
     rater: str | None,
     mine: list[tuple[str, str, str]],
-    calibration: list[tuple[str, str, str]],
+    calibration: list[tuple[str, str, str, str]],
     counts: dict[str, int],
     message: str = "",
 ) -> str:
-    """`mine` and `calibration` are (session_id, stage, note) rows."""
+    """`mine` is (session_id, stage, note) rows. `calibration` is (session_id, stage, raters,
+    note): the reader's own stage on the session, or NOT_STARTED, CLOSED or NOT_CONVERTED, and
+    who took it and how far each is."""
     if rater is None:
         return document("Rating queue", _no_rater())
     rows = (
         "".join(
-            f"<tr><td class=id>{escape(sid)}</td><td>{escape(STAGE_TEXT.get(stage, stage))}</td>"
+            f"<tr><td class=id>{escape(sid)}</td>"
+            f"<td>{escape(QUEUE_TEXT.get(stage) or stage_text(stage))}</td>"
             f"<td>{escape(note)}</td><td>{_open(sid, stage)}</td></tr>"
             for sid, stage, note in mine
         )
         or "<tr><td colspan=4>None yet. Take one with Next session.</td></tr>"
     )
-    joint = (
-        "".join(
-            f"<tr><td class=id>{escape(sid)}</td><td>{escape(STAGE_TEXT.get(stage, stage))}</td>"
-            f"<td>{escape(note)}</td><td>"
-            f'<form method=post action="/calibration/{escape(sid)}">'
-            "<button class=together>Label together</button></form></td></tr>"
-            for sid, stage, note in calibration
+    to_label = sum(stage in (NOT_STARTED, IN_PASS1, IN_PASS2) for _, stage, _, _ in calibration)
+    next_ = "Takes the next session that still needs a rater and opens it for pass 1."
+    if to_label:
+        next_ = (
+            f"Calibration first: {_sessions(to_label)} above still need"
+            f"{'s' if to_label == 1 else ''} your labels. This takes a session from the queue."
         )
-        or "<tr><td colspan=4>None in the queue file.</td></tr>"
-    )
     body = (
         "<header><h1>Rating queue</h1><div class=head>Labeling as "
         f"<strong>{escape(rater)}</strong>. <a href='/'>Shortlist</a></div></header><main>"
-        "<div class=next><form method=post action='/queue/next'><button>Next session</button>"
-        f"</form><span class=head>{escape(message) or 'Takes the next session that still '}"
-        f"{'' if message else 'needs a rater and opens it for pass 1.'}</span></div>"
-        f"<p class=explain>{_sessions(counts['queued'])} in the queue, {counts['full']} with "
+        f"{_calibration(calibration)}{'<h2>The queue</h2>' if calibration else ''}"
+        f"<div class='next{' later' if to_label else ''}'><form method=post action='/queue/next'>"
+        f"<button>Next session</button></form><span class=head>{escape(message or next_)}</span>"
+        "</div>"
+        f"<p class=explain>{'The queue comes after calibration. ' if calibration else ''}"
+        f"{_sessions(counts['queued'])} in the queue, {counts['full']} with "
         f"two raters, {counts['unconverted']} not converted yet. You have a week for each "
         "pass: pass 1 from taking a session, pass 2 from when its boundaries are agreed. A "
         "claim whose pass isn't finished in time is released.</p>"
         "<h2>Your sessions</h2><table><thead><tr><th>Session</th><th>Stage</th><th></th><th></th>"
-        f"</tr></thead><tbody>{rows}</tbody></table>"
-        "<h2>Calibration sessions</h2><p class=explain>All raters label these together, "
-        "outside the queue; one person enters the labels. Their pass 1 is the gold "
-        "boundaries.</p>"
-        "<table><thead><tr><th>Session</th><th>Stage</th><th>Entered by</th><th></th></tr>"
-        f"</thead><tbody>{joint}</tbody></table></main>"
+        f"</tr></thead><tbody>{rows}</tbody></table></main>"
     )
     return document("Rating queue", LABEL_STYLE + f"<div class=queue>{body}</div>")
+
+
+def _calibration(rows: list[tuple[str, str, str, str]]) -> str:
+    """The calibration sessions, first on the queue page: every rater labels each on their
+    own, so each row offers the reader's own copy and says how far the others are."""
+    if not rows:
+        return ""
+    body = ""
+    for sid, stage, raters, note in rows:
+        if stage == NOT_STARTED:
+            action = (
+                f'<form method=post action="/calibration/{escape(sid)}">'
+                "<button class=take>Label</button></form>"
+            )
+        else:
+            action = "" if stage in QUEUE_TEXT else _open(sid, stage)
+        when = f" <span class=when>({escape(note)})</span>" if note else ""
+        body += (
+            f"<tr><td class=id>{escape(sid)}</td>"
+            f"<td>{escape(QUEUE_TEXT.get(stage) or stage_text(stage, True))}{when}</td>"
+            f"<td>{escape(raters) or 'No one yet'}</td><td>{action}</td></tr>"
+        )
+    return (
+        "<h2>Calibration sessions</h2><p class=explain>Calibration comes first. Every rater "
+        "labels each of these sessions on their own, in two passes like any other session, "
+        "and nobody sees another rater's labels until they are compared. When the raters on "
+        "a session have finished pass 1, agree its boundaries together: that opens pass 2 for "
+        "the raters who finished, and no one else can take the session after it. Its pass 2 "
+        "is adjudicated together once they have all finished it. Calibration sessions don't "
+        "count toward agreement figures.</p><table><thead><tr><th>Session</th>"
+        f"<th>Your stage</th><th>Raters</th><th></th></tr></thead><tbody>{body}</tbody></table>"
+    )
 
 
 def _sessions(count: int) -> str:
@@ -270,7 +322,7 @@ HOW_TO = {
         "<p>Transluce's finding at the top links to the messages it cites; use it to spot "
         "deliveries, but decide for yourself. Leave a note on any message for anything the "
         "questions don't cover. When you are done, finish the pass: your boundaries are "
-        "compared with the second rater's, and the agreed ones are the episodes you label "
+        "compared with {others}, and the agreed ones are the episodes you label "
         "in pass 2.</p>"
     ),
     PASS2: (
@@ -300,6 +352,8 @@ def label_page(
     sid = labeling.session_id
     notes = labeling.notes(rater)
     notes_open = stage != DONE
+    calibration = labeling.calibration()
+    others = "the other raters" if calibration else "the second rater"
     if stage in (IN_PASS1, WAITING, AGREE):
         readonly = stage != IN_PASS1
         values = {
@@ -309,13 +363,13 @@ def label_page(
         controls = _pass1_controls(labeling, rater, readonly, notes)
         pass_, fields = PASS1, PASS1_FIELDS
         changes = labeling.changes_to_proposal(rater)
-        stage_text = "Pass 1 of 2: boundaries"
+        pass_text = "Pass 1 of 2: boundaries"
         progress = (
             f"<span id=changes>{changes}</span> <span id=changesword>"
             f"{'change' if changes == 1 else 'changes'}</span> to the tool's guess"
             if stage == IN_PASS1
-            else "Finished. Pass 2 opens once the second rater finishes and the boundaries "
-            "are agreed."
+            else f"Finished. Pass 2 opens once {'another' if calibration else 'the second'} "
+            "rater finishes and the boundaries are agreed."
             if stage == WAITING
             else f"Finished. Pass 2 opens once the boundaries are agreed: "
             f"<a href='/agree/{escape(sid)}'>agree boundaries</a>."
@@ -328,32 +382,33 @@ def label_page(
         controls = _pass2_controls(labeling, rater, readonly, notes)
         pass_, fields = PASS2, PASS2_FIELDS
         episodes = labeling.episodes()
-        stage_text = "Pass 2 of 2: metrics"
+        pass_text = "Pass 2 of 2: metrics"
         progress = (
             f"{len(episodes)} episodes, {len(labeling.gold_deliveries())} deliveries, "
             f"{len(labeling.units.later_human_turns)} human turns. "
             "<span id=left></span>"
             if stage == IN_PASS2
-            else "Finished. Once both raters have, it's adjudicated: "
-            f"<a href='/agree/{escape(sid)}'>adjudicate</a>."
+            else f"Finished. Once {'every rater has' if calibration else 'both raters have'}, "
+            f"it's adjudicated: <a href='/agree/{escape(sid)}'>adjudicate</a>."
             if stage == ADJUDICATE
-            else "Finished."
-            + ("" if stage == DONE else " Waiting for the second rater to finish theirs.")
+            else "Finished." + ("" if stage == DONE else f" Waiting for {others} to finish theirs.")
         )
     finish = (
         f"<button type=button class=finish id=finish>Finish pass {pass_}</button>"
         if not readonly
         else ""
     )
+    how_to = HOW_TO[pass_].replace("{others}", f"{others}'" if calibration else f"{others}'s")
     header = (
         f"<header class=label><div class=titlerow><h1>Session <span class=id>{escape(sid)}"
         f"</span></h1><span class=who>Labeling as <strong>{escape(rater)}</strong> · "
-        f"{escape(STAGE_TEXT[stage])} · <a href='/queue'>Rating queue</a></span></div>"
+        f"{'Calibration session · ' if calibration else ''}"
+        f"{escape(stage_text(stage, calibration))} · <a href='/queue'>Rating queue</a></span></div>"
         f"<div class=head>{session_summary(labeling.rows)}.</div>{legend()}"
         "<div class=guides><details class=howto open><summary>How to label this pass"
-        f"</summary><div class=howto>{HOW_TO[pass_]}</div></details>"
+        f"</summary><div class=howto>{how_to}</div></details>"
         f"{_codebook(fields, pass_ == PASS2)}</div></header>"
-        f"<div class=stagebar><span class=stage>{stage_text}</span>"
+        f"<div class=stagebar><span class=stage>{pass_text}</span>"
         f"<span class=progress>{progress}</span><span class=spacer></span>{finish}"
         "<div id=result></div></div>"
     )
@@ -641,14 +696,18 @@ def rater_names(session_id: str, raters: list[str], blind: bool) -> dict[str, st
 
 
 def agree_page(labeling: SessionLabeling, adjudicator: str, blind: bool = False) -> str:
-    """Adjudicating a session: first its pass 1 boundaries, then, once both raters finish pass
-    2, its pass 2 labels. Only the units where the two raters differ are listed, each decided
-    with a one-line reason. Pilot: the two raters decide together, the PI deciding if there's
-    no consensus. Full sample (`blind`): raters are Rater A and Rater B. Both raters' notes
-    are shown under the messages they are about."""
+    """Adjudicating a session: first its pass 1 boundaries, then, once the compared raters
+    finish pass 2, its pass 2 labels. Only the units where the raters differ are listed, each
+    decided with a one-line reason. Pilot: the two raters decide together, the PI deciding if
+    there's no consensus. A calibration session is decided the same way by all its raters,
+    who also say when its boundaries are agreed. Full sample (`blind`): raters are Rater A
+    and Rater B. The raters' notes are shown under the messages they are about."""
     sid = labeling.session_id
     gold = labeling.store.gold(sid)
-    if not labeling.boundaries_agreed() or not labeling.pass2_raters():
+    calibration = labeling.calibration()
+    agreed = labeling.boundaries_agreed()
+    finish, unfinished = "", []
+    if not agreed or not labeling.pass2_raters():
         names = rater_names(sid, labeling.pass1_raters(), blind)
         stage_name, fields = "Boundaries", PASS1_FIELDS
         listed = [
@@ -656,11 +715,28 @@ def agree_page(labeling: SessionLabeling, adjudicator: str, blind: bool = False)
         ]
         undecided = len(labeling.undecided())
         decisions = _boundary_decisions(labeling, names, gold)
-        after = (
-            "Pass 2 opens for both raters once these are decided."
-            if not labeling.boundaries_agreed()
-            else "Boundaries agreed. Pass 2 is adjudicated here once two raters finish it."
-        )
+        if agreed and calibration:
+            after = (
+                "Boundaries agreed. Pass 2 is adjudicated here once every rater on the session "
+                f"finishes it: <a href='/label/{escape(sid)}'>label pass 2</a>."
+            )
+        elif agreed:
+            after = "Boundaries agreed. Pass 2 is adjudicated here once two raters finish it."
+        elif calibration:
+            unfinished = labeling.unfinished()
+            after = (
+                "Once these are decided, say the boundaries are agreed (the button at the top "
+                "right): pass 2 opens for these raters, and no one else can take the session."
+            )
+            if unfinished:
+                after += (
+                    f" <strong>Still in pass 1: {escape(_listed(unfinished))}.</strong> Their "
+                    "labels join the comparison when they finish; agreeing the boundaries "
+                    "before that leaves them out of this session."
+                )
+            finish = f"<button type=button class=finish id=agreed>{AGREED_BUTTON}</button>"
+        else:
+            after = "Pass 2 opens for both raters once these are decided."
     else:
         names = rater_names(sid, labeling.pass2_raters(), blind)
         stage_name, fields = "Pass 2", PASS2_FIELDS
@@ -673,7 +749,10 @@ def agree_page(labeling: SessionLabeling, adjudicator: str, blind: bool = False)
         "Blind: the raters are shown as Rater A and Rater B. The PI adjudicates, or for a "
         "session the PI labeled, a contributor who didn't label it."
         if blind
-        else f"Raters {escape(' and '.join(names.values()))}. Pilot: the two raters decide "
+        else f"Raters {escape(_listed(names.values()))}. Calibration: its raters decide "
+        "together, the PI deciding if there's no consensus."
+        if calibration
+        else f"Raters {escape(_listed(names.values()))}. Pilot: the two raters decide "
         "together, the PI deciding if there's no consensus."
     )
     links = " ".join(
@@ -694,11 +773,20 @@ def agree_page(labeling: SessionLabeling, adjudicator: str, blind: bool = False)
         f"{legend()}<div class=guides>{_codebook(fields, stage_name == 'Pass 2')}</div></header>"
         f"<div class=stagebar><span class=stage>{stage_name}</span><span class=progress>"
         f"<span id=undecided>{undecided}</span> of {len(listed)} undecided</span>"
-        "<span class=spacer></span><div id=result></div></div>"
+        f"<span class=spacer></span>{finish}<div id=result></div></div>"
     )
     view = session_view(sid, labeling.rows, Proposal([], []), controls=controls, header=header)
-    state = _state({"post": f"/agree/{sid}"})
+    state = _state({"post": f"/agree/{sid}", "agreed": AGREED_BUTTON, "without": unfinished})
     return document(f"Adjudicate {sid}", LABEL_STYLE + view + state, AGREE_SCRIPT)
+
+
+AGREED_BUTTON = "Boundaries agreed: open pass 2"
+
+
+def _listed(names) -> str:
+    """Names in a sentence: "a and b", "a, b and c"."""
+    names = list(names)
+    return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
 
 
 def note_authors(
@@ -760,6 +848,9 @@ def _decision(
 
 def _boundary_decisions(labeling: SessionLabeling, names: dict[str, str], gold) -> Callable:
     disagreements = {(d.field, d.position): d for d in labeling.disagreements()}
+    # Where the raters don't differ, the value they all gave: gold, or on a calibration session
+    # about to be, once its boundaries are agreed.
+    given = labeling.pass1_values(next(iter(names))) if names else {}
 
     def controls(row: dict[str, Any]) -> str:
         if row["transcript"] != MAIN_TRANSCRIPT:
@@ -771,7 +862,8 @@ def _boundary_decisions(labeling: SessionLabeling, names: dict[str, str], gold) 
             decided = gold.get((field.name, r))
             d = disagreements.get((field.name, position))
             if d is None:
-                if decided is not None and decided.value:
+                agreed = decided.value if decided else given.get((field.name, position))
+                if agreed:
                     out.append(
                         f"<div class=unit><span class=gold>{field.label.lower()}</span></div>"
                     )
@@ -1230,6 +1322,25 @@ document.addEventListener('click', async event => {
   if (data.reload) { location.reload(); return; }
   result.textContent = data.undecided ? 'Saved.' : 'All decided.';
   document.getElementById('undecided').textContent = data.undecided;
+});
+// A calibration session's raters say when its boundaries are agreed. It can't be undone, so
+// it takes a second click.
+const agreed = document.getElementById('agreed');
+if (agreed) agreed.addEventListener('click', async () => {
+  if (!agreed.dataset.armed) {
+    agreed.dataset.armed = '1';
+    agreed.textContent = 'Click again: pass 2 opens'
+      + (S.without.length ? ' without ' + S.without.join(', ') : '')
+      + ', and no one else can take this session';
+    return;
+  }
+  agreed.disabled = true;
+  const res = await post(S.post + '/boundaries', {without: S.without});
+  if (res.ok) { location.reload(); return; }
+  agreed.disabled = false; agreed.textContent = S.agreed; delete agreed.dataset.armed;
+  let detail = res.statusText;
+  try { detail = (await res.json()).detail || detail; } catch (e) {}
+  result.textContent = 'Not agreed yet: ' + detail;
 });
 """
 )

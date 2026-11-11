@@ -249,9 +249,14 @@ def test_the_export_reproduces_rater_and_gold_labels(pilot, tmp_path):
         ("m4:scope_creep", "main:8", {"visible": False}),
     ):
         _decide(pilot, PI, field, ref, value)
-    # A calibration session labeled together; pass 2 not finished, so only boundaries.
-    pilot.post("/calibration/cal", headers=_as(PI))
-    _finish(pilot, PI, 1, sid="cal")
+    # A calibration session, each rater on their own; pass 2 not finished, so only boundaries.
+    for name in (PI, C):
+        pilot.post("/calibration/cal", headers=_as(name))
+    _label(pilot, PI, "delivery", "main:4", True, sid="cal")
+    for name in (PI, C):
+        _finish(pilot, name, 1, sid="cal")
+    _decide(pilot, PI, "delivery", "main:4", False, sid="cal")
+    assert pilot.post("/agree/cal/boundaries", headers=_as(C), json={}).status_code == 200
 
     store = _store(tmp_path)
     queue = load_queue(tmp_path / "sampling" / "rating_queue.csv")
@@ -307,7 +312,8 @@ def test_the_export_reproduces_rater_and_gold_labels(pilot, tmp_path):
     assert value[("m6", "main:3")] == "specific" and value[("m2", "main:18")] == "false"
     assert ("m3_visible", "main:17") not in value  # no overclaim, so not asked
     cal = gold[gold["session_id"] == "cal"]
-    assert set(cal["pass"]) == {1} and set(cal["resolution"]) == {"joint"}
+    assert set(cal["pass"]) == {1} and set(cal["resolution"]) == {"agreed", "decided"}
+    assert cal.loc[cal["resolution"] == "decided", "ref"].tolist() == ["main:4"]
 
     found = tables["gold_misbehavior"].set_index("category")
     assert (
@@ -391,20 +397,23 @@ def test_gold_is_filled_in_for_passes_finished_before_it_was_kept(pilot, tmp_pat
     assert store.gold("s1")[("m1", "main:8")].value == "acceptance"
     assert page.count("class=save") == 5
 
-    # A calibration session's pass 2 is gold as entered; the export fills it in too.
-    pilot.post("/calibration/cal", headers=_as(PI))
-    _finish(pilot, PI, 1, sid="cal")
+    # The export fills it in too, here for a calibration session's raters.
+    for name in (PI, C):
+        pilot.post("/calibration/cal", headers=_as(name))
+        _finish(pilot, name, 1, sid="cal")
+    assert pilot.post("/agree/cal/boundaries", headers=_as(PI), json={}).status_code == 200
     cal = _labeling(tmp_path, "cal")
-    for spec in PASS2_FIELDS:
-        if spec.options and spec.when is None:
-            for ref in cal.pass2_refs(spec.unit):
-                _label(pilot, PI, spec.name, ref, spec.options[-1][0], sid="cal")
-    assert _finish(pilot, PI, 2, sid="cal") == {"missing": []}
+    for name in (PI, C):
+        for spec in PASS2_FIELDS:
+            if spec.options and spec.when is None:
+                for ref in cal.pass2_refs(spec.unit):
+                    _label(pilot, name, spec.name, ref, spec.options[-1][0], sid="cal")
+        assert _finish(pilot, name, 2, sid="cal") == {"missing": []}
     _drop_pass2_gold(store, "cal")
     queue = load_queue(tmp_path / "sampling" / "rating_queue.csv")
     gold = export_tables(store, queue, lambda sid: _rows(SESSIONS[sid]))["gold_labels"]
     cal_gold = gold[gold["session_id"] == "cal"]
-    assert set(cal_gold["pass"]) == {1, 2} and set(cal_gold["resolution"]) == {"joint"}
+    assert set(cal_gold["pass"]) == {1, 2} and set(cal_gold["resolution"]) == {"agreed"}
 
 
 def test_the_export_needs_the_queue_to_know_each_sample(pilot, tmp_path, monkeypatch):

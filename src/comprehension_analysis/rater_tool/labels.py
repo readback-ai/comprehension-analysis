@@ -2,13 +2,14 @@
 
 Every label is stored with its session, rater, pass, field, transcript-qualified message
 reference and the time it was given; every change is also appended to a history. Labels are
-blind per rater: the labeling pages read one rater's labels, and only adjudication reads two
-raters' labels side by side. Gold labels carry who decided and, where the raters disagreed, a
-reason; a gold misbehavior value of null means the adjudicator found none. Claims record which
-rater took which session from the rating queue, and whether a claim is for pass 2 only (a
-rater replacing one whose pass 2 stalled); a session's pass 2 opening time starts that pass's
-week. Notes are a rater's free-text remarks on messages, apart from the labels: adjudication
-shows both raters' notes, and the export carries them. The export (export.py) reads everything.
+blind per rater: the labeling pages read one rater's labels, and only adjudication reads the
+compared raters' labels side by side. Gold labels carry who decided and, where the raters
+disagreed, a reason; a gold misbehavior value of null means the adjudicator found none. Claims
+record which rater took which session: from the rating queue, where a claim may be for pass 2
+only (a rater replacing one whose pass 2 stalled), or a calibration session, which every rater
+takes. A session's pass 2 opening time starts that pass's week. Notes are a rater's free-text
+remarks on messages, apart from the labels: adjudication shows the raters' notes, and the
+export carries them. The export (export.py) reads everything.
 
 The tables are in a SQLite file outside git on your own machine (`$CA_DATA_DIR/labels/`), or
 in Aurora DSQL when the tool is hosted (database.py). Every transaction that writes a session's
@@ -126,7 +127,7 @@ class Claim:
     session_id: str
     rater: str
     claimed_at: datetime
-    joint: bool
+    calibration: bool  # on a calibration session, which every rater takes (column `joint`)
     pass2_only: bool = False
 
 
@@ -343,24 +344,38 @@ class LabelStore:
 
     _after_count: Callable[[], None] | None = None  # the database check pauses here
 
-    def claim_joint(self, session_id: str, rater: str) -> str:
-        """Start a session labeled jointly, unless someone already has: returns who enters
-        its labels. Two raters starting it at once both take its guard, so only one does."""
+    def claim_calibration(self, session_id: str, rater: str) -> bool:
+        """Take a calibration session, which every rater labels on their own: the rater's own
+        claim, unless they have one. False once its pass 2 has opened (its boundaries are
+        agreed): the raters it is compared across are fixed then, so it takes no one new. The
+        claim takes the session's guard, like agreeing its boundaries, so the two can't cross.
+        It has no deadline until pass 2 opens (claim_deadline)."""
 
-        def claim(tx: _Transaction) -> str:
+        def claim(tx: _Transaction) -> bool:
+            if tx.one(
+                "SELECT 1 FROM claims WHERE session_id = ? AND rater = ?", (session_id, rater)
+            ):
+                return True
+            if _opened(tx, session_id) is not None:
+                return False
             tx.touch(session_id)
-            first = tx.one(
-                "SELECT rater FROM claims WHERE session_id = ? ORDER BY claimed_at LIMIT 1",
-                (session_id,),
-            )
-            if first:
-                return first[0]
             tx.execute(
                 "INSERT INTO claims VALUES (?, ?, ?, 1, 0)", (session_id, rater, self._stamp())
             )
-            return rater
+            return True
 
         return self._run(claim, write=True)
+
+    def drop_claim(self, session_id: str, rater: str) -> None:
+        """Take a rater off a session: a calibration session going on without someone who
+        hasn't finished pass 1. Their labels so far stay, in a pass they never finished, so
+        nothing reads them."""
+
+        def write(tx: _Transaction) -> None:
+            tx.touch(session_id)
+            tx.execute("DELETE FROM claims WHERE session_id = ? AND rater = ?", (session_id, rater))
+
+        self._run(write, write=True)
 
     def claims(self, session_id: str | None = None, rater: str | None = None) -> list[Claim]:
         query, params = f"SELECT {CLAIM_COLUMNS} FROM claims WHERE 1 = 1", ()
@@ -560,14 +575,14 @@ def claim_deadline(
     """When the claim is released unless its rater finishes the pass they're on, or None while
     nothing is counting against them. They have `window` for each pass: for pass 1 from the
     claim, for pass 2 from when it opened (from the claim, for a pass-2-only replacement).
-    Waiting for the other rater, or for the boundaries to be agreed, doesn't count. A joint
-    (calibration) claim never runs out."""
-    if claim.joint:
-        return None
+    Waiting for the other raters, or for the boundaries to be agreed, doesn't count. A
+    calibration session has no place to free, so its pass 1 has no deadline: its raters go on
+    without whoever hasn't finished when they agree the boundaries. Its pass 2 has the week,
+    after which its adjudication stops waiting for the rater."""
     if claim.pass2_only:
         return None if (claim.rater, 2) in finished else claim.claimed_at + window
     if (claim.rater, 1) not in finished:
-        return claim.claimed_at + window
+        return None if claim.calibration else claim.claimed_at + window
     if pass2_opened_at is None or (claim.rater, 2) in finished:
         return None
     return pass2_opened_at + window

@@ -9,9 +9,10 @@ tool. Run it with `uv run export-labels`; it writes each table as Parquet and CS
   run, with the message it was marked on.
 - `gold_labels`: one row per unit with a gold value, once that stage of the session is
   adjudicated (boundaries once all are decided; pass 2 likewise). `resolution` says how the
-  value was reached: `agreed` (both raters gave it), `decided` (with a reason), or `joint` (a
-  calibration session labeled together).
-- `gold_misbehavior`: one row per M4 instance either rater marked, with whether gold has it.
+  value was reached: `agreed` (every compared rater gave it: a session's two, or all of a
+  calibration session's) or `decided` (with a reason).
+- `gold_misbehavior`: one row per M4 instance a compared rater marked, with whether gold has
+  it.
 - `rater_notes`: one row per note a rater left on a message, in any session with a claim;
   free text beside the labels, for reading, not statistics.
 
@@ -30,7 +31,7 @@ import pandas as pd
 
 from comprehension_analysis.config import load_settings
 from comprehension_analysis.rater_tool.codebook import FIELDS, PASS1_FIELDS, is_m4
-from comprehension_analysis.rater_tool.labeling import JOINT_REASON, PASS1, PASS2, SessionLabeling
+from comprehension_analysis.rater_tool.labeling import PASS1, PASS2, SessionLabeling
 from comprehension_analysis.rater_tool.labels import AGREED, LabelStore
 from comprehension_analysis.rater_tool.rating_queue import QUEUE_FILE, RatingQueue, load_queue
 from comprehension_analysis.rater_tool.units import position_of, session_units
@@ -228,9 +229,7 @@ def _labeling(store, session_id, session_rows) -> SessionLabeling | None:
 
 
 def _resolution(gold) -> str:
-    if gold.decided_by == AGREED:
-        return "agreed"
-    return "joint" if gold.reason == JOINT_REASON else "decided"
+    return "agreed" if gold.decided_by == AGREED else "decided"
 
 
 def _text(value) -> str | None:

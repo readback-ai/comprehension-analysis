@@ -2,8 +2,8 @@
 them, so nobody chooses by length or content.
 
 The order is a CSV, `sampling/rating_queue.csv` by default: a `session_id` column in queue
-order, a `calibration` column marking the sessions all raters label together, outside the
-queue, and an optional `sample` column, `pilot` (the default) or `full`. Full-sample sessions
+order, a `calibration` column marking the sessions every rater labels, outside the queue,
+and an optional `sample` column, `pilot` (the default) or `full`. Full-sample sessions
 are adjudicated blind to which rater gave which label. `uv run seed-queue` writes it for the
 pilot from `sampling/pilot_sample.csv`: the 5 calibration sessions marked, then the 45 drawn
 sessions shuffled with a committed seed (`QUEUE_SEED`), so the order is the same on every run.
@@ -21,6 +21,11 @@ finished in time is released, and the session goes back to the queue:
   used.
 
 A rater whose claim was released can't label that session any more, and isn't given it again.
+
+A calibration session isn't served: every rater takes it from the queue page and labels it on
+their own. It is compared across all its raters (labeling.py), so it takes new raters until
+its boundaries are agreed, and pass 1 has no deadline on it: agreeing its boundaries leaves out
+whoever hasn't finished. Pass 2 has the week, after which its adjudication stops waiting.
 """
 
 from __future__ import annotations
@@ -48,7 +53,7 @@ PILOT, FULL, CALIBRATION = "pilot", "full", "calibration"
 @dataclass(frozen=True)
 class RatingQueue:
     order: tuple[str, ...]  # sessions served by the queue, in order
-    calibration: tuple[str, ...]  # labeled jointly, outside the queue
+    calibration: tuple[str, ...]  # labeled by every rater, outside the queue
     samples: dict[str, str] = field(default_factory=dict)  # pilot, full or calibration
 
     def sample(self, session_id: str) -> str:
@@ -62,20 +67,20 @@ class RatingQueue:
 def load_queue(path: Path) -> RatingQueue:
     table = pd.read_csv(path, dtype={"session_id": str, "sample": str})
     if "calibration" in table.columns:
-        joint = table["calibration"].map(lambda v: str(v).strip().lower() in ("true", "1"))
+        marked = table["calibration"].map(lambda v: str(v).strip().lower() in ("true", "1"))
     else:
-        joint = pd.Series(False, index=table.index)
+        marked = pd.Series(False, index=table.index)
     sample = table["sample"] if "sample" in table.columns else pd.Series(PILOT, index=table.index)
     sample = sample.fillna(PILOT).str.strip().str.lower()
     unknown = set(sample) - {PILOT, FULL}
     if unknown:
         raise ValueError(f"{path}: sample is pilot or full, not {', '.join(sorted(unknown))}")
     return RatingQueue(
-        order=tuple(table.loc[~joint, "session_id"]),
-        calibration=tuple(table.loc[joint, "session_id"]),
+        order=tuple(table.loc[~marked, "session_id"]),
+        calibration=tuple(table.loc[marked, "session_id"]),
         samples={
-            sid: CALIBRATION if is_joint else value
-            for sid, is_joint, value in zip(table["session_id"], joint, sample, strict=True)
+            sid: CALIBRATION if is_marked else value
+            for sid, is_marked, value in zip(table["session_id"], marked, sample, strict=True)
         },
     )
 
@@ -117,12 +122,12 @@ def next_session(
     )
 
 
-def claim_calibration(queue: RatingQueue, store: LabelStore, session_id: str, rater: str) -> str:
-    """Start or continue a calibration session. One rater enters the labels everyone agrees on;
-    returns who that is."""
+def claim_calibration(queue: RatingQueue, store: LabelStore, session_id: str, rater: str) -> bool:
+    """Take a calibration session to label on your own, or go on with it. False once its
+    boundaries are agreed, when it takes no new raters."""
     if session_id not in queue.calibration:
         raise ValueError(f"{session_id} isn't a calibration session")
-    return store.claim_joint(session_id, rater)
+    return store.claim_calibration(session_id, rater)
 
 
 def seed_queue(sample: pd.DataFrame, seed: int = QUEUE_SEED) -> pd.DataFrame:
@@ -135,26 +140,26 @@ def seed_queue(sample: pd.DataFrame, seed: int = QUEUE_SEED) -> pd.DataFrame:
         raise ValueError(f"unknown roles in the pilot sample: {', '.join(sorted(unknown))}")
     if sample["session_id"].duplicated().any():
         raise ValueError("a session is in the pilot sample twice")
-    joint = sample.loc[sample["role"] == "calibration", "session_id"].tolist()
+    marked = sample.loc[sample["role"] == "calibration", "session_id"].tolist()
     drawn = sorted(sample.loc[sample["role"] == "drawn", "session_id"])
     random.Random(seed).shuffle(drawn)
     return pd.DataFrame(
         {
-            "session_id": joint + drawn,
-            "calibration": [True] * len(joint) + [False] * len(drawn),
+            "session_id": marked + drawn,
+            "calibration": [True] * len(marked) + [False] * len(drawn),
             "sample": PILOT,
         }
     )
 
 
 def queue_note(queue: pd.DataFrame, seed: int = QUEUE_SEED) -> str:
-    joint = int(queue["calibration"].sum())
+    marked = int(queue["calibration"].sum())
     return f"""# Rating queue
 
 `rating_queue.csv` is the order raters take the pilot sessions in (spec §6), written by
-`uv run seed-queue` from `pilot_sample.csv`. Its first {joint} rows are the calibration sessions
-(`calibration` true), which all raters label together and the queue never serves. The other
-{len(queue) - joint} are the drawn sessions, sorted by ID and then shuffled with seed {seed}
+`uv run seed-queue` from `pilot_sample.csv`. Its first {marked} rows are the calibration sessions
+(`calibration` true), which every rater labels and the queue never serves. The other
+{len(queue) - marked} are the drawn sessions, sorted by ID and then shuffled with seed {seed}
 (Python's `random.Random`), so **Next session** serves them in that order. Rerunning
 `seed-queue` on the same pilot sample writes the same file.
 """
@@ -181,8 +186,8 @@ def main() -> None:
         )
     args.out.write_text(text)
     args.out.with_suffix(".md").write_text(queue_note(queue))
-    joint = int(queue["calibration"].sum())
-    print(f"Wrote {args.out}: {joint} calibration sessions, then {len(queue) - joint} in order.")
+    marked = int(queue["calibration"].sum())
+    print(f"Wrote {args.out}: {marked} calibration sessions, then {len(queue) - marked} in order.")
 
 
 if __name__ == "__main__":

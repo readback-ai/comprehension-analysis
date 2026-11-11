@@ -1,5 +1,5 @@
-"""The labeling routes: the rating queue, labeling a session in pass 1 and pass 2, and
-adjudicating it (boundaries, then pass 2).
+"""The labeling routes: the rating queue and the calibration sessions, labeling a session in
+pass 1 and pass 2, and adjudicating it (boundaries, then pass 2).
 
 Who the rater is comes from `rater_of(request)`: the `--rater` name when the tool runs on your
 own machine, and the signed-in contributor once it's hosted (#74). Without a rater the routes
@@ -24,11 +24,14 @@ from pydantic import BaseModel, Field
 
 from comprehension_analysis.rater_tool.codebook import PASS1_FIELDS
 from comprehension_analysis.rater_tool.label_pages import (
-    STAGE_TEXT,
+    CLOSED,
+    NOT_CONVERTED,
+    NOT_STARTED,
     agree_page,
     label_page,
     message_page,
     queue_page,
+    stage_text,
 )
 from comprehension_analysis.rater_tool.labeling import (
     DONE,
@@ -41,8 +44,9 @@ from comprehension_analysis.rater_tool.labeling import (
     LabelError,
     SessionLabeling,
 )
-from comprehension_analysis.rater_tool.labels import LabelStore
+from comprehension_analysis.rater_tool.labels import Claim, LabelStore, claim_is_active
 from comprehension_analysis.rater_tool.rating_queue import (
+    CLAIM_WINDOW,
     RatingQueue,
     active_raters,
     claim_active,
@@ -71,6 +75,10 @@ class FinishRequest(BaseModel):
 class NoteRequest(BaseModel):
     ref: str
     text: str = ""
+
+
+class AgreedRequest(BaseModel):
+    without: list[str] | None = None  # the raters still in pass 1, as the page showed them
 
 
 class DecideRequest(BaseModel):
@@ -115,6 +123,49 @@ def add_labeling_routes(
     def stage(session: SessionLabeling, name: str) -> str:
         return session.stage(name, has_active_claim(session.session_id, name))
 
+    def closed_page() -> str:
+        return message_page(
+            "Calibration session closed",
+            "Its boundaries are agreed, so it went on with the raters who had finished pass 1 "
+            "and takes no one new.",
+        )
+
+    def refuse_stage(session: SessionLabeling, session_stage: str) -> HTTPException:
+        text = stage_text(session_stage, session.calibration())
+        return HTTPException(409, f"This session is at: {text}")
+
+    def claimed(claim: Claim) -> tuple[str, str]:
+        """The rater's stage on a session they took, and when their claim is released."""
+        if not available(claim.session_id):
+            return NOT_CONVERTED, ""
+        session_stage = stage(labeling(claim.session_id), claim.rater)
+        released = deadline(store, claim)
+        note = ""
+        if session_stage in (IN_PASS1, IN_PASS2) and released:
+            pass_ = 1 if session_stage == IN_PASS1 else 2
+            note = f"released {released:%Y-%m-%d} if pass {pass_} isn't finished"
+        elif session_stage == RELEASED and released:
+            note = f"not finished within a week; released {released:%Y-%m-%d}"
+        return session_stage, note
+
+    def raters_on(session_id: str) -> str:
+        """Who took a calibration session and how far each is: passes, never labels."""
+        finished = store.finished_passes(session_id)
+        opened = store.pass2_opened_at(session_id)
+        now = store.now()
+        out = []
+        for claim in store.claims(session_id=session_id):
+            if (claim.rater, PASS2) in finished:
+                where = "finished pass 2"
+            elif not claim_is_active(claim, finished, opened, now, CLAIM_WINDOW):
+                where = "released"
+            elif (claim.rater, PASS1) not in finished:
+                where = "in pass 1"
+            else:
+                where = "in pass 2" if opened else "finished pass 1"
+            out.append(f"{claim.rater}: {where}")
+        return " · ".join(out)
+
     @app.get("/queue", response_class=HTMLResponse)
     def queue_view(request: Request, none: int = 0) -> str:
         name = rater_of(request)
@@ -122,33 +173,23 @@ def add_labeling_routes(
             return queue_page(None, [], [], {})
         order = queue()
         now = store.now()
-        mine = []
-        for claim in store.claims(rater=name):
-            if claim.joint:
-                continue
-            if not available(claim.session_id):
-                mine.append((claim.session_id, "not converted", ""))
-                continue
-            session_stage = stage(labeling(claim.session_id), name)
-            released = deadline(store, claim)
-            note = ""
-            if session_stage in (IN_PASS1, IN_PASS2) and released:
-                pass_ = 1 if session_stage == IN_PASS1 else 2
-                note = f"released {released:%Y-%m-%d} if pass {pass_} isn't finished"
-            elif session_stage == RELEASED and released:
-                note = f"not finished within a week; released {released:%Y-%m-%d}"
-            mine.append((claim.session_id, session_stage, note))
+        claims = {claim.session_id: claim for claim in store.claims(rater=name)}
+        mine = [
+            (claim.session_id, *claimed(claim))
+            for claim in claims.values()
+            if not claim.calibration
+        ]
         calibration = []
         for session_id in order.calibration:
-            claims = store.claims(session_id=session_id)
-            if not claims:
-                calibration.append((session_id, "not started", ""))
-            elif not available(session_id):
-                calibration.append((session_id, "not converted", claims[0].rater))
+            if not available(session_id):
+                calibration.append((session_id, NOT_CONVERTED, "", ""))
+            elif session_id in claims:
+                session_stage, note = claimed(claims[session_id])
+                calibration.append((session_id, session_stage, raters_on(session_id), note))
             else:
-                entered_by = claims[0].rater
+                open_ = store.pass2_opened_at(session_id) is None
                 calibration.append(
-                    (session_id, stage(labeling(session_id), entered_by), entered_by)
+                    (session_id, NOT_STARTED if open_ else CLOSED, raters_on(session_id), "")
                 )
         counts = {
             "queued": len(order.order),
@@ -171,14 +212,17 @@ def add_labeling_routes(
         return RedirectResponse(f"/label/{session_id}", status_code=303)
 
     @app.post("/calibration/{session_id}")
-    def label_together(session_id: str, request: Request):
+    def take_calibration(session_id: str, request: Request):
+        """Take a calibration session to label on your own, or go on with it."""
         name = rater(request)
         if not available(session_id):
             raise HTTPException(404, "Session not converted: see docs/rater-tool.md")
         try:
-            claim_calibration(queue(), store, session_id, name)
+            taken = claim_calibration(queue(), store, session_id, name)
         except ValueError as error:
             raise HTTPException(404, str(error)) from error
+        if not taken:
+            return HTMLResponse(closed_page(), status_code=409)
         return RedirectResponse(f"/label/{session_id}", status_code=303)
 
     @app.get("/label/{session_id}", response_class=HTMLResponse)
@@ -187,16 +231,23 @@ def add_labeling_routes(
         session = labeling(session_id)
         session_stage = stage(session, name)
         if session_stage == UNCLAIMED:
+            if session.calibration() and session.boundaries_agreed():
+                return closed_page()  # a rater it went on without, or one who never took it
             return message_page(
                 "Not your session",
-                "Take sessions from the rating queue, or label a "
-                "calibration session together from the queue page.",
+                "Take sessions from the rating queue, or start a "
+                "calibration session from the queue page.",
             )
         if session_stage == RELEASED:
             if store.finished(session_id, name, PASS1):
                 text = (
                     "Pass 2 wasn't finished within a week of the boundaries being agreed, so "
-                    "another rater will do it. Your pass 1 still counts for the boundaries."
+                    + (
+                        "it's adjudicated without yours."
+                        if session.calibration()
+                        else "another rater will do it."
+                    )
+                    + " Your pass 1 still counts for the boundaries."
                 )
             else:
                 text = (
@@ -216,9 +267,7 @@ def add_labeling_routes(
             session_stage = stage(session, name)
             wanted = IN_PASS1 if body.field in PASS1_NAMES else IN_PASS2
             if session_stage != wanted:
-                raise HTTPException(
-                    409, f"This session is at: {STAGE_TEXT.get(session_stage, session_stage)}"
-                )
+                raise refuse_stage(session, session_stage)
             try:
                 if wanted == IN_PASS1:
                     transcript, _, position = body.ref.partition(":")
@@ -243,9 +292,7 @@ def add_labeling_routes(
             session = labeling(session_id)
             session_stage = stage(session, name)
             if session_stage in (UNCLAIMED, RELEASED, DONE):
-                raise HTTPException(
-                    409, f"This session is at: {STAGE_TEXT.get(session_stage, session_stage)}"
-                )
+                raise refuse_stage(session, session_stage)
             try:
                 session.set_note(name, body.ref, body.text)
             except LabelError as error:
@@ -273,9 +320,7 @@ def add_labeling_routes(
             session_stage = stage(session, name)
             wanted = {PASS1: IN_PASS1, PASS2: IN_PASS2}.get(body.pass_)
             if session_stage != wanted:
-                raise HTTPException(
-                    409, f"This session is at: {STAGE_TEXT.get(session_stage, session_stage)}"
-                )
+                raise refuse_stage(session, session_stage)
             if body.pass_ == PASS1:
                 session.finish_pass1(name)
                 return {"missing": []}
@@ -287,7 +332,9 @@ def add_labeling_routes(
         """The rating queue, once `name` may adjudicate the session. Whether a session is
         adjudicated blind comes from the queue file, so a session it doesn't list (or no
         queue file at all) is refused rather than taken for a pilot session. Full-sample
-        sessions are adjudicated blind, so not by anyone who took them."""
+        sessions are adjudicated blind, so not by anyone who took them. A calibration session
+        takes new raters until its boundaries are agreed, so until then only raters who
+        finished pass 1 on it see them compared."""
         order = queue()
         if session.session_id not in order.samples:
             raise HTTPException(
@@ -302,13 +349,24 @@ def add_labeling_routes(
                 "You labeled this full-sample session, so it's adjudicated blind by the PI or "
                 "another contributor who didn't label it.",
             )
+        if (
+            session.calibration()
+            and not session.boundaries_agreed()
+            and not store.finished(session.session_id, name, PASS1)
+        ):
+            raise HTTPException(
+                403,
+                "This calibration session takes new raters until its boundaries are agreed, so "
+                "until then only raters who finished pass 1 on it see them compared. Label it "
+                "from the queue page first.",
+            )
         return order
 
     @app.get("/agree/{session_id}", response_class=HTMLResponse)
     def agree_view(session_id: str, request: Request) -> str:
         name = rater(request)
         session = labeling(session_id)
-        if session.joint() or len(session.pass1_raters()) < 2:
+        if not session.boundaries_compared():
             return message_page(
                 "Nothing to adjudicate yet",
                 "A session is adjudicated once two raters have finished pass 1 on it.",
@@ -340,3 +398,20 @@ def add_labeling_routes(
             return {"undecided": len(session.pass2_undecided()), "reload": before != after}
 
         return store.atomic(decide_unit)
+
+    @app.post("/agree/{session_id}/boundaries")
+    def boundaries_agreed(session_id: str, body: AgreedRequest, request: Request) -> dict:
+        """A calibration session's raters say its boundaries are agreed: pass 2 opens for
+        those who finished pass 1, and it takes no one else."""
+        name = rater(request)
+
+        def agree() -> dict:
+            session = labeling(session_id)
+            adjudicator(session, name)
+            try:
+                session.agree_boundaries(body.without)
+            except LabelError as error:
+                raise HTTPException(422, str(error)) from error
+            return {}
+
+        return store.atomic(agree)

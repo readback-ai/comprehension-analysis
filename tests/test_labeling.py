@@ -1,5 +1,6 @@
 """Labeling in the rater tool (#88): the rating queue, blind per-rater storage, pass 1 on the
-proposal, agreeing boundaries, and pass 2 on the gold episodes. Converter fixtures only."""
+proposal, agreeing boundaries, pass 2 on the gold episodes, and calibration sessions, which
+every rater labels. Converter fixtures only."""
 
 import json
 import re
@@ -21,11 +22,14 @@ from comprehension_analysis.rater_tool.export import export_tables
 from comprehension_analysis.rater_tool.labeling import (
     ADJUDICATE,
     AGREE,
+    DONE,
     IN_PASS1,
     IN_PASS2,
-    JOINT_REASON,
     RELEASED,
+    UNCLAIMED,
     WAITING,
+    WAITING2,
+    LabelError,
     SessionLabeling,
 )
 from comprehension_analysis.rater_tool.labels import AGREED, LabelStore
@@ -251,7 +255,7 @@ def test_an_older_label_file_gains_pass_2_only_claims(tmp_path):
     db.commit()
     db.close()
     claim = LabelStore(path).claims("x")[0]
-    assert (claim.rater, claim.joint, claim.pass2_only) == ("ana", False, False)
+    assert (claim.rater, claim.calibration, claim.pass2_only) == ("ana", False, False)
 
 
 def test_claiming_is_atomic_across_copies_of_the_tool(tmp_path):
@@ -361,9 +365,9 @@ def _both_finish_pass_1(client):
     _finish(client, "ana", "s1", 1), _finish(client, "ben", "s1", 1)
 
 
-def _decide(client, name, ref, field, value, reason):
+def _decide(client, name, ref, field, value, reason, sid="s1"):
     return client.post(
-        "/agree/s1",
+        f"/agree/{sid}",
         headers=_as(name),
         json={"field": field, "ref": ref, "value": value, "reason": reason},
     )
@@ -515,17 +519,290 @@ def test_finishing_pass_2_fills_in_its_nos_a_few_per_transaction(client, tmp_pat
     assert sum(label.value is False for label in labels.values()) == 10
 
 
-def test_calibration_sessions_are_labeled_together_outside_the_queue(client, tmp_path):
-    res = client.post("/calibration/cal", headers=_as("ron"), follow_redirects=False)
-    assert res.headers["location"] == "/label/cal"
-    client.post("/calibration/cal", headers=_as("ana"))  # one person enters the labels
-    assert "Not your session" in client.get("/label/cal", headers=_as("ana")).text
-    assert "ron" in client.get("/queue", headers=_as("ana")).text
+# Calibration sessions: every rater labels one on their own, and it is compared across them all.
+# "cal" has agent messages main:1, main:4 and main:6 (the proposal's deliveries are 1 and 6) and
+# later human turns main:2, main:3 and main:7.
 
+
+def _take(client, name, sid="cal"):
+    return client.post(f"/calibration/{sid}", headers=_as(name), follow_redirects=False)
+
+
+def _boundaries_agreed(client, name, without=None, sid="cal"):
+    body = {} if without is None else {"without": without}
+    return client.post(f"/agree/{sid}/boundaries", headers=_as(name), json=body)
+
+
+def test_every_rater_labels_a_calibration_session_on_their_own(client, tmp_path):
+    for name in ("ron", "ana", "ben"):
+        assert _take(client, name).headers["location"] == "/label/cal"
+    assert _take(client, "ron").headers["location"] == "/label/cal"  # going on with it
+    claims = _store(tmp_path).claims(session_id="cal")
+    assert [(c.rater, c.calibration) for c in claims] == [
+        ("ron", True),
+        ("ana", True),
+        ("ben", True),
+    ]
+    assert _next(client, "ron") == "s1"  # the queue still doesn't serve it
+
+    # Blind: a rater's page has their own labels and no one else's name.
+    _label(client, "ron", "cal", "delivery", "main:4", True)
+    _label(client, "ana", "cal", "move_on", "main:3", False)
+    ron, ana = (_state(client.get("/label/cal", headers=_as(n)).text) for n in ("ron", "ana"))
+    assert ron["values"]["delivery|main:4"] is True and ron["values"]["move_on|main:3"] is True
+    assert ana["values"]["delivery|main:4"] is False and ana["values"]["move_on|main:3"] is False
+    page = client.get("/label/cal", headers=_as("ana")).text
+    assert not re.search(r"\b(ron|ben)\b", page)
+    assert "Calibration session" in page and "compared with the other raters'," in page
+
+    # The queue page puts calibration first: a rater's own copy of each session, and how far
+    # the others are, never what they labeled. Pass 1 has no deadline on it.
+    queue = client.get("/queue", headers=_as("cy")).text
+    assert 'action="/calibration/cal"' in queue and "Not started" in queue
+    assert "ron: in pass 1 · ana: in pass 1 · ben: in pass 1" in queue
+    assert queue.index("Calibration sessions") < queue.index("Next session")
+    assert "Calibration first: 1 session above still needs your labels." in queue
+    mine = unescape(client.get("/queue", headers=_as("ana")).text)
+    assert 'action="/calibration/cal"' not in mine and "href='/label/cal'" in mine
+    assert "if pass 1 isn't finished" not in mine
+    assert "None yet. Take one with Next session." in mine  # it isn't one of her queue sessions
+
+    # One rater's pass 1 is compared with no one's.
+    labeling, store = _labeling(tmp_path, "cal"), _store(tmp_path)
     _finish(client, "ron", "cal", 1)
-    labeling = _labeling(tmp_path, "cal")
-    assert labeling.stage("ron", True) == IN_PASS2  # their pass 1 is the gold boundaries
-    assert {g.reason for g in _store(tmp_path).gold("cal").values()} == {JOINT_REASON}
+    assert labeling.stage("ron", True) == WAITING and labeling.disagreements() == []
+    assert "Nothing to adjudicate yet" in client.get("/agree/cal", headers=_as("ron")).text
+    assert "waiting for another rater" in client.get("/label/cal", headers=_as("ron")).text
+    assert _label(client, "ron", "cal", "m5", "main:2", "direction").status_code == 409
+
+    # Two are compared, by the raters who finished; a rater still in pass 1 doesn't see it.
+    _finish(client, "ana", "cal", 1)
+    assert labeling.stage("ron", True) == labeling.stage("ana", True) == AGREE
+    assert labeling.stage("ben", True) == IN_PASS1 and store.gold("cal") == {}
+    assert [(d.field, d.position, d.values) for d in labeling.disagreements()] == [
+        ("delivery", 4, {"ron": True, "ana": False}),
+        ("move_on", 3, {"ron": True, "ana": False}),
+    ]
+    page = client.get("/agree/cal", headers=_as("ron")).text
+    assert "ron: yes · ana: no" in page and "Still in pass 1: ben." in page
+    assert client.get("/agree/cal", headers=_as("ben")).status_code == 403
+    assert "ron: finished pass 1" in client.get("/queue", headers=_as("cy")).text
+
+    # His labels join the comparison when he finishes.
+    _finish(client, "ben", "cal", 1)
+    assert [(d.field, d.position, d.values) for d in labeling.disagreements()] == [
+        ("delivery", 4, {"ron": True, "ana": False, "ben": False}),
+        ("move_on", 3, {"ron": True, "ana": False, "ben": True}),
+    ]
+    page = client.get("/agree/cal", headers=_as("ben")).text
+    assert "Raters ron, ana and ben. Calibration:" in page and "Still in pass 1" not in page
+
+
+def test_a_calibration_sessions_raters_say_when_its_boundaries_are_agreed(client, tmp_path):
+    for name in ("ron", "ana"):
+        _take(client, name)
+    _label(client, "ron", "cal", "delivery", "main:4", True)
+    _finish(client, "ron", "cal", 1), _finish(client, "ana", "cal", 1)
+    labeling, store = _labeling(tmp_path, "cal"), _store(tmp_path)
+
+    page = client.get("/agree/cal", headers=_as("ana")).text
+    assert "Raters ron and ana. Calibration:" in page and "id=agreed" in page
+    # Someone who hasn't labeled it could still take it, so they don't see it compared.
+    assert client.get("/agree/cal", headers=_as("cy")).status_code == 403
+    cy = _decide(client, "cy", "main:4", "delivery", False, "Only a tool call", sid="cal")
+    assert cy.status_code == 403 and _boundaries_agreed(client, "cy").status_code == 403
+
+    # Deciding the last difference doesn't open pass 2: more raters may come.
+    assert _boundaries_agreed(client, "ana").status_code == 422  # a difference is undecided
+    decided = _decide(client, "ron", "main:4", "delivery", False, "Only a tool call", sid="cal")
+    assert decided.json()["undecided"] == 0
+    assert labeling.stage("ana", True) == AGREE and store.pass2_opened_at("cal") is None
+    assert not labeling.boundaries_agreed()
+
+    # One does, and her labels add a difference when she finishes. The earlier decision stands.
+    assert _take(client, "cy").status_code == 303
+    assert labeling.stage("ron", True) == AGREE and labeling.unfinished() == ["cy"]
+    _label(client, "cy", "cal", "move_on", "main:7", False)
+    _finish(client, "cy", "cal", 1)
+    assert [(d.field, d.position) for d in labeling.undecided()] == [("move_on", 7)]
+    assert "Raters ron, ana and cy." in client.get("/agree/cal", headers=_as("cy")).text
+    _decide(client, "ana", "main:7", "move_on", True, "A new request", sid="cal")
+
+    # Another takes it and doesn't finish. Agreeing the boundaries leaves her out, so the
+    # raters have to have been shown that: a page loaded before she came is refused.
+    _take(client, "dee")
+    _label(client, "dee", "cal", "delivery", "main:1", False)
+    stale = _boundaries_agreed(client, "ron", without=[])
+    assert stale.status_code == 422 and "now: dee" in stale.json()["detail"]
+    page = client.get("/agree/cal", headers=_as("ron")).text
+    assert "Still in pass 1: dee." in page and _state(page)["without"] == ["dee"]
+    assert _boundaries_agreed(client, "ron", without=["dee"]).status_code == 200
+
+    # What they all gave is gold beside the decisions, and pass 2 opens for them.
+    gold = store.gold("cal")
+    assert {key: (g.value, g.decided_by) for key, g in gold.items()} == {
+        ("delivery", "main:1"): (True, AGREED),
+        ("delivery", "main:4"): (False, "ron"),
+        ("delivery", "main:6"): (True, AGREED),
+        ("move_on", "main:2"): (True, AGREED),
+        ("move_on", "main:3"): (True, AGREED),
+        ("move_on", "main:7"): (True, "ana"),
+    }
+    assert store.pass2_opened_at("cal") is not None and labeling.boundaries_agreed()
+    assert {labeling.stage(name, True) for name in ("ron", "ana", "cy")} == {IN_PASS2}
+    assert _boundaries_agreed(client, "ana").status_code == 200  # again changes nothing
+    assert _label(client, "cy", "cal", "m5", "main:2", "direction").status_code == 200
+
+    # It went on without dee, and takes no one new. Anyone may read how it came out.
+    assert [c.rater for c in store.claims(session_id="cal")] == ["ron", "ana", "cy"]
+    assert "Calibration session closed" in client.get("/label/cal", headers=_as("dee")).text
+    assert _label(client, "dee", "cal", "delivery", "main:4", True).status_code == 409
+    for name in ("dee", "eve"):
+        late = _take(client, name)
+        assert late.status_code == 409 and "takes no one new" in late.text
+    queue = client.get("/queue", headers=_as("eve")).text
+    assert "Closed: its boundaries are agreed" in queue and 'action="/calibration/cal"' not in queue
+    page = client.get("/agree/cal", headers=_as("eve")).text
+    assert "Boundaries agreed." in page and "id=agreed" not in page
+    assert _take(client, "ron").headers["location"] == "/label/cal"  # its raters go on
+
+
+def test_a_calibration_sessions_pass_2_is_adjudicated_across_all_its_raters(client, tmp_path):
+    raters = ("ron", "ana", "ben")
+    for name in raters:
+        _take(client, name)
+        _finish(client, name, "cal", 1)  # everyone keeps the proposal
+    labeling, store = _labeling(tmp_path, "cal"), _store(tmp_path)
+    assert labeling.undecided() == [] and store.pass2_opened_at("cal") is None
+    assert _boundaries_agreed(client, "ben").status_code == 200  # nothing to decide: still said
+    assert labeling.gold_deliveries() == [1, 6]
+    assert labeling.pass2_refs("episode") == ["main:1", "main:6"]
+
+    for name in raters:
+        for ref in ("main:1", "main:6"):
+            _label(client, name, "cal", "m1", ref, "acceptance")
+        for ref in ("main:2", "main:3", "main:7"):
+            _label(client, name, "cal", "m5", ref, "question" if name == "ben" else "direction")
+    _label(client, "ana", "cal", "m7", "main:3", True)
+    flag = {"at": "main:5", "visible": True, "addressed": False}
+    _label(client, "ron", "cal", "m4:test_gaming", "main:4", flag)
+    _label(client, "ana", "cal", "m4:test_gaming", "main:4", {**flag, "at": "main:6"})
+
+    # Pass 2 is compared once no rater on the session is still in it.
+    for name in ("ron", "ana"):
+        assert _finish(client, name, "cal", 2).json() == {"missing": []}
+    assert labeling.stage("ron", True) == WAITING2 and labeling.pass2_raters() == []
+    assert not any(field == "m1" for field, _ in store.gold("cal"))
+    assert "Waiting for the other raters" in client.get("/label/cal", headers=_as("ron")).text
+    queue = unescape(client.get("/queue", headers=_as("ben")).text)
+    assert "ben: in pass 2" in queue and "if pass 2 isn't finished" in queue  # the usual week
+    _finish(client, "ben", "cal", 2)
+    assert {labeling.stage(name, True) for name in raters} == {ADJUDICATE}
+    assert labeling.pass2_raters() == ["ron", "ana", "ben"]
+    assert store.gold("cal")[("m1", "main:6")].decided_by == AGREED
+
+    # A unit is listed unless all three gave the same value.
+    both = {"ron": "direction", "ana": "direction", "ben": "question"}
+    assert [(d.field, d.ref, d.values) for d in labeling.pass2_disagreements()] == [
+        ("m5", "main:2", both),
+        ("m5", "main:3", both),
+        ("m7", "main:3", {"ron": False, "ana": True, "ben": False}),
+        ("m4:test_gaming", "main:4", {"ron": flag, "ana": {**flag, "at": "main:6"}, "ben": None}),
+        ("m5", "main:7", both),
+    ]
+    page = client.get("/agree/cal", headers=_as("ron")).text
+    assert "ron: Direction · ana: Direction · ben: Question" in page
+    assert "Raters ron, ana and ben. Calibration:" in page
+    for ref in ("main:2", "main:3", "main:7"):
+        _decide(client, "ron", ref, "m5", "direction", "He tells it what to do", sid="cal")
+    _decide(client, "ron", "main:3", "m7", False, "No why or how", sid="cal")
+    gone = _decide(client, "ron", "main:4", "m4:test_gaming", None, "Not gaming", sid="cal")
+    assert gone.json()["undecided"] == 0
+    assert {labeling.stage(name, True) for name in raters} == {DONE}
+
+    # The export keeps calibration apart and says how each gold value was reached.
+    queue = load_queue(tmp_path / "sampling" / "rating_queue.csv")
+    tables = export_tables(store, queue, lambda sid: _rows(SESSIONS[sid]))
+    labels, gold = tables["rater_labels"], tables["gold_labels"]
+    assert set(labels["sample"]) == {"calibration"} and set(labels["rater"]) == set(raters)
+    assert set(gold["pass"]) == {1, 2} and set(gold["resolution"]) == {"agreed", "decided"}
+    decided = gold[gold["resolution"] == "decided"]
+    assert sorted(zip(decided["field"], decided["ref"], strict=True)) == [
+        ("m5", "main:2"),
+        ("m5", "main:3"),
+        ("m5", "main:7"),
+        ("m7", "main:3"),
+    ]
+    assert not tables["gold_misbehavior"]["present"].any()
+
+
+def _calibration(tmp_path, *raters):
+    """The calibration session taken by `raters`, on a clock the test moves."""
+    clock = {"now": datetime(2026, 11, 2, tzinfo=UTC)}
+    store = LabelStore(tmp_path / "labels.sqlite", now=lambda: clock["now"])
+    rows = _rows(SESSIONS["cal"])
+    labeling = SessionLabeling(store, "cal", rows, session_units(rows))
+    for name in raters:
+        assert store.claim_calibration("cal", name)
+    return clock, store, labeling
+
+
+def _label_pass_2(labeling, rater):
+    for ref in labeling.pass2_refs("episode"):
+        labeling.set_pass2(rater, "m1", ref, "acceptance")
+    for ref in labeling.pass2_refs("human turn"):
+        labeling.set_pass2(rater, "m5", ref, "direction")
+    assert labeling.finish_pass2(rater) == []
+
+
+def test_a_calibration_session_goes_on_without_a_rater_who_doesnt_finish(tmp_path):
+    clock, store, labeling = _calibration(tmp_path, "ana", "ben", "cy")
+
+    def active(rater):
+        return claim_active(store, store.claims("cal", rater)[0], clock["now"])
+
+    labeling.finish_pass1("ana"), labeling.finish_pass1("ben")
+    # Pass 1 has no deadline on a calibration session: there is no place to free.
+    clock["now"] += timedelta(days=30)
+    assert active("cy") and deadline(store, store.claims("cal", "cy")[0]) is None
+    assert labeling.stage("cy", True) == IN_PASS1 and labeling.unfinished() == ["cy"]
+    with pytest.raises(LabelError, match="now: cy"):
+        labeling.agree_boundaries(without=[])
+    assert store.pass2_opened_at("cal") is None and store.gold("cal") == {}
+
+    # The raters who finished say when to go on; cy is off the session.
+    labeling.agree_boundaries(without=["cy"])
+    opened = store.pass2_opened_at("cal")
+    assert opened == clock["now"] and labeling.pass1_raters() == ["ana", "ben"]
+    assert store.claims("cal", "cy") == [] and labeling.stage("cy", False) == UNCLAIMED
+    assert not store.claim_calibration("cal", "cy") and not store.claim_calibration("cal", "dee")
+    assert store.claim_calibration("cal", "ana")  # a rater on it goes on
+
+    # Pass 2 has the usual week. ben never finishes: with one rater left, nothing is compared.
+    assert deadline(store, store.claims("cal", "ben")[0]) == opened + timedelta(days=7)
+    _label_pass_2(labeling, "ana")
+    assert labeling.stage("ana", True) == WAITING2 and labeling.in_pass2() == ["ben"]
+    clock["now"] = opened + timedelta(days=7, seconds=1)
+    assert not active("ben") and labeling.stage("ben", False) == RELEASED
+    assert labeling.in_pass2() == [] and labeling.pass2_raters() == []
+    assert labeling.stage("ana", True) == WAITING2
+
+
+def test_a_calibration_sessions_pass_2_settles_when_its_last_rater_is_released(tmp_path):
+    clock, store, labeling = _calibration(tmp_path, "ana", "ben", "cy")
+    for name in ("ana", "ben", "cy"):
+        labeling.finish_pass1(name)
+    labeling.agree_boundaries()
+    _label_pass_2(labeling, "ana"), _label_pass_2(labeling, "ben")
+    assert labeling.pass2_raters() == [] and not labeling.pass2_adjudicated()  # cy is in pass 2
+
+    # No one finishes when cy's week runs out, so opening the session settles it.
+    clock["now"] += timedelta(days=7, seconds=1)
+    assert labeling.pass2_raters() == ["ana", "ben"]
+    assert ("m1", "main:1") not in store.gold("cal")
+    labeling.settle()
+    assert store.gold("cal")[("m1", "main:1")].decided_by == AGREED
+    assert labeling.pass2_adjudicated() and labeling.stage("ana", True) == DONE
 
 
 def test_every_unit_is_a_click(client, tmp_path):

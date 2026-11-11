@@ -53,7 +53,7 @@ def _rows(name: str) -> pd.DataFrame:
 
 def _flow(tmp_path: Path, store: LabelStore) -> dict[str, pd.DataFrame]:
     """Two raters label s1 and disagree once, the PI decides, a note, and a calibration
-    session labeled together; returns the export."""
+    session two raters take and agree; returns the export."""
     messages = tmp_path / "intermediate" / "messages"
     messages.mkdir(parents=True)
     for sid, name in SESSIONS.items():
@@ -83,8 +83,10 @@ def _flow(tmp_path: Path, store: LabelStore) -> dict[str, pd.DataFrame]:
     for rater in ("ana", "ben"):
         post(rater, "/label/s1/finish", **{"pass": 1})
     post("ron", "/agree/s1", field="delivery", ref="main:8", value=True, reason="it is")
-    post("cy", "/calibration/cal")
-    post("cy", "/label/cal/finish", **{"pass": 1})
+    for rater in ("cy", "dee"):
+        post(rater, "/calibration/cal")
+        post(rater, "/label/cal/finish", **{"pass": 1})
+    post("dee", "/agree/cal/boundaries")
     assert client.get("/label/s1", headers={"x-rater": "ana"}).status_code == 200
     return export_tables(
         store, load_queue(queue), lambda sid: pd.read_parquet(messages / f"{sid}.parquet")
@@ -170,7 +172,7 @@ def test_a_transaction_that_loses_runs_again_from_the_start(tmp_path):
 
     def work():
         runs.append(len(store.claims()))
-        store.claim_joint("cal", "cy")
+        store.claim_calibration("cal", "cy")
 
     store.atomic(work)
     assert runs == [0, 0, 0] and store.retries == 2

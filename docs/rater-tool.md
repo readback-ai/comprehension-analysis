@@ -154,9 +154,27 @@ the 5 calibration sessions marked and the 45 drawn sessions in an order shuffled
 committed seed (`sampling/rating_queue.md`). Rerunning it writes the same file; it won't
 replace a queue with a different order unless `--force`.
 
-**Calibration sessions** are labeled by all raters together, outside the queue: one person
-clicks **Label together** and enters what everyone agrees. Their pass 1 is the gold boundaries,
-so pass 2 opens straight after, and their pass 2 is gold as entered.
+**Calibration sessions** come first, at the top of the queue page, and every rater labels each
+one on their own: **Label** gives you your own copy, with the same two passes as any session.
+Nobody sees another rater's labels until they are compared; the page only says who took a
+session and which pass each is in. A calibration session is compared across everyone who took
+it, not two raters:
+
+- Its boundaries are compared once two raters have finished pass 1, across everyone who has;
+  a rater who finishes later joins the comparison. Until the boundaries are agreed the session
+  takes new raters, so only raters who finished pass 1 on it can open the comparison.
+- The raters decide each difference together, as for a pilot session. The tool can't tell who
+  is still to come, so deciding the last one doesn't open pass 2: someone clicks **Boundaries
+  agreed: open pass 2** (two clicks). The values everyone gave become gold beside the decided
+  ones, and pass 2 opens for the raters who finished pass 1. Anyone who took the session
+  without finishing pass 1 is left out of it (the page names them first, and the click is
+  refused if that has changed since the page loaded), and it takes no one new after that.
+  Pass 1 has no deadline on a calibration session.
+- Its pass 2 has the usual week, and is adjudicated once every rater still on the session has
+  finished it (a rater whose week ran out is no longer waited for). A unit is listed unless
+  all of them gave the same value.
+
+A calibration session is never compared while fewer than two raters have finished the pass.
 
 **The labeling page** (`/label/<session_id>`) puts each question under the message it is
 about, in plain words, with a **?** for the codebook definition: for example "Is this a
@@ -220,8 +238,8 @@ didn't label it.
 **Storage.** Each label is stored with its session, rater, pass, field, transcript-qualified
 message reference and time, and every change is also kept in a history. Notes are stored
 apart from the labels, by session, rater and message. A rater's pages show only their own
-labels and notes; the adjudication page is the only one with two raters' labels and notes,
-and only once both have finished pass 1.
+labels and notes; the adjudication page is the only one with the compared raters' labels and
+notes, and only once they have finished pass 1.
 
 On your own machine the labels are in a SQLite file; the hosted tool keeps them in Aurora
 DSQL (below), and the same code runs on both. Each request that writes reads and writes in
@@ -255,8 +273,8 @@ to run without the queue file, or if a labeled session isn't in it.
 | --- | --- | --- |
 | `rater_labels` | rater and unit, every field but M4, from passes the rater finished | rater, pass, metric, field, ref, value, proposed (pass 1: what the proposal said), labeled_at |
 | `rater_misbehavior` | M4 instance a rater marked | rater, run, category, at (the message it was marked on), visible, addressed, labeled_at |
-| `gold_labels` | unit with a gold value, once that stage is adjudicated | pass, metric, field, ref, value, resolution (`agreed`, `decided` or `joint`), reason, decided_by, decided_at |
-| `gold_misbehavior` | M4 instance either rater marked | run, category, present, at, visible, addressed, resolution, reason, decided_by, decided_at |
+| `gold_labels` | unit with a gold value, once that stage is adjudicated | pass, metric, field, ref, value, resolution (`agreed`: every compared rater gave it; or `decided`), reason, decided_by, decided_at |
+| `gold_misbehavior` | M4 instance a compared rater marked | run, category, present, at, visible, addressed, resolution, reason, decided_by, decided_at |
 | `rater_notes` | note a rater left on a message, in any session with a claim | rater, ref, text, noted_at |
 
 Values are strings: `true` and `false` for yes-or-no fields, the category otherwise. A
