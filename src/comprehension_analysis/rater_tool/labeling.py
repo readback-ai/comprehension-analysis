@@ -438,8 +438,8 @@ class SessionLabeling:
 
     def tidy_pass2(self, rater: str, limit: int | None = None) -> int:
         """Make up to `limit` of those changes; how many were made. The finish route makes
-        them in transactions of their own first, so the one that finishes pass 2 and settles
-        it stays under DSQL's 3,000 changed rows (#107 review)."""
+        them in transactions of their own first, so the one that finishes pass 2 stays under
+        DSQL's 3,000 changed rows (#107 review)."""
         changes = self.pass2_tidying(rater)[:limit]
         for field, ref, keep in changes:
             if keep:
@@ -448,14 +448,16 @@ class SessionLabeling:
                 self.store.clear_label(self.session_id, rater, PASS2, field, ref)
         return len(changes)
 
-    def finish_pass2(self, rater: str) -> list[dict[str, str]]:
-        """Finish pass 2, or return what's missing and change nothing."""
+    def finish_pass2(self, rater: str, limit: int | None = None) -> list[dict[str, str]]:
+        """Finish pass 2, or return what's missing and change nothing. Once the compared
+        raters have all finished, the values they agree on become gold: up to `limit` of them
+        here, the rest when the caller settles again (`settle`)."""
         missing = self.missing(rater)
         if missing:
             return missing
         self.tidy_pass2(rater)  # nothing left, after the finish route's own transactions
         self.store.finish(self.session_id, rater, PASS2)
-        self.settle_pass2()
+        self.settle_pass2(limit)
         return []
 
     def m4_instances(self, rater: str) -> list[tuple[str, str, dict]]:
@@ -533,39 +535,51 @@ class SessionLabeling:
             key=lambda d: (position_of(d.ref), order.index(d.field) if d.field in order else 99),
         )
 
-    def settle(self) -> None:
+    def settle(self, limit: int | None = None) -> int:
         """Bring the gold labels up to date with finished passes: the agreed pass 2 values once
-        the compared raters have finished. Finishing does this too; calling it again changes
-        nothing. It fills in a pass finished before gold was kept for it (a label database
-        from before #89), and a calibration session's pass 2 when the last rater it waited for
-        was released instead of finishing."""
-        self.settle_pass2()
+        the compared raters have finished. It makes up to `limit` changes and returns how many
+        it made, so a caller can settle a long session over several transactions, calling
+        until there is nothing left (#107 review). Finishing does this too; once nothing is
+        left, calling it again changes nothing. It also fills in a pass finished before gold
+        was kept for it (a label database from before #89), and a calibration session's pass 2
+        when the last rater it waited for was released instead of finishing."""
+        return self.settle_pass2(limit)
 
-    def settle_pass2(self) -> None:
+    def settle_pass2(self, limit: int | None = None) -> int:
         """Store the agreed pass 2 values as gold, and drop gold values that no longer apply
-        after a decision changed what they depend on."""
+        after a decision changed what they depend on: up to `limit` changes. Returns how many
+        it made."""
         raters = self.pass2_raters()
         if not raters:
-            return
+            return 0
         values = {rater: self.pass2_values(rater) for rater in raters}
         gold = self._gold_values()
+        made = 0
         for spec in PASS2_FIELDS:  # parents come first, so their gold is known in time
             for ref in self.pass2_refs(spec.unit):
+                if made == limit:
+                    return made
                 key = (spec.name, ref)
                 applies = self._applies_gold(spec, ref, gold)
                 if applies is False and key in gold:
                     self.store.delete_gold(self.session_id, spec.name, ref)
                     del gold[key]
+                    made += 1
                 elif applies and key not in gold:
                     given = [values[rater].get(key) for rater in raters]
                     if self._agree(spec.name, given):
                         self.store.set_gold(self.session_id, spec.name, ref, given[0], "", AGREED)
                         gold[key] = given[0]
+                        made += 1
         for field, ref in self._pass2_units(gold, values):
+            if made == limit:
+                return made
             if is_m4(field) and (field, ref) not in gold:
                 given = [values[rater].get((field, ref)) for rater in raters]
                 if self._agree(field, given):
                     self.store.set_gold(self.session_id, field, ref, given[0], "", AGREED)
+                    made += 1
+        return made
 
     def decide_pass2(self, field: str, ref: str, value, reason: str, decided_by: str) -> None:
         match = [d for d in self.pass2_disagreements() if (d.field, d.ref) == (field, ref)]

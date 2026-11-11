@@ -7,9 +7,10 @@ refuse, and the viewer and calibration pick work as before.
 
 Each request that writes does its reading and writing in one transaction (`store.atomic`):
 when the tool is hosted, copies of it run side by side, and a request that loses a race to
-another one's write on the same session runs again and sees that write (labels.py). Finishing
-pass 2 is the exception: the "no"s it fills in go first, in transactions of their own, so the
-one that finishes and settles the pass stays under DSQL's 3,000 changed rows.
+another one's write on the same session runs again and sees that write (labels.py). What can
+grow with the session is the exception, since DSQL allows a transaction 3,000 changed rows:
+the "no"s finishing pass 2 fills in go first, in transactions of their own, and the gold
+values a finished pass settles go in theirs, a bounded number each.
 """
 
 from __future__ import annotations
@@ -60,6 +61,7 @@ from comprehension_analysis.transluce_findings import SessionFindings
 
 PASS1_NAMES = {field.name for field in PASS1_FIELDS}
 TIDY_PER_TRANSACTION = 400  # pass-2 answers filled in or dropped per transaction, 2 rows each
+SETTLE_PER_TRANSACTION = 1000  # gold values settled per transaction, a row each
 
 
 class LabelRequest(BaseModel):
@@ -110,10 +112,18 @@ def add_labeling_routes(
             raise HTTPException(403, "Start the tool with --rater YOUR_NAME to label.")
         return name
 
-    def labeling(session_id: str) -> SessionLabeling:
+    def stored(session_id: str) -> SessionLabeling:
+        """The session as it is stored: what a request's transaction works on."""
         rows = session_rows(session_id)
-        session = SessionLabeling(store, session_id, rows, session_units(rows))
-        store.atomic(session.settle)
+        return SessionLabeling(store, session_id, rows, session_units(rows))
+
+    def labeling(session_id: str) -> SessionLabeling:
+        """The session with its gold brought up to date first (labeling.settle), a bounded
+        number of values per transaction. Not for inside a request's transaction, which the
+        settling would all join."""
+        session = stored(session_id)
+        while store.atomic(lambda: session.settle(SETTLE_PER_TRANSACTION)):
+            pass
         return session
 
     def has_active_claim(session_id: str, name: str) -> bool:
@@ -263,7 +273,7 @@ def add_labeling_routes(
         name = rater(request)
 
         def save() -> dict:
-            session = labeling(session_id)
+            session = stored(session_id)
             session_stage = stage(session, name)
             wanted = IN_PASS1 if body.field in PASS1_NAMES else IN_PASS2
             if session_stage != wanted:
@@ -289,7 +299,7 @@ def add_labeling_routes(
         name = rater(request)
 
         def save() -> dict:
-            session = labeling(session_id)
+            session = stored(session_id)
             session_stage = stage(session, name)
             if session_stage in (UNCLAIMED, RELEASED, DONE):
                 raise refuse_stage(session, session_stage)
@@ -306,7 +316,7 @@ def add_labeling_routes(
         name = rater(request)
 
         def tidy() -> int:
-            session = labeling(session_id)
+            session = stored(session_id)
             if stage(session, name) != IN_PASS2:
                 return 0
             return session.tidy_pass2(name, TIDY_PER_TRANSACTION)
@@ -316,7 +326,7 @@ def add_labeling_routes(
                 pass
 
         def finish_pass() -> dict:
-            session = labeling(session_id)
+            session = stored(session_id)
             session_stage = stage(session, name)
             wanted = {PASS1: IN_PASS1, PASS2: IN_PASS2}.get(body.pass_)
             if session_stage != wanted:
@@ -324,9 +334,12 @@ def add_labeling_routes(
             if body.pass_ == PASS1:
                 session.finish_pass1(name)
                 return {"missing": []}
-            return {"missing": session.finish_pass2(name)}
+            return {"missing": session.finish_pass2(name, SETTLE_PER_TRANSACTION)}
 
-        return store.atomic(finish_pass)
+        result = store.atomic(finish_pass)
+        if body.pass_ == PASS2 and not result["missing"]:
+            labeling(session_id)  # the rest of the gold it settles, in transactions of its own
+        return result
 
     def adjudicator(session: SessionLabeling, name: str) -> RatingQueue:
         """The rating queue, once `name` may adjudicate the session. Whether a session is
@@ -377,9 +390,10 @@ def add_labeling_routes(
     @app.post("/agree/{session_id}")
     def decide(session_id: str, body: DecideRequest, request: Request) -> dict:
         name = rater(request)
+        labeling(session_id)  # settled before the decision's transaction, not inside it
 
         def decide_unit() -> dict:
-            session = labeling(session_id)
+            session = stored(session_id)
             adjudicator(session, name)
             try:
                 if body.field in PASS1_NAMES:
@@ -406,7 +420,7 @@ def add_labeling_routes(
         name = rater(request)
 
         def agree() -> dict:
-            session = labeling(session_id)
+            session = stored(session_id)
             adjudicator(session, name)
             try:
                 session.agree_boundaries(body.without)

@@ -519,6 +519,40 @@ def test_finishing_pass_2_fills_in_its_nos_a_few_per_transaction(client, tmp_pat
     assert sum(label.value is False for label in labels.values()) == 10
 
 
+def test_finishing_pass_2_settles_its_gold_a_few_values_per_transaction(
+    client, tmp_path, monkeypatch
+):
+    # The last rater's finish makes every agreed value gold, misbehavior included: in
+    # transactions of a bounded size, the first of them the finish itself (#107 review).
+    monkeypatch.setattr(label_routes, "SETTLE_PER_TRANSACTION", 4)
+    _both_finish_pass_1(client)
+    _decide(client, "ron", "main:8", "delivery", False, "Only a tool call")
+    _decide(client, "ron", "main:19", "move_on", False, "Same task")
+    for name in ("ana", "ben"):
+        for ref, value in (("main:3", "acceptance"), ("main:17", "verification")):
+            _label(client, name, "s1", "m1", ref, value)
+        for ref in ("main:7", "main:16", "main:18", "main:19"):
+            _label(client, name, "s1", "m5", ref, "direction")
+        flag = {"at": "main:5", "visible": True, "addressed": True}
+        _label(client, name, "s1", "m4:test_gaming", "main:3", flag)
+    assert _finish(client, "ana", "s1", 2).json() == {"missing": []}
+    settle, made = SessionLabeling.settle_pass2, []
+
+    def counted(self, limit=None):
+        made.append(settle(self, limit))
+        return made[-1]
+
+    monkeypatch.setattr(SessionLabeling, "settle_pass2", counted)
+    assert _finish(client, "ben", "s1", 2).json() == {"missing": []}
+
+    # M3's flag on 2 deliveries, M1 on 2 episodes, M5, M7 and M2 on 4 later turns, and the
+    # misbehavior both marked: 17 values, 4 with the finish and the rest after it.
+    assert made == [4, 4, 4, 4, 1, 0]
+    gold = _store(tmp_path).gold("s1")
+    assert sum(field not in ("delivery", "move_on") for field, _ in gold) == 17
+    assert _labeling(tmp_path, "s1").pass2_adjudicated()
+
+
 # Calibration sessions: every rater labels one on their own, and it is compared across them all.
 # "cal" has agent messages main:1, main:4 and main:6 (the proposal's deliveries are 1 and 6) and
 # later human turns main:2, main:3 and main:7.
