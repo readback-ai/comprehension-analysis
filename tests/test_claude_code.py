@@ -3,6 +3,7 @@
 tests/fixtures/claude_code_session.jsonl is hand-written in Claude Code's log format.
 """
 
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from comprehension_analysis.claude_code import (
     classify_user_text,
     main_transcript_rows,
     read_records,
+    session_rows,
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "claude_code_session.jsonl"
@@ -145,3 +147,10 @@ def test_a_slash_command_is_a_human_turn_only_if_it_expands_into_instructions():
         ("local_command", False),  # /exit
     ]
     assert sum(row["is_human_turn"] for row in rows) == 3
+
+
+def test_a_log_without_message_rows_converts_to_no_rows():
+    # Marking local commands looks one row ahead; a transcript with none has nothing to mark.
+    assert session_rows([]) == ([], Counter())
+    rows, _ = main_transcript_rows(_log(("user", "", {})))
+    assert rows == []

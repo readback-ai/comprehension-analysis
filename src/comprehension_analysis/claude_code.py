@@ -287,7 +287,8 @@ def mark_local_commands(rows: list[dict]) -> None:
     message (the agent's reply already under way, for a `/context` run mid-task), or nothing.
     On the pinned release this misreads 3 of 7,060 slash commands (docs/intermediate-format.md).
     """
-    for row, following in zip(rows, [*rows[1:], None], strict=True):
+    for i, row in enumerate(rows):
+        following = rows[i + 1] if i + 1 < len(rows) else None
         if row["kind"] == "slash_command" and not (following and _expands(following)):
             row["kind"] = "local_command"
             row["is_human_turn"] = False
