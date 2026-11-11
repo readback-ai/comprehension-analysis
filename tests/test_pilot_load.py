@@ -176,3 +176,13 @@ def test_a_session_too_big_to_finish_in_one_dsql_transaction_is_reported(monkeyp
     monkeypatch.setattr(pilot_load, "MAX_UNITS", 3)
     (problem,) = session_problems("s", _rows("claude_code_session"))
     assert "more than 3: finishing pass 1 wouldn't fit" in problem
+
+
+def test_a_session_whose_pass_2_might_not_settle_in_one_dsql_transaction_is_reported(
+    monkeypatch,
+):
+    from comprehension_analysis.rater_tool import pilot_load
+
+    monkeypatch.setattr(pilot_load, "MAX_PASS2_GOLD", 10)
+    (problem,) = session_problems("s", _rows("claude_code_session"))
+    assert "more than 10: settling pass 2 wouldn't fit" in problem

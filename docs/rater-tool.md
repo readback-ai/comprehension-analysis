@@ -230,7 +230,10 @@ one transaction, and every write to a session also bumps that session's row in a
 committed a write to a row it also wrote. So when two copies of the tool change one session
 at once (two raters taking its last place, a claim and a finished pass), both bump its guard
 row, one commit fails, and that request runs again from the start and sees the other's
-write. SQLite gets the same result by letting one writing transaction run at a time.
+write. SQLite gets the same result by letting one writing transaction run at a time. Finishing
+pass 2 first fills in the "no"s the rater left unset, a few hundred per transaction, so the
+transaction that finishes the pass and settles its gold values stays under DSQL's 3,000
+changed rows.
 
 ## Export
 
@@ -267,6 +270,8 @@ on AWS Lambda behind a function URL, keeps the labels in Aurora DSQL, and reads 
 session files from a private S3 bucket when it starts (`deploy/aws.yaml` sets all of this
 up). Raters sign in with Hugging Face instead of `--rater`; only members of the Readback
 organization on Hugging Face get in, and their Hugging Face username is their rater name.
+Membership is checked against the organization's username (`CA_ALLOWED_ORG`), never its
+display name, which any organization can copy.
 Every page needs sign-in, since transcripts are private data, and the PI's calibration pick
 stays on the PI's own machine.
 
@@ -293,7 +298,9 @@ checks every session in the queue and packs them, with their part of the Translu
 into the folder it names (`$CA_DATA_DIR/pilot-pack/`); it reports problems by queue row, never
 by session ID. A session passes when it was converted by the current converter, the tool can
 work out its units and its delivery proposal, finishing its pass 1 fits in one DSQL
-transaction (at most 900 pass-1 questions; DSQL allows 3,000 rows per transaction), and its
+transaction (at most 900 pass-1 questions; DSQL allows 3,000 rows per transaction), settling
+its pass 2 does too (at most 2,500 gold values, counting every agent message as a possible
+delivery), and its
 message references are the judge collection's: `--docent` uploads each transcript in the
 order it first appears, one message per row, so the tool's `main:3` is a judge's `T0B3` and
 `subagent-1:2` is `T1B2` (`docent_runs.block_refs`). The check builds each session's Docent

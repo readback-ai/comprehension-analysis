@@ -7,7 +7,9 @@ refuse, and the viewer and calibration pick work as before.
 
 Each request that writes does its reading and writing in one transaction (`store.atomic`):
 when the tool is hosted, copies of it run side by side, and a request that loses a race to
-another one's write on the same session runs again and sees that write (labels.py).
+another one's write on the same session runs again and sees that write (labels.py). Finishing
+pass 2 is the exception: the "no"s it fills in go first, in transactions of their own, so the
+one that finishes and settles the pass stays under DSQL's 3,000 changed rows.
 """
 
 from __future__ import annotations
@@ -53,6 +55,7 @@ from comprehension_analysis.rater_tool.units import session_units
 from comprehension_analysis.transluce_findings import SessionFindings
 
 PASS1_NAMES = {field.name for field in PASS1_FIELDS}
+TIDY_PER_TRANSACTION = 400  # pass-2 answers filled in or dropped per transaction, 2 rows each
 
 
 class LabelRequest(BaseModel):
@@ -254,6 +257,16 @@ def add_labeling_routes(
     @app.post("/label/{session_id}/finish")
     def finish(session_id: str, body: FinishRequest, request: Request) -> dict:
         name = rater(request)
+
+        def tidy() -> int:
+            session = labeling(session_id)
+            if stage(session, name) != IN_PASS2:
+                return 0
+            return session.tidy_pass2(name, TIDY_PER_TRANSACTION)
+
+        if body.pass_ == PASS2:
+            while store.atomic(tidy):
+                pass
 
         def finish_pass() -> dict:
             session = labeling(session_id)

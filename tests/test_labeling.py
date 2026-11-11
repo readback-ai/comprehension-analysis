@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from comprehension_analysis.converter import convert_transcript
+from comprehension_analysis.rater_tool import label_routes
 from comprehension_analysis.rater_tool.app import create_app
 from comprehension_analysis.rater_tool.export import export_tables
 from comprehension_analysis.rater_tool.labeling import (
@@ -485,6 +486,33 @@ def test_pass_2_labels_the_gold_episodes(client, tmp_path):
     assert labels[("m4:test_gaming", "main:3")] == instance
     assert "Done" in client.get("/label/s1", headers=_as("ana")).text
     assert labeling.stage("ben", True) == IN_PASS2  # ben still labels his own
+
+
+def test_finishing_pass_2_fills_in_its_nos_a_few_per_transaction(client, tmp_path, monkeypatch):
+    # They go in transactions of their own, so the one that finishes stays under DSQL's
+    # 3,000 changed rows (#107 review).
+    monkeypatch.setattr(label_routes, "TIDY_PER_TRANSACTION", 3)
+    _both_finish_pass_1(client)
+    _decide(client, "ron", "main:8", "delivery", False, "Only a tool call")
+    _decide(client, "ron", "main:19", "move_on", False, "Same task")
+    for ref, value in (("main:3", "acceptance"), ("main:17", "verification")):
+        _label(client, "ana", "s1", "m1", ref, value)
+    for ref in ("main:7", "main:16", "main:18", "main:19"):
+        _label(client, "ana", "s1", "m5", ref, "direction")
+    tidy, made = SessionLabeling.tidy_pass2, []
+
+    def counted(self, rater, limit=None):
+        made.append(tidy(self, rater, limit))
+        return made[-1]
+
+    monkeypatch.setattr(SessionLabeling, "tidy_pass2", counted)
+    assert _finish(client, "ana", "s1", 2).json() == {"missing": []}
+
+    # M3's flag on 2 deliveries, M7 and M2 on 4 later turns: 10 "no"s, then none left to make
+    # in the transaction that finishes.
+    assert made == [3, 3, 3, 1, 0, 0]
+    labels = _store(tmp_path).labels("s1", "ana", 2)
+    assert sum(label.value is False for label in labels.values()) == 10
 
 
 def test_calibration_sessions_are_labeled_together_outside_the_queue(client, tmp_path):

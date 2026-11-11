@@ -12,7 +12,11 @@ A session passes when:
 - the tool can work out its units and its mechanical delivery proposal;
 - finishing its pass 1 fits in one DSQL transaction (at most 3,000 rows): it writes up to
   three rows per pass-1 question (the label, its history, the gold value), so a session may
-  have at most `MAX_UNITS` of them.
+  have at most `MAX_UNITS` of them;
+- settling its pass 2 fits in one too: the gold values it can write are at most 5 per agent
+  message (any can be a delivery, with M3's three fields, and end an episode, with M1 and M6)
+  and 3 per later human turn (M5, M7, M2), at most `MAX_PASS2_GOLD` in all. The "no"s
+  finishing pass 2 fills in go in transactions of their own (label_routes.py).
 
 The pack is one folder: the sessions' message files under `intermediate/messages/` and their
 part of the Transluce export under `transluce/`, laid out as the tool reads them. Problems are
@@ -38,6 +42,7 @@ from comprehension_analysis.transluce_findings import KEYS_DIR, LABELS_FILE, REA
 
 PACK_MANIFEST = "pack.json"
 MAX_UNITS = 900  # pass-1 questions a session may have: 3 rows each, under DSQL's 3,000
+MAX_PASS2_GOLD = 2_500  # pass-2 gold values a session may get; misbehavior instances fit too
 CURRENT_COLUMNS = ("is_human_turn", "is_human_action")
 DOCENT_ROLES = {"assistant": "assistant", "tool": "tool", "user": "user"}
 
@@ -87,6 +92,12 @@ def session_problems(session_id: str, rows: pd.DataFrame) -> list[str]:
         problems.append(
             f"{questions} pass-1 questions, more than {MAX_UNITS}: finishing pass 1 wouldn't "
             "fit in one database transaction"
+        )
+    gold = 5 * len(units.agent_messages) + 3 * len(units.later_human_turns)
+    if gold > MAX_PASS2_GOLD:
+        problems.append(
+            f"up to {gold} pass-2 gold values, more than {MAX_PASS2_GOLD}: settling pass 2 "
+            "wouldn't fit in one database transaction"
         )
     return problems
 

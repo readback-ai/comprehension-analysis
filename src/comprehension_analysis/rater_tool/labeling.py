@@ -347,20 +347,42 @@ class SessionLabeling:
                     out.append({"text": f"{spec.metric} {spec.label} on {ref}", "ref": ref})
         return sorted(out, key=lambda item: position_of(item["ref"]))
 
-    def finish_pass2(self, rater: str) -> list[dict[str, str]]:
-        """Finish pass 2, or return what's missing and change nothing."""
-        missing = self.missing(rater)
-        if missing:
-            return missing
+    def pass2_tidying(self, rater: str) -> list[tuple[str, str, bool]]:
+        """What finishing pass 2 changes in the rater's answers, as (field, ref, keep): a "no"
+        for each binary field left unset (keep), and each answer to a question that no longer
+        applies dropped. None while questions are unanswered."""
+        if self.missing(rater):
+            return []
         values = self.pass2_values(rater)
+        out = []
         for spec in PASS2_FIELDS:
             for ref in self.pass2_refs(spec.unit):
                 key = (spec.name, ref)
                 if not self._applies(spec, ref, values):
                     if key in values:
-                        self.store.clear_label(self.session_id, rater, PASS2, spec.name, ref)
+                        out.append((spec.name, ref, False))
                 elif key not in values and spec.no_by_default:
-                    self.store.set_label(self.session_id, rater, PASS2, spec.name, ref, False)
+                    out.append((spec.name, ref, True))
+        return out
+
+    def tidy_pass2(self, rater: str, limit: int | None = None) -> int:
+        """Make up to `limit` of those changes; how many were made. The finish route makes
+        them in transactions of their own first, so the one that finishes pass 2 and settles
+        it stays under DSQL's 3,000 changed rows (#107 review)."""
+        changes = self.pass2_tidying(rater)[:limit]
+        for field, ref, keep in changes:
+            if keep:
+                self.store.set_label(self.session_id, rater, PASS2, field, ref, False)
+            else:
+                self.store.clear_label(self.session_id, rater, PASS2, field, ref)
+        return len(changes)
+
+    def finish_pass2(self, rater: str) -> list[dict[str, str]]:
+        """Finish pass 2, or return what's missing and change nothing."""
+        missing = self.missing(rater)
+        if missing:
+            return missing
+        self.tidy_pass2(rater)  # nothing left, after the finish route's own transactions
         self.store.finish(self.session_id, rater, PASS2)
         if self.joint():
             for (field, ref), value in self.pass2_values(rater).items():

@@ -117,6 +117,18 @@ def test_membership_is_read_from_groups_or_orgs():
     assert not member_of({}, "readback")
 
 
+def test_an_org_named_like_ours_does_not_get_in(setup):
+    # An org's full name is whatever its owner types; only its username is ours (#107 review).
+    config, _ = setup
+    impostor = {
+        "preferred_username": "eve",
+        "orgs": [{"preferred_username": "eves-org", "name": "readback"}],
+    }
+    assert not member_of(impostor, "readback")
+    res = TestClient(prepare(config, login=FakeLogin(impostor))).get("/login")
+    assert res.status_code == 403 and "isn't a member of readback" in res.text
+
+
 def test_without_a_public_url_sign_in_returns_to_the_address_used(setup):
     """On Lambda the tool doesn't know its function URL; Hugging Face only accepts the
     redirect URL registered on the OAuth app, so the request's own address is safe to use."""

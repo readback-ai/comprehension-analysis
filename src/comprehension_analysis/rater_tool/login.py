@@ -78,11 +78,12 @@ class HuggingFaceLogin:
 
 
 def member_of(user: dict[str, Any], org: str) -> bool:
-    """Whether the Hugging Face user belongs to `org` (by name): the `groups` claim, or the
-    `orgs` details."""
+    """Whether the Hugging Face user belongs to `org`, by the organization's username: the
+    `groups` claim, or `preferred_username` in the `orgs` details. Never by an org's `name`,
+    its full name, which any organization can choose (#107 review)."""
     if org in (user.get("groups") or []):
         return True
-    return any(org in (o.get("preferred_username"), o.get("name")) for o in user.get("orgs") or [])
+    return any(o.get("preferred_username") == org for o in user.get("orgs") or [])
 
 
 def session_secret(client_secret: str) -> str:
