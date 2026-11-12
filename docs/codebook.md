@@ -129,3 +129,80 @@ contradict it. Generic: "still broken, try again", "fix the bug".
 
 Does the turn ask why or how about the change or the agent's reasoning, as opposed to a
 what-next instruction?
+
+## Open questions for calibration
+
+Raised by the PI before calibration (Nov 11). Calibration settles each one, and the answer
+goes into the definitions above. Some also change the spec or the mechanical proposal, as
+noted.
+
+### Is a clarifying question a delivery?
+
+The PI's view: no. A clarifying question, typically asked with the AskUserQuestion tool
+("Which config file do you mean?"), gives the human nothing to review, so it isn't a delivery,
+and the human's answer isn't a move-on: it continues the same task. The answer still gets its
+human-turn labels (M5 is usually direction).
+
+To settle:
+
+- An AskUserQuestion used to ask for approval ("Ready to commit?") is a request for approval,
+  which the delivery definition counts. Is it a delivery, and is a plain "yes" acceptance?
+- An answer that also starts a new task ("Yes, ship it. Now the login page") looks like a
+  move-on, with M1 acceptance by precedence.
+- The mechanical proposal currently marks the agent message that asks as a delivery and the
+  answer as a move-on, so raters remove both by hand. If calibration confirms the PI's view
+  and the removals are frequent, the proposal could skip both (a change to the proposal and
+  to spec §6, Pass 1). That would also stop it proposing approval-style questions, which
+  raters would then add.
+
+### Does only the message that ends the agent's turn count as a delivery?
+
+The PI's view: an agent message the agent keeps working past isn't a delivery, even if the
+human could look at it. When asked to investigate a defect, an agent that finds the bug,
+fixes it, deploys, restarts the server and then summarizes makes one delivery: the summary.
+The current definition ("mark each; they form one episode anchored on the last") asks raters
+to judge every mid-run message, which is likely to be noisy.
+
+A possible rule: a delivery is an agent message that ends the agent's turn (followed by a
+human turn, the session end, or the agent waiting) and gives the human something to review.
+Several deliveries before one human response then happen only when the agent's turn ends and
+restarts without the human typing: a background task's notice wakes it, a scheduled wake-up
+or loop, hook feedback, or a context compaction.
+
+To settle:
+
+- M3 flags overclaims on delivery messages. If only the turn-ending message is a delivery, an
+  overclaim made mid-run ("fixed, tests pass") and not repeated in the final summary drops
+  out. One fix is to score M3 on everything the agent showed the human between their last
+  turn and the delivery, the same span M4 uses (its agent-action run). That changes M3's unit
+  in spec §4 and §6, not only this codebook.
+- Whether the human can see mid-run messages in time to act on them (they can interrupt)
+  matters for M3's visibility rule either way.
+
+### What does M1 judge a response against?
+
+A case (Nov 11): the human asks for a feature; the agent implements it and restarts the
+server; the human finds an issue; the agent fixes it; the human then finds an issue in the
+original implementation, not in the fix. The PI's view: that last response is not a move-on.
+It continues the same task, a correction loop of several episodes, and tasks don't nest. Its
+M1 is substantive. Labeling it a move-on would make that episode's M1 "moved on", counting a
+human who is actively finding errors toward the silent rate.
+
+To settle: "points out an error" is about "the change". Does that mean the work the task has
+delivered so far, or only the latest delivery? The proposed answer is the task's work so far.
+
+### Is every switch of task a move-on, including going back to an earlier one?
+
+The same session continues (Nov 11): once the feature works, the human asks the agent to
+update a document, which wasn't part of the original request; then asks "did you archive the
+MCP repo?", about the original task. The PI's view: both are move-ons. A request beyond the
+original ask starts a new task, and since tasks don't nest, returning to an earlier task also
+leaves the current one. The document delivery's M1 is "moved on", or acceptance if the
+human's message also approved it ("works now, please update the doc").
+
+To settle:
+
+- The late check ("did you archive…") reviews the original task's work after its episodes
+  closed, so M1 never sees it. It counts only in M2, if raters read it as a verification
+  request. Is that enough, or should M1 or the task boundary treat a return to an earlier task
+  differently?
