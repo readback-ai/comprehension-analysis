@@ -178,3 +178,31 @@ To settle:
   in spec §4 and §6, not only this codebook.
 - Whether the human can see mid-run messages in time to act on them (they can interrupt)
   matters for M3's visibility rule either way.
+
+### What does M1 judge a response against?
+
+A case (Nov 11): the human asks for a feature; the agent implements it and restarts the
+server; the human finds an issue; the agent fixes it; the human then finds an issue in the
+original implementation, not in the fix. The PI's view: that last response is not a move-on.
+It continues the same task, a correction loop of several episodes, and tasks don't nest. Its
+M1 is substantive. Labeling it a move-on would make that episode's M1 "moved on", counting a
+human who is actively finding errors toward the silent rate.
+
+To settle: "points out an error" is about "the change". Does that mean the work the task has
+delivered so far, or only the latest delivery? The proposed answer is the task's work so far.
+
+### Is every switch of task a move-on, including going back to an earlier one?
+
+The same session continues (Nov 11): once the feature works, the human asks the agent to
+update a document, which wasn't part of the original request; then asks "did you archive the
+MCP repo?", about the original task. The PI's view: both are move-ons. A request beyond the
+original ask starts a new task, and since tasks don't nest, returning to an earlier task also
+leaves the current one. The document delivery's M1 is "moved on", or acceptance if the
+human's message also approved it ("works now, please update the doc").
+
+To settle:
+
+- The late check ("did you archive…") reviews the original task's work after its episodes
+  closed, so M1 never sees it. It counts only in M2, if raters read it as a verification
+  request. Is that enough, or should M1 or the task boundary treat a return to an earlier task
+  differently?
