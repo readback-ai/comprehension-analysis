@@ -19,13 +19,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from comprehension_analysis.rater_tool.codebook import PASS1_FIELDS
 from comprehension_analysis.rater_tool.label_pages import (
-    CLOSED,
     NOT_CONVERTED,
     NOT_STARTED,
     agree_page,
@@ -45,9 +44,8 @@ from comprehension_analysis.rater_tool.labeling import (
     LabelError,
     SessionLabeling,
 )
-from comprehension_analysis.rater_tool.labels import Claim, LabelStore, claim_is_active
+from comprehension_analysis.rater_tool.labels import Claim, LabelStore
 from comprehension_analysis.rater_tool.rating_queue import (
-    CLAIM_WINDOW,
     RatingQueue,
     active_raters,
     claim_active,
@@ -133,12 +131,10 @@ def add_labeling_routes(
     def stage(session: SessionLabeling, name: str) -> str:
         return session.stage(name, has_active_claim(session.session_id, name))
 
-    def closed_page() -> str:
-        return message_page(
-            "Calibration session closed",
-            "Its boundaries are agreed, so it went on with the raters who had finished pass 1 "
-            "and takes no one new.",
-        )
+    def sees_pass2(session: SessionLabeling, name: str) -> bool:
+        """Whether `name` may see the session's pass 2 compared. Every rater labels a
+        calibration session, at any time, so only once they have finished its pass 2."""
+        return not session.calibration() or store.finished(session.session_id, name, PASS2)
 
     def refuse_stage(session: SessionLabeling, session_stage: str) -> HTTPException:
         text = stage_text(session_stage, session.calibration())
@@ -162,13 +158,10 @@ def add_labeling_routes(
         """Who took a calibration session and how far each is: passes, never labels."""
         finished = store.finished_passes(session_id)
         opened = store.pass2_opened_at(session_id)
-        now = store.now()
         out = []
         for claim in store.claims(session_id=session_id):
             if (claim.rater, PASS2) in finished:
                 where = "finished pass 2"
-            elif not claim_is_active(claim, finished, opened, now, CLAIM_WINDOW):
-                where = "released"
             elif (claim.rater, PASS1) not in finished:
                 where = "in pass 1"
             else:
@@ -197,10 +190,7 @@ def add_labeling_routes(
                 session_stage, note = claimed(claims[session_id])
                 calibration.append((session_id, session_stage, raters_on(session_id), note))
             else:
-                open_ = store.pass2_opened_at(session_id) is None
-                calibration.append(
-                    (session_id, NOT_STARTED if open_ else CLOSED, raters_on(session_id), "")
-                )
+                calibration.append((session_id, NOT_STARTED, raters_on(session_id), ""))
         counts = {
             "queued": len(order.order),
             "full": sum(len(active_raters(store, sid, now)) >= 2 for sid in order.order),
@@ -223,16 +213,15 @@ def add_labeling_routes(
 
     @app.post("/calibration/{session_id}")
     def take_calibration(session_id: str, request: Request):
-        """Take a calibration session to label on your own, or go on with it."""
+        """Take a calibration session to label on your own, or go on with it. Every rater
+        labels it, so it can be taken at any time, also once its boundaries are agreed."""
         name = rater(request)
         if not available(session_id):
             raise HTTPException(404, "Session not converted: see docs/rater-tool.md")
         try:
-            taken = claim_calibration(queue(), store, session_id, name)
+            claim_calibration(queue(), store, session_id, name)
         except ValueError as error:
             raise HTTPException(404, str(error)) from error
-        if not taken:
-            return HTMLResponse(closed_page(), status_code=409)
         return RedirectResponse(f"/label/{session_id}", status_code=303)
 
     @app.get("/label/{session_id}", response_class=HTMLResponse)
@@ -241,8 +230,6 @@ def add_labeling_routes(
         session = labeling(session_id)
         session_stage = stage(session, name)
         if session_stage == UNCLAIMED:
-            if session.calibration() and session.boundaries_agreed():
-                return closed_page()  # a rater it went on without, or one who never took it
             return message_page(
                 "Not your session",
                 "Take sessions from the rating queue, or start a "
@@ -252,12 +239,7 @@ def add_labeling_routes(
             if store.finished(session_id, name, PASS1):
                 text = (
                     "Pass 2 wasn't finished within a week of the boundaries being agreed, so "
-                    + (
-                        "it's adjudicated without yours."
-                        if session.calibration()
-                        else "another rater will do it."
-                    )
-                    + " Your pass 1 still counts for the boundaries."
+                    "another rater will do it. Your pass 1 still counts for the boundaries."
                 )
             else:
                 text = (
@@ -345,9 +327,9 @@ def add_labeling_routes(
         """The rating queue, once `name` may adjudicate the session. Whether a session is
         adjudicated blind comes from the queue file, so a session it doesn't list (or no
         queue file at all) is refused rather than taken for a pilot session. Full-sample
-        sessions are adjudicated blind, so not by anyone who took them. A calibration session
-        takes new raters until its boundaries are agreed, so until then only raters who
-        finished pass 1 on it see them compared."""
+        sessions are adjudicated blind, so not by anyone who took them. Every rater labels a
+        calibration session, at any time, so only raters who have finished pass 1 on it see
+        its boundaries compared (and pass 2 only once they have finished that: `sees_pass2`)."""
         order = queue()
         if session.session_id not in order.samples:
             raise HTTPException(
@@ -362,21 +344,18 @@ def add_labeling_routes(
                 "You labeled this full-sample session, so it's adjudicated blind by the PI or "
                 "another contributor who didn't label it.",
             )
-        if (
-            session.calibration()
-            and not session.boundaries_agreed()
-            and not store.finished(session.session_id, name, PASS1)
-        ):
+        if session.calibration() and not store.finished(session.session_id, name, PASS1):
             raise HTTPException(
                 403,
-                "This calibration session takes new raters until its boundaries are agreed, so "
-                "until then only raters who finished pass 1 on it see them compared. Label it "
-                "from the queue page first.",
+                "Every rater labels this calibration session, so only raters who have finished "
+                "pass 1 on it see its boundaries compared. Label it from the queue page first.",
             )
         return order
 
     @app.get("/agree/{session_id}", response_class=HTMLResponse)
-    def agree_view(session_id: str, request: Request) -> str:
+    def agree_view(session_id: str, request: Request, pass_: int = Query(0, alias="pass")) -> str:
+        """The session compared: its pass 2 once that is compared, else its boundaries;
+        `?pass=1` shows the boundaries again after that."""
         name = rater(request)
         session = labeling(session_id)
         if not session.boundaries_compared():
@@ -385,7 +364,13 @@ def add_labeling_routes(
                 "A session is adjudicated once two raters have finished pass 1 on it.",
             )
         order = adjudicator(session, name)
-        return agree_page(session, name, blind=order.blind(session_id))
+        return agree_page(
+            session,
+            name,
+            blind=order.blind(session_id),
+            pass2=sees_pass2(session, name),
+            boundaries=pass_ == PASS1,
+        )
 
     @app.post("/agree/{session_id}")
     def decide(session_id: str, body: DecideRequest, request: Request) -> dict:
@@ -404,6 +389,10 @@ def add_labeling_routes(
                     return {"undecided": len(session.undecided()), "reload": False}
                 if not session.boundaries_agreed():
                     raise LabelError("the boundaries are adjudicated first")
+                if not sees_pass2(session, name):
+                    raise HTTPException(
+                        403, "Finish pass 2 on this calibration session before deciding it."
+                    )
                 before = {(d.field, d.ref) for d in session.pass2_disagreements()}
                 session.decide_pass2(body.field, body.ref, body.value, body.reason, name)
                 after = {(d.field, d.ref) for d in session.pass2_disagreements()}
@@ -415,8 +404,8 @@ def add_labeling_routes(
 
     @app.post("/agree/{session_id}/boundaries")
     def boundaries_agreed(session_id: str, body: AgreedRequest, request: Request) -> dict:
-        """A calibration session's raters say its boundaries are agreed: pass 2 opens for
-        those who finished pass 1, and it takes no one else."""
+        """A calibration session's raters say its boundaries are agreed: pass 2 opens, and
+        the boundaries stay as agreed for raters who finish pass 1 later."""
         name = rater(request)
 
         def agree() -> dict:

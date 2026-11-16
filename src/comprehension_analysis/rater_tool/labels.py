@@ -292,6 +292,15 @@ class LabelStore:
         )
         return [row[0] for row in self._run(lambda tx: tx.all(query, (session_id, pass_)))]
 
+    def finished_after(self, session_id: str, pass_: int, when: datetime) -> list[str]:
+        """Raters who finished a pass on a session after `when`, first to finish first."""
+        query = (
+            "SELECT rater FROM passes WHERE session_id = ? AND pass = ? AND finished_at > ? "
+            "ORDER BY finished_at, rater"
+        )
+        params = (session_id, pass_, self._stamp(when))
+        return [row[0] for row in self._run(lambda tx: tx.all(query, params))]
+
     # Claims
 
     def claim_first(
@@ -344,38 +353,24 @@ class LabelStore:
 
     _after_count: Callable[[], None] | None = None  # the database check pauses here
 
-    def claim_calibration(self, session_id: str, rater: str) -> bool:
+    def claim_calibration(self, session_id: str, rater: str) -> None:
         """Take a calibration session, which every rater labels on their own: the rater's own
-        claim, unless they have one. False once its pass 2 has opened (its boundaries are
-        agreed): the raters it is compared across are fixed then, so it takes no one new. The
-        claim takes the session's guard, like agreeing its boundaries, so the two can't cross.
-        It has no deadline until pass 2 opens (claim_deadline)."""
+        claim, unless they have one. It can be taken at any time, also once its boundaries are
+        agreed, so every rater can label it whenever they get to it. The claim takes the
+        session's guard, like every write of a session's claims. It has no deadline
+        (claim_deadline)."""
 
-        def claim(tx: _Transaction) -> bool:
+        def claim(tx: _Transaction) -> None:
             if tx.one(
                 "SELECT 1 FROM claims WHERE session_id = ? AND rater = ?", (session_id, rater)
             ):
-                return True
-            if _opened(tx, session_id) is not None:
-                return False
+                return
             tx.touch(session_id)
             tx.execute(
                 "INSERT INTO claims VALUES (?, ?, ?, 1, 0)", (session_id, rater, self._stamp())
             )
-            return True
 
-        return self._run(claim, write=True)
-
-    def drop_claim(self, session_id: str, rater: str) -> None:
-        """Take a rater off a session: a calibration session going on without someone who
-        hasn't finished pass 1. Their labels so far stay, in a pass they never finished, so
-        nothing reads them."""
-
-        def write(tx: _Transaction) -> None:
-            tx.touch(session_id)
-            tx.execute("DELETE FROM claims WHERE session_id = ? AND rater = ?", (session_id, rater))
-
-        self._run(write, write=True)
+        self._run(claim, write=True)
 
     def claims(self, session_id: str | None = None, rater: str | None = None) -> list[Claim]:
         query, params = f"SELECT {CLAIM_COLUMNS} FROM claims WHERE 1 = 1", ()
@@ -576,13 +571,14 @@ def claim_deadline(
     nothing is counting against them. They have `window` for each pass: for pass 1 from the
     claim, for pass 2 from when it opened (from the claim, for a pass-2-only replacement).
     Waiting for the other raters, or for the boundaries to be agreed, doesn't count. A
-    calibration session has no place to free, so its pass 1 has no deadline: its raters go on
-    without whoever hasn't finished when they agree the boundaries. Its pass 2 has the week,
-    after which its adjudication stops waiting for the rater."""
+    calibration session has no place to free and waits for no one, so a claim on it has no
+    deadline: every rater labels it whenever they get to it."""
+    if claim.calibration:
+        return None
     if claim.pass2_only:
         return None if (claim.rater, 2) in finished else claim.claimed_at + window
     if (claim.rater, 1) not in finished:
-        return None if claim.calibration else claim.claimed_at + window
+        return claim.claimed_at + window
     if pass2_opened_at is None or (claim.rater, 2) in finished:
         return None
     return pass2_opened_at + window

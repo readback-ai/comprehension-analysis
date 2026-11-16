@@ -17,15 +17,21 @@
    wherever in the run.
 
 A calibration session goes through the same steps, with every rater who takes it in place of
-the two (#107: each labels it on their own; before, one rater entered labels for all):
+the two (#107: each labels it on their own; before, one rater entered labels for all). Every
+pilot rater labels it, whenever they get to it, so it never shuts a rater out:
 
 - Its boundaries are compared across the raters who have finished pass 1, once two have. The
   tool can't tell who is still to come, so more may finish and join the comparison.
 - Its raters say when the boundaries are agreed (`agree_boundaries`): the values they all gave
-  become gold beside the decided ones and pass 2 opens for them. Whoever took the session
-  without finishing pass 1 is left out, and it takes no new raters, so the raters it is
-  compared across are fixed from then on.
-- Its pass 2 is adjudicated once every rater still on it has finished pass 2.
+  become gold beside the decided ones, and pass 2 opens. The agreed boundaries then stay. A
+  rater who finishes pass 1 after that (`late_raters`) labels pass 2 on them like everyone
+  else; their pass 1 is shown beside the others' and changes nothing, unless a boundary they
+  differ on is decided again, which `decide` allows only while pass 2 has no labels.
+- Its pass 2 is compared across the raters who have finished it, once two have, and more may
+  finish and join. A value they all gave is gold; when a rater who finishes later gave
+  another, it becomes a difference to decide like any other (`settle_pass2`). A decision
+  stands.
+- A rater sees a pass compared only once they have finished it themselves (label_routes.py).
 """
 
 from __future__ import annotations
@@ -47,8 +53,7 @@ from comprehension_analysis.rater_tool.codebook import (
     Field,
     is_m4,
 )
-from comprehension_analysis.rater_tool.labels import AGREED, LabelStore, claim_is_active
-from comprehension_analysis.rater_tool.rating_queue import CLAIM_WINDOW
+from comprehension_analysis.rater_tool.labels import AGREED, LabelStore
 from comprehension_analysis.rater_tool.units import (
     Episode,
     SessionUnits,
@@ -63,7 +68,7 @@ PASS1, PASS2 = 1, 2
 UNCLAIMED = "unclaimed"
 RELEASED = "released"
 IN_PASS1 = "pass 1"
-WAITING = "waiting for the second rater"  # on a calibration session, for its other raters
+WAITING = "waiting for the second rater"  # on a calibration session, for another rater
 AGREE = "boundaries to agree"
 IN_PASS2 = "pass 2"
 WAITING2 = "waiting for the second rater's pass 2"
@@ -119,18 +124,13 @@ class SessionLabeling:
         raters = self.store.finished_raters(self.session_id, PASS1)
         return raters if self.calibration() else raters[:2]
 
-    def in_pass2(self) -> list[str]:
-        """Raters whose claim holds and who haven't finished pass 2, in the order they took
-        the session. A calibration session's pass 2 adjudication waits for them."""
-        finished = self.store.finished_passes(self.session_id)
+    def late_raters(self) -> list[str]:
+        """Raters who finished pass 1 on a calibration session after its boundaries were
+        agreed: their pass 1 is compared with the others' but didn't go into the agreement."""
         opened = self.store.pass2_opened_at(self.session_id)
-        now = self.store.now()
-        return [
-            claim.rater
-            for claim in self.store.claims(session_id=self.session_id)
-            if (claim.rater, PASS2) not in finished
-            and claim_is_active(claim, finished, opened, now, CLAIM_WINDOW)
-        ]
+        if opened is None or not self.calibration():
+            return []
+        return self.store.finished_after(self.session_id, PASS1, opened)
 
     def boundaries_compared(self) -> bool:
         """Whether the raters' boundaries can be put side by side: two have finished pass 1."""
@@ -288,17 +288,18 @@ class SessionLabeling:
             self.store.open_pass2(self.session_id)
 
     def unfinished(self) -> list[str]:
-        """Raters who took the session and haven't finished pass 1: agreeing a calibration
-        session's boundaries leaves them out."""
+        """Raters who took the session and haven't finished pass 1: a calibration session's
+        boundaries agreed now are agreed without theirs."""
         return sorted(self.claimed_by() - set(self.store.finished_raters(self.session_id, PASS1)))
 
     def agree_boundaries(self, without: list[str] | None = None) -> None:
         """Say a calibration session's boundaries are agreed. Every boundary its raters differ
         on is decided by now, so the rest are values they all gave, and those become gold.
-        Pass 2 opens for the raters who finished pass 1. Anyone who took the session without
-        finishing it is left out (their claim is dropped), and it takes no new raters.
-        `without` is who the raters were told that would be: if it has changed since, nothing
-        is done, so no one is left out unseen."""
+        Pass 2 opens on them, and they stay: a rater who took the session without finishing
+        pass 1, or takes it later, still labels both passes, but their pass 1 doesn't change
+        the boundaries any more (`late_raters`). `without` is who the raters were told is
+        still in pass 1: if that has changed since, nothing is done, so no one's boundaries
+        are left out of the agreement unseen."""
         if not self.calibration():
             raise LabelError("only a calibration session's boundaries are agreed this way")
         if self.store.pass2_opened_at(self.session_id) is not None:
@@ -317,8 +318,6 @@ class SessionLabeling:
         for (field, position), value in self.pass1_values(self.pass1_raters()[0]).items():
             if (field, main_ref(position)) not in gold:
                 self.store.set_gold(self.session_id, field, main_ref(position), value, "", AGREED)
-        for rater in left_out:
-            self.store.drop_claim(self.session_id, rater)
         self.store.open_pass2(self.session_id)
 
     def boundaries_agreed(self) -> bool:
@@ -473,14 +472,11 @@ class SessionLabeling:
     def pass2_raters(self) -> list[str]:
         """The raters whose pass 2 is compared, or none while it can't be: the first two to
         finish it (a rater replacing one whose pass 2 stalled counts; the released rater can't
-        finish); on a calibration session, everyone who finished it, once no one still on the
-        session is in pass 2."""
+        finish); on a calibration session, everyone who has finished it, once two have."""
         raters = self.store.finished_raters(self.session_id, PASS2)
         if len(raters) < 2:
             return []
-        if not self.calibration():
-            return raters[:2]
-        return [] if self.in_pass2() else raters
+        return raters if self.calibration() else raters[:2]
 
     def _gold_values(self) -> dict[tuple[str, str], object]:
         return {key: gold.value for key, gold in self.store.gold(self.session_id).items()}
@@ -541,19 +537,24 @@ class SessionLabeling:
         it made, so a caller can settle a long session over several transactions, calling
         until there is nothing left (#107 review). Finishing does this too; once nothing is
         left, calling it again changes nothing. It also fills in a pass finished before gold
-        was kept for it (a label database from before #89), and a calibration session's pass 2
-        when the last rater it waited for was released instead of finishing."""
+        was kept for it (a label database from before #89)."""
         return self.settle_pass2(limit)
 
     def settle_pass2(self, limit: int | None = None) -> int:
         """Store the agreed pass 2 values as gold, and drop gold values that no longer apply
-        after a decision changed what they depend on: up to `limit` changes. Returns how many
-        it made."""
+        after a decision changed what they depend on: up to `limit` changes. On a calibration
+        session more raters may finish pass 2 after the first two: a value agreed before that
+        which a later rater didn't give is dropped too, so it is a difference to decide (a
+        decided value stands). Returns how many changes it made."""
         raters = self.pass2_raters()
         if not raters:
             return 0
         values = {rater: self.pass2_values(rater) for rater in raters}
-        gold = self._gold_values()
+        stored = self.store.gold(self.session_id)
+        gold = {key: kept.value for key, kept in stored.items()}
+        # Agreed values a later rater may still contradict: a calibration session's only.
+        agreed = {key for key, kept in stored.items() if kept.decided_by == AGREED}
+        agreed = agreed if self.calibration() else set()
         made = 0
         for spec in PASS2_FIELDS:  # parents come first, so their gold is known in time
             for ref in self.pass2_refs(spec.unit):
@@ -565,20 +566,30 @@ class SessionLabeling:
                     self.store.delete_gold(self.session_id, spec.name, ref)
                     del gold[key]
                     made += 1
-                elif applies and key not in gold:
+                elif applies:
                     given = [values[rater].get(key) for rater in raters]
-                    if self._agree(spec.name, given):
+                    same = self._agree(spec.name, given)
+                    if key not in gold and same:
                         self.store.set_gold(self.session_id, spec.name, ref, given[0], "", AGREED)
                         gold[key] = given[0]
                         made += 1
-        for field, ref in self._pass2_units(gold, values):
+                    elif key in agreed and not same:
+                        self.store.delete_gold(self.session_id, spec.name, ref)
+                        del gold[key]
+                        made += 1
+        for field, ref in self._pass2_units(dict(gold), values):
             if made == limit:
                 return made
-            if is_m4(field) and (field, ref) not in gold:
-                given = [values[rater].get((field, ref)) for rater in raters]
-                if self._agree(field, given):
-                    self.store.set_gold(self.session_id, field, ref, given[0], "", AGREED)
-                    made += 1
+            if not is_m4(field):
+                continue
+            given = [values[rater].get((field, ref)) for rater in raters]
+            same = self._agree(field, given)
+            if (field, ref) not in gold and same:
+                self.store.set_gold(self.session_id, field, ref, given[0], "", AGREED)
+                made += 1
+            elif (field, ref) in agreed and not same:
+                self.store.delete_gold(self.session_id, field, ref)
+                made += 1
         return made
 
     def decide_pass2(self, field: str, ref: str, value, reason: str, decided_by: str) -> None:

@@ -23,9 +23,9 @@ finished in time is released, and the session goes back to the queue:
 A rater whose claim was released can't label that session any more, and isn't given it again.
 
 A calibration session isn't served: every rater takes it from the queue page and labels it on
-their own. It is compared across all its raters (labeling.py), so it takes new raters until
-its boundaries are agreed, and pass 1 has no deadline on it: agreeing its boundaries leaves out
-whoever hasn't finished. Pass 2 has the week, after which its adjudication stops waiting.
+their own. It is compared across all its raters (labeling.py). It has no places to fill and
+waits for no one, so a rater can take it at any time, also once its boundaries are agreed, and
+a claim on it has no deadline.
 """
 
 from __future__ import annotations
@@ -122,12 +122,12 @@ def next_session(
     )
 
 
-def claim_calibration(queue: RatingQueue, store: LabelStore, session_id: str, rater: str) -> bool:
-    """Take a calibration session to label on your own, or go on with it. False once its
-    boundaries are agreed, when it takes no new raters."""
+def claim_calibration(queue: RatingQueue, store: LabelStore, session_id: str, rater: str) -> None:
+    """Take a calibration session to label on your own, or go on with it: at any time, also
+    once its boundaries are agreed."""
     if session_id not in queue.calibration:
         raise ValueError(f"{session_id} isn't a calibration session")
-    return store.claim_calibration(session_id, rater)
+    store.claim_calibration(session_id, rater)
 
 
 def seed_queue(sample: pd.DataFrame, seed: int = QUEUE_SEED) -> pd.DataFrame:

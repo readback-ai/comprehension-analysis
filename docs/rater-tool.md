@@ -156,23 +156,27 @@ replace a queue with a different order unless `--force`.
 
 **Calibration sessions** come first, at the top of the queue page, and every rater labels each
 one on their own: **Label** gives you your own copy, with the same two passes as any session.
-Nobody sees another rater's labels until they are compared; the page only says who took a
-session and which pass each is in. A calibration session is compared across everyone who took
-it, not two raters:
+The page only says who took a session and which pass each is in. A calibration session is
+compared across everyone who has finished the pass, not two raters, and it never closes: a
+rater can take it at any time, also once its boundaries are agreed, and it has no deadlines.
+A rater sees a pass compared only once they have finished that pass themselves, since anyone
+who hasn't may still label it.
 
 - Its boundaries are compared once two raters have finished pass 1, across everyone who has;
-  a rater who finishes later joins the comparison. Until the boundaries are agreed the session
-  takes new raters, so only raters who finished pass 1 on it can open the comparison.
+  a rater who finishes later joins the comparison.
 - The raters decide each difference together, as for a pilot session. The tool can't tell who
-  is still to come, so deciding the last one doesn't open pass 2: someone clicks **Boundaries
-  agreed: open pass 2** (two clicks). The values everyone gave become gold beside the decided
-  ones, and pass 2 opens for the raters who finished pass 1. Anyone who took the session
-  without finishing pass 1 is left out of it (the page names them first, and the click is
-  refused if that has changed since the page loaded), and it takes no one new after that.
-  Pass 1 has no deadline on a calibration session.
-- Its pass 2 has the usual week, and is adjudicated once every rater still on the session has
-  finished it (a rater whose week ran out is no longer waited for). A unit is listed unless
-  all of them gave the same value.
+  is still to come, so deciding the last one doesn't open pass 2: once everyone has finished
+  pass 1, someone clicks **Boundaries agreed: open pass 2** (two clicks). The values everyone
+  gave become gold beside the decided ones, and pass 2 opens on them. The page first names
+  anyone still in pass 1, and the click is refused if that has changed since the page loaded.
+- The agreed boundaries then stay. A rater who finishes pass 1 after that labels pass 2 on
+  them like everyone else. Their pass 1 is shown beside the others' (the page says who
+  finished late), and where they differ the agreed value stands. It can be decided again only
+  while no one has labeled pass 2 on the session.
+- Its pass 2 is compared once two raters have finished it, across everyone who has. A unit is
+  listed unless all of them gave the same value. A rater who finishes later joins: a value
+  the earlier raters agreed on that the later one didn't give becomes a difference to decide,
+  and a decision already made stands.
 
 A calibration session is never compared while fewer than two raters have finished the pass.
 
@@ -226,7 +230,8 @@ marked one with the same visible and addressed, on any message of the run). A fi
 depends on another (visible and caught on an overclaim, M6 on a substantive response) is
 listed once the gold value of the field it depends on makes it apply, so a decision can bring
 one in; the page reloads to show it. If a later decision means it no longer applies, its gold
-value is dropped. Every decision is a click plus a one-line reason.
+value is dropped. Every decision is a click plus a one-line reason. **Boundaries**, at the top,
+shows the pass 1 comparison again (`/agree/<session_id>?pass=1`), and **Pass 2** goes back.
 
 **Pilot or full sample.** Pilot sessions show who said what; the two raters decide together,
 the PI deciding if there's no consensus. Full-sample sessions (`sample` is `full` in the queue
