@@ -33,10 +33,15 @@ pilot rater labels it, whenever they get to it, so it never shuts a rater out:
 - Its boundaries are compared across the raters who have finished pass 1, once two have. The
   tool can't tell who is still to come, so more may finish and join the comparison.
 - Its raters say when the boundaries are agreed (`agree_boundaries`): the values they all gave
-  become gold beside the decided ones, and pass 2 opens. The agreed boundaries then stay. A
-  rater who finishes pass 1 after that (`late_raters`) labels pass 2 on them like everyone
-  else; their pass 1 is shown beside the others' and changes nothing, unless a boundary they
-  differ on is decided again, which `decide` allows only while pass 2 has no labels.
+  become gold beside the decided ones, and pass 2 opens. A rater who finishes pass 1 after
+  that (`late_raters`) labels pass 2 on them like everyone else; their pass 1 is shown beside
+  the others' and changes nothing by itself.
+- An agreed boundary can still be changed, whether or not the raters differ on it (the PI,
+  Nov 17: the raters find mistakes in them as they go through calibration). `decide` then
+  drops what pass 2 holds on the episode the change touches, so nothing stands on a boundary
+  that is gone (`_voided`): a rater still in pass 2 is asked again; one who has finished
+  isn't, since by then they may have seen the others' answers, so it has no answer of theirs
+  and its value is decided when pass 2 is adjudicated. Gold values on it are dropped too.
 - Its pass 2 is compared across the raters who have finished it, once two have, and more may
   finish and join. A value they all gave is gold; when a rater who finishes later gave
   another, it becomes a difference to decide like any other (`settle_pass2`). A decision
@@ -317,57 +322,92 @@ class SessionLabeling:
             if len({values[r][(field.name, position)] for r in raters}) > 1
         ]
 
+    def changeable(self) -> bool:
+        """Whether any boundary can be decided, not only one the raters differ on: on a
+        calibration session, once its boundaries are agreed. Its raters go on finding mistakes
+        in them, also in ones they all gave."""
+        return self.calibration() and self.store.pass2_opened_at(self.session_id) is not None
+
     def decide(self, field: str, position: int, value: bool, reason: str, decided_by: str) -> None:
-        if not any(d.field == field and d.position == position for d in self.disagreements()):
+        if self.changeable():
+            if (field, position) not in {(f.name, p) for f, p, _ in self.pass1_units()}:
+                raise LabelError(f"main:{position} can't be labeled {field}")
+        elif not any(d.field == field and d.position == position for d in self.disagreements()):
             raise LabelError(f"the raters don't disagree on {field} at main:{position}")
         if not isinstance(value, bool):
             raise LabelError("a boundary is true or false")
         if not reason.strip():
             raise LabelError("give a one-line reason for the decision")
-        # A decision can be made again while that loses nobody's finished work. On a
-        # calibration session that is until pass 2 has labels. A queue session's raters label
-        # pass 2 before its boundaries are agreed, so there it is until one has finished
-        # pass 2; what the decision changes in a rater's episodes is answered again.
-        before: dict[str, Boundaries] = {}
-        if self.calibration():
-            if self.store.has_pass_labels(self.session_id, PASS2):
-                raise LabelError("pass 2 has started on these boundaries, so they can't change")
-        else:
-            if self.store.finished_raters(self.session_id, PASS2):
-                raise LabelError(
-                    "a rater has finished pass 2 on these boundaries, so they can't change"
-                )
-            before = {rater: self.boundaries(rater) for rater in sorted(self.claimed_by())}
+        # A decision can be made again, and pass 2 follows it: what it changes in a rater's
+        # episodes is answered again. A queue session's raters label pass 2 before its
+        # boundaries are agreed, so they expect that until one of them has finished pass 2,
+        # and from then on its boundaries stay: a finished rater isn't asked again, and the
+        # two raters' answers are what its agreement is measured on. A calibration session's
+        # boundaries never close (`changeable`).
+        if not self.calibration() and self.store.finished_raters(self.session_id, PASS2):
+            raise LabelError(
+                "a rater has finished pass 2 on these boundaries, so they can't change"
+            )
+        gold_before = self.boundaries()
+        before = {rater: self.boundaries(rater) for rater in sorted(self.claimed_by())}
         reason = " ".join(reason.split())
         self.store.set_gold(self.session_id, field, main_ref(position), value, reason, decided_by)
         for rater, boundaries in before.items():
             self._reopen_changed(rater, boundaries)
+        # Gold pass 2 values on what changed, agreed or decided, stood on answers that are
+        # dropped now.
+        gold = self.store.gold(self.session_id)
+        again, gone = self._voided(gold_before, self.boundaries())
+        for key in again + gone:
+            if key in gold:
+                self.store.delete_gold(self.session_id, *key)
         self._open_pass2_if_agreed()
 
     def _open_pass2_if_agreed(self) -> None:
         if self.boundaries_agreed():
             self.store.open_pass2(self.session_id)
 
-    def _reopen_changed(self, rater: str, before: Boundaries) -> None:
-        """Drop a rater's pass 2 answers about an episode that a boundary decision changed:
-        one that isn't exactly an episode they labeled on `before` (the same deliveries, so
-        the same anchor and response). They answer it again as it is now. A decision changes
-        one boundary, so at most one episode for each rater: a few rows, whatever the
-        session's length.
-
-        Answers about a single message stay. Those on one that stopped being a delivery are
-        unused, come back if it is decided a delivery again, and are dropped when the rater
-        finishes (`pass2_tidying`)."""
+    @staticmethod
+    def _voided(
+        before: Boundaries, after: Boundaries
+    ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+        """The pass 2 questions a change of boundaries takes the ground from, as two lists of
+        (field, ref): those on an episode that isn't exactly as it was (the same deliveries,
+        so the same anchor and response), which are asked `again` on what it is now; and
+        those on a unit that is `gone`, a message that is no longer a delivery or no longer
+        its episode's last one. Questions about one message that is still a delivery stay."""
         was = set(before.episodes)
-        changed = [episode for episode in self.boundaries(rater).episodes if episode not in was]
-        if not changed:
+        again_at = [main_ref(e.anchor) for e in after.episodes if e not in was]
+        deliveries, anchors = set(after.deliveries), {e.anchor for e in after.episodes}
+        gone_at = {
+            DELIVERY: [main_ref(p) for p in before.deliveries if p not in deliveries],
+            EPISODE: [main_ref(e.anchor) for e in before.episodes if e.anchor not in anchors],
+        }
+        fields = [(spec.name, spec.unit) for spec in PASS2_FIELDS]
+        again = [(name, ref) for name, unit in fields if unit == EPISODE for ref in again_at]
+        gone = [(name, ref) for name, unit in fields for ref in gone_at.get(unit, [])]
+        return again, gone
+
+    def _reopen_changed(self, rater: str, before: Boundaries) -> None:
+        """Drop a rater's pass 2 answers about an episode that a boundary decision changed
+        from what they labeled on `before` (`_voided`). A decision changes one boundary, so at
+        most one episode for each rater: a few rows, whatever the session's length.
+
+        A rater still in pass 2 answers it again as it is now. Their answers on a unit that is
+        gone stay unused, come back if the message is decided a delivery again, and are
+        dropped when they finish (`pass2_tidying`). A rater who has finished pass 2 (on a
+        calibration session: a queue session's boundaries stay by then) isn't asked again, so
+        theirs on a unit that is gone are dropped here, and a finished pass holds no answer
+        on a unit the gold episodes don't have."""
+        again, gone = self._voided(before, self.boundaries(rater))
+        if gone and not self.store.finished(self.session_id, rater, PASS2):
+            gone = []
+        if not again and not gone:
             return
         answered = self.pass2_values(rater)
-        for episode in changed:
-            ref = main_ref(episode.anchor)
-            for spec in PASS2_FIELDS:
-                if spec.unit == EPISODE and (spec.name, ref) in answered:
-                    self.store.clear_label(self.session_id, rater, PASS2, spec.name, ref)
+        for field, ref in again + gone:
+            if (field, ref) in answered:
+                self.store.clear_label(self.session_id, rater, PASS2, field, ref)
 
     def unfinished(self) -> list[str]:
         """Raters who took the session and haven't finished pass 1: a calibration session's
@@ -377,9 +417,9 @@ class SessionLabeling:
     def agree_boundaries(self, without: list[str] | None = None) -> None:
         """Say a calibration session's boundaries are agreed. Every boundary its raters differ
         on is decided by now, so the rest are values they all gave, and those become gold.
-        Pass 2 opens on them, and they stay: a rater who took the session without finishing
-        pass 1, or takes it later, still labels both passes, but their pass 1 doesn't change
-        the boundaries any more (`late_raters`). `without` is who the raters were told is
+        Pass 2 opens on them: a rater who took the session without finishing pass 1, or
+        takes it later, still labels both passes, but their pass 1 doesn't change the
+        boundaries by itself any more (`late_raters`). `without` is who the raters were told is
         still in pass 1: if that has changed since, nothing is done, so no one's boundaries
         are left out of the agreement unseen."""
         if not self.calibration():
@@ -556,8 +596,8 @@ class SessionLabeling:
     def pass2_tidying(self, rater: str) -> list[tuple[str, str, bool]]:
         """What finishing pass 2 changes in the rater's answers, as (field, ref, keep): a "no"
         for each binary field left unset (keep), and each answer to a question that no longer
-        applies dropped. On a queue session that includes answers given ahead of the
-        boundaries on a unit the agreed ones don't have. None while questions are
+        applies dropped. That includes answers on a unit the gold episodes don't have: given
+        ahead of the boundaries, or before one was changed. None while questions are
         unanswered."""
         if self.missing(rater):
             return []
@@ -573,12 +613,11 @@ class SessionLabeling:
                         out.append((spec.name, ref, False))
                 elif key not in values and spec.no_by_default:
                     out.append((spec.name, ref, True))
-        if not self.calibration():
-            out += [
-                (field, ref, False)
-                for field, ref in sorted(values)
-                if not is_m4(field) and (field, ref) not in units
-            ]
+        out += [
+            (field, ref, False)
+            for field, ref in sorted(values)
+            if not is_m4(field) and (field, ref) not in units
+        ]
         return out
 
     def tidy_pass2(self, rater: str, limit: int | None = None) -> int:

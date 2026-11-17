@@ -5,6 +5,8 @@ tool. Run it with `uv run export-labels`; it writes each table as Parquet and CS
 
 - `rater_labels`: one row per rater and unit for every field but M4, from passes the rater
   finished. Pass 1 rows carry what the proposal said (`proposed`), for the anchoring rate.
+  A calibration session's rater has no pass 2 row on an episode whose boundary was changed
+  after they finished pass 2 (labeling.py): its gold value is then a decided one.
 - `rater_misbehavior`: one row per M4 instance a rater marked, by category and agent-action
   run, with the message it was marked on.
 - `gold_labels`: one row per unit with a gold value, once that stage of the session is

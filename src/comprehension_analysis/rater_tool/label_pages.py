@@ -42,6 +42,7 @@ from comprehension_analysis.rater_tool.labeling import (
     Pass2Disagreement,
     SessionLabeling,
 )
+from comprehension_analysis.rater_tool.labels import AGREED
 from comprehension_analysis.rater_tool.pages import document, legend, session_summary, session_view
 from comprehension_analysis.rater_tool.proposal import Proposal
 from comprehension_analysis.rater_tool.units import main_ref, position_of, ref
@@ -285,7 +286,8 @@ def _calibration(rows: list[tuple[str, str, str, str]]) -> str:
         "labels each of these sessions on their own, in two passes like any other session, "
         "at any time. You see a pass compared only once you have finished it yourself. When "
         "everyone has finished pass 1 on a session, agree its boundaries together: that opens "
-        "pass 2 on them, and they stay as agreed for anyone who finishes pass 1 later. Its "
+        "pass 2 on them. If you find a mistake in one later, it can still be changed where "
+        "they are compared. Its "
         "pass 2 is compared across the raters who have finished it. Calibration sessions "
         "don't count toward agreement figures.</p><table><thead><tr><th>Session</th>"
         f"<th>Your stage</th><th>Raters</th><th></th></tr></thead><tbody>{body}</tbody></table>"
@@ -457,6 +459,17 @@ def label_page(
     where = stage_text(stage, calibration)
     if readonly:
         finish = ""
+        # A calibration session's boundary changed after this rater finished pass 2: they
+        # aren't asked again, since they may have seen the others' answers by now.
+        open_ = len(labeling.missing(rater)) if pass_ == PASS2 and calibration else 0
+        if open_:
+            note = (
+                "<div class='head ahead'><strong>A boundary was changed after you finished "
+                f"pass 2.</strong> {open_} question{'' if open_ == 1 else 's'} on the episode "
+                "it changed "
+                f"{'has' if open_ == 1 else 'have'} no answer of yours. You aren't asked again: "
+                "it is decided where pass 2 is compared.</div>"
+            )
     elif ahead:
         where = "Pass 2, ahead of the boundaries"
         note = (
@@ -809,12 +822,14 @@ def agree_page(
     *,
     pass2: bool = True,
     boundaries: bool = False,
+    every: bool = False,
 ) -> str:
     """Adjudicating a session: first its pass 1 boundaries, then, once the compared raters
     finish pass 2, its pass 2 labels. Only the units where the raters differ are listed, each
     decided with a one-line reason. Pilot: the two raters decide together, the PI deciding if
     there's no consensus. A calibration session is decided the same way by all its raters,
-    who also say when its boundaries are agreed. Full sample (`blind`): raters are Rater A
+    who also say when its boundaries are agreed, and can change any of them after that
+    (`every` lists them all). Full sample (`blind`): raters are Rater A
     and Rater B. The raters' notes are shown under the messages they are about: until pass 2
     is compared, only those from pass 1, since raters may still be labeling pass 2.
 
@@ -826,17 +841,42 @@ def agree_page(
     calibration = labeling.calibration()
     agreed = labeling.boundaries_agreed()
     compared2 = agreed and pass2 and bool(labeling.pass2_raters())
-    finish, unfinished, switch = "", [], ""
+    every = every and labeling.changeable()
+    finish, unfinished, switch, confirm = "", [], "", ""
+    listing = (
+        "Only the units where the raters differ are listed; where they agree, that is the gold "
+        "value."
+    )
+    changed: list[str] = []
     if not compared2 or boundaries:
         if compared2:
             switch = f" · <a href='/agree/{escape(sid)}'>Pass 2</a>"
         names = rater_names(sid, labeling.pass1_raters(), blind)
         stage_name, fields = "Boundaries", PASS1_FIELDS
+        differ = {(d.field, d.position) for d in labeling.disagreements()}
         listed = [
-            (d.field, main_ref(d.position), main_ref(d.position)) for d in labeling.disagreements()
+            (field, main_ref(p), main_ref(p)) for field, p in sorted(differ, key=_by_position)
+        ]
+        # A boundary the raters all gave that was changed since: a decision like the others.
+        changed = [
+            main_ref(p)
+            for field, p, _ in labeling.pass1_units()
+            if (field.name, p) not in differ and _changed(gold.get((field.name, main_ref(p))))
         ]
         undecided = len(labeling.undecided())
-        decisions = _boundary_decisions(labeling, names, gold)
+        decisions = _boundary_decisions(labeling, names, gold, every)
+        drops = (
+            "Changing one drops what raters answered in pass 2 on the episode it changes: a "
+            "rater still in pass 2 is asked again, and where one has finished, it is decided "
+            "with pass 2."
+        )
+        if agreed and labeling.store.has_pass_labels(sid, PASS2):
+            confirm = (
+                "Pass 2 has answers on these boundaries. Changing this one drops the answers on "
+                "the episode it changes: a rater still in pass 2 is asked again"
+                + (", and where one has finished, it is decided with pass 2" if calibration else "")
+                + ". Click again to change it."
+            )
         if agreed and calibration:
             after = (
                 "Boundaries agreed. Pass 2 is compared here once two raters have finished it, "
@@ -848,7 +888,19 @@ def agree_page(
                 after += (
                     f" <strong>{escape(_listed(late))} finished pass 1 after the boundaries "
                     "were agreed.</strong> Where they differ is listed with the agreed value, "
-                    "which stands; it can be decided again only while pass 2 has no labels."
+                    "which stands unless it is changed."
+                )
+            if every:
+                listing = "Every boundary is listed, to change any of them."
+                after += (
+                    f" <a href='/agree/{escape(sid)}?pass=1'>Show only where the raters "
+                    f"differ</a>. {drops}"
+                )
+            else:
+                after += (
+                    " A boundary can still be changed if it is a mistake, also one the raters "
+                    f"all gave: <a href='/agree/{escape(sid)}?pass=1&amp;all=1'>show every "
+                    f"boundary</a>. {drops}"
                 )
         elif agreed:
             after = (
@@ -860,8 +912,8 @@ def agree_page(
             unfinished = labeling.unfinished()
             after = (
                 "Once these are decided and everyone has finished pass 1, say the boundaries "
-                "are agreed (the button at the top right): pass 2 opens on them, and they stay "
-                "as agreed."
+                "are agreed (the button at the top right): pass 2 opens on them. A mistake "
+                "found after that can still be changed."
             )
             if unfinished:
                 after += (
@@ -885,6 +937,11 @@ def agree_page(
         undecided = len(labeling.pass2_undecided())
         decisions = _pass2_decisions(labeling, disagreements, names, gold)
         after = "Gold labels are exported with export-labels (docs/rater-tool.md)."
+        if any(_unanswered(d.field, value) for d in disagreements for value in d.values.values()):
+            after = (
+                "Where a rater has no answer, a boundary was changed after they finished pass "
+                f"2: they aren't asked again, and it is decided here. {after}"
+            )
         still = sorted(labeling.claimed_by() - set(names)) if calibration else []
         if still:
             after = (
@@ -902,9 +959,9 @@ def agree_page(
         else f"Raters {escape(_listed(names.values()))}. Pilot: the two raters decide "
         "together, the PI deciding if there's no consensus."
     )
-    links = " ".join(
-        f"<a class=ref href='#{escape(at.replace(':', '-'))}'>{escape(at)}</a>"
-        for _, _, at in listed
+    links = " ".join(_link(at) for _, _, at in listed)
+    also = (
+        f" · Changed though the raters agreed: {' '.join(map(_link, changed))}" if changed else ""
     )
     # Until pass 2 is compared, raters may still be labeling it: notes from pass 1 only.
     notes = labeling.all_notes(pass1_only=not compared2)
@@ -917,17 +974,44 @@ def agree_page(
         f"{escape(sid)}</span></h1><span class=who>Deciding as "
         f"<strong>{escape(adjudicator)}</strong> · {stage_name}{switch} · "
         f"<a href='/queue'>Rating queue</a></span></div>"
-        f"<div class=head>{who} Only the units where the raters differ are listed; where they "
-        "agree, that is the gold value. Every decision needs a one-line reason. "
-        f"{after}</div><div class=head>Where they differ: {links or 'nowhere'}</div>"
+        f"<div class=head>{who} {listing} Every decision needs a one-line reason. "
+        f"{after}</div><div class=head>Where they differ: {links or 'nowhere'}{also}</div>"
         f"{legend()}<div class=guides>{_codebook(fields, stage_name == 'Pass 2')}</div></header>"
         f"<div class=stagebar><span class=stage>{stage_name}</span><span class=progress>"
         f"<span id=undecided>{undecided}</span> of {len(listed)} undecided</span>"
         f"<span class=spacer></span>{finish}<div id=result></div></div>"
     )
     view = session_view(sid, labeling.rows, Proposal([], []), controls=controls, header=header)
-    state = _state({"post": f"/agree/{sid}", "agreed": AGREED_BUTTON, "without": unfinished})
+    state = _state(
+        {
+            "post": f"/agree/{sid}",
+            "agreed": AGREED_BUTTON,
+            "without": unfinished,
+            # Said before a boundary decision that drops pass 2 answers; it takes a second click.
+            "confirm": confirm,
+        }
+    )
     return document(f"Adjudicate {sid}", LABEL_STYLE + view + state, AGREE_SCRIPT)
+
+
+def _link(at: str) -> str:
+    return f"<a class=ref href='#{escape(at.replace(':', '-'))}'>{escape(at)}</a>"
+
+
+def _by_position(unit: tuple[str, int]) -> tuple[int, int]:
+    """Boundary units in transcript order, a message's delivery before its move-on."""
+    return unit[1], [field.name for field in PASS1_FIELDS].index(unit[0])
+
+
+def _changed(gold) -> bool:
+    """Whether a boundary's gold value was decided, not just what the raters all gave."""
+    return gold is not None and gold.decided_by != AGREED
+
+
+def _unanswered(field: str, value) -> bool:
+    """Whether a compared rater has no answer to a question every rater is asked: a boundary
+    was changed after they finished pass 2 (labeling.decide)."""
+    return value is None and not is_m4(field) and FIELDS[field].when is None
 
 
 AGREED_BUTTON = "Boundaries agreed: open pass 2"
@@ -996,7 +1080,12 @@ def _decision(
     )
 
 
-def _boundary_decisions(labeling: SessionLabeling, names: dict[str, str], gold) -> Callable:
+def _boundary_decisions(
+    labeling: SessionLabeling, names: dict[str, str], gold, every: bool = False
+) -> Callable:
+    """The boundaries under each message: a decision for each unit the raters differ on, and
+    for one changed though they all gave it; elsewhere a tag where the value is yes. `every`:
+    a decision for every unit, to change any of a calibration session's agreed boundaries."""
     disagreements = {(d.field, d.position): d for d in labeling.disagreements()}
     # Where the raters don't differ, the value they all gave: gold, or on a calibration session
     # about to be, once its boundaries are agreed.
@@ -1008,21 +1097,23 @@ def _boundary_decisions(labeling: SessionLabeling, names: dict[str, str], gold) 
         position = int(row["position"])
         out = []
         for field in PASS1_FIELDS:
-            r = main_ref(position)
+            key, r = (field.name, position), main_ref(position)
             decided = gold.get((field.name, r))
-            d = disagreements.get((field.name, position))
-            if d is None:
-                agreed = decided.value if decided else given.get((field.name, position))
+            d = disagreements.get(key)
+            if d is None and not (key in given and (every or _changed(decided))):
+                agreed = decided.value if decided else given.get(key)
                 if agreed:
                     out.append(
                         f"<div class=unit><span class=gold>{field.label.lower()}</span></div>"
                     )
                 continue
             choices = ((True, field.label), (False, f"Not a {field.label.lower()}"))
-            said = _said(names, d.values, lambda v: "yes" if v else "no")
-            out.append(
-                _decision(field.name, r, field.label, said, choices, decided, _definition(field))
-            )
+            if d is None:
+                said, definition = f"all raters: {'yes' if given[key] else 'no'}", ""
+            else:
+                said = _said(names, d.values, lambda v: "yes" if v else "no")
+                definition = _definition(field)
+            out.append(_decision(field.name, r, field.label, said, choices, decided, definition))
         return "".join(out)
 
     return controls
@@ -1031,7 +1122,9 @@ def _boundary_decisions(labeling: SessionLabeling, names: dict[str, str], gold) 
 def _show(field: str, value) -> str:
     """A pass 2 value as the adjudication page says it."""
     if value is None:
-        return "none marked" if is_m4(field) else "not asked"
+        if is_m4(field):
+            return "none marked"
+        return "no answer" if _unanswered(field, value) else "not asked"
     if is_m4(field):
         if not value["visible"]:
             return "not visible"
@@ -1479,6 +1572,15 @@ document.addEventListener('click', async event => {
   const picked = box.querySelector('.decide[aria-pressed=true]');
   const reason = box.querySelector('.reason').value;
   if (!picked) { result.textContent = 'Pick a value for ' + box.dataset.ref + '.'; return; }
+  // Changing an agreed boundary drops pass 2 answers, so it takes a second click.
+  const disarm = b => { delete b.dataset.armed; b.textContent = 'Save'; };
+  if (S.confirm && !save.dataset.armed) {
+    document.querySelectorAll('.save[data-armed]').forEach(disarm);
+    save.dataset.armed = '1'; save.textContent = 'Click again to change it';
+    result.textContent = S.confirm;
+    return;
+  }
+  disarm(save);
   const res = await post(S.post, {field: box.dataset.field, ref: box.dataset.ref,
     value: JSON.parse(picked.dataset.value), reason});
   if (!res.ok) return failed(res);
@@ -1494,7 +1596,7 @@ const agreed = document.getElementById('agreed');
 if (agreed) agreed.addEventListener('click', async () => {
   if (!agreed.dataset.armed) {
     agreed.dataset.armed = '1';
-    agreed.textContent = 'Click again: these boundaries stay and pass 2 opens'
+    agreed.textContent = 'Click again: pass 2 opens on these boundaries'
       + (S.without.length ? ' (still in pass 1: ' + S.without.join(', ') + ')' : '');
     return;
   }

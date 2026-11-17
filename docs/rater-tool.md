@@ -170,10 +170,25 @@ who hasn't may still label it.
   pass 1, someone clicks **Boundaries agreed: open pass 2** (two clicks). The values everyone
   gave become gold beside the decided ones, and pass 2 opens on them. The page first names
   anyone still in pass 1, and the click is refused if that has changed since the page loaded.
-- The agreed boundaries then stay. A rater who finishes pass 1 after that labels pass 2 on
-  them like everyone else. Their pass 1 is shown beside the others' (the page says who
-  finished late), and where they differ the agreed value stands. It can be decided again only
-  while no one has labeled pass 2 on the session.
+- A rater who finishes pass 1 after that labels pass 2 on the agreed boundaries like everyone
+  else. Their pass 1 is shown beside the others' (the page says who finished late), and where
+  they differ the agreed value stands unless it is changed.
+- An agreed boundary can still be changed, since the raters find mistakes in them as they go
+  through calibration. Open the session's **Boundaries** where it is compared: a boundary the
+  raters differ on is listed there, and **show every boundary** lists them all, also the
+  ones every rater gave. Pick the value, give a one-line reason and save; once pass 2 has
+  answers the page says what the change costs and takes a second click. It costs only what
+  stood on that boundary:
+  - A delivery added or removed changes one episode. Raters still in pass 2 are asked that
+    episode's questions (M1, M6) again, and a page they had open offers to reload.
+  - A rater who has finished pass 2 isn't asked again, since by then they may have seen the
+    others' answers. Their answers on that episode are dropped (the label history keeps
+    them), their labeling page says so, and the episode's values are decided where pass 2
+    is compared, listed with "no answer" for them. So is the overclaim question on a
+    delivery that was added.
+  - Gold values on that episode, agreed or decided, are dropped and decided again. Answers
+    about one message that is still a delivery stay, as do human turns and misbehavior
+    flags. A move-on changes no pass 2 question.
 - Its pass 2 is compared once two raters have finished it, across everyone who has. A unit is
   listed unless all of them gave the same value. A rater who finishes later joins: a value
   the earlier raters agreed on that the later one didn't give becomes a difference to decide,
@@ -203,8 +218,9 @@ and can't be undone.
 **Agreeing boundaries** (`/agree/<session_id>`), once both raters finish pass 1. Where they
 agree, that is the gold value. The page lists only the units where they differ, with what
 each rater said; pick the gold value and give a one-line reason for each. A decision can be
-changed until a rater has finished pass 2 (on a calibration session, until pass 2 has
-labels).
+changed until a rater has finished pass 2. From then on a queue session's boundaries stay,
+since a finished rater isn't asked again and the two raters' answers are what agreement is
+measured on. A calibration session's can be changed at any time (above).
 
 **Pass 2** opens on the gold episodes, each unit tagged under its message (**Delivery**,
 **Episode** with a link to the response, **Move-on**):

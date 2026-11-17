@@ -379,9 +379,15 @@ def add_labeling_routes(
         return order
 
     @app.get("/agree/{session_id}", response_class=HTMLResponse)
-    def agree_view(session_id: str, request: Request, pass_: int = Query(0, alias="pass")) -> str:
+    def agree_view(
+        session_id: str,
+        request: Request,
+        pass_: int = Query(0, alias="pass"),
+        every: int = Query(0, alias="all"),
+    ) -> str:
         """The session compared: its pass 2 once that is compared, else its boundaries;
-        `?pass=1` shows the boundaries again after that."""
+        `?pass=1` shows the boundaries again after that, and `&all=1` every boundary of a
+        calibration session whose boundaries are agreed, to change any of them."""
         name = rater(request)
         session = labeling(session_id)
         if not session.boundaries_compared():
@@ -396,6 +402,7 @@ def add_labeling_routes(
             blind=order.blind(session_id),
             pass2=sees_pass2(session, name),
             boundaries=pass_ == PASS1,
+            every=bool(every),
         )
 
     @app.post("/agree/{session_id}")
@@ -411,8 +418,10 @@ def add_labeling_routes(
                     transcript, _, position = body.ref.partition(":")
                     if transcript != "main" or not position.isdigit():
                         raise LabelError(f"{body.ref} isn't a main-transcript message")
+                    # A change to agreed boundaries moves what the page shows as gold.
+                    agreed = session.boundaries_agreed()
                     session.decide(body.field, int(position), body.value, body.reason, name)
-                    return {"undecided": len(session.undecided()), "reload": False}
+                    return {"undecided": len(session.undecided()), "reload": agreed}
                 if not session.boundaries_agreed():
                     raise LabelError("the boundaries are adjudicated first")
                 if not sees_pass2(session, name):
@@ -430,8 +439,8 @@ def add_labeling_routes(
 
     @app.post("/agree/{session_id}/boundaries")
     def boundaries_agreed(session_id: str, body: AgreedRequest, request: Request) -> dict:
-        """A calibration session's raters say its boundaries are agreed: pass 2 opens, and
-        the boundaries stay as agreed for raters who finish pass 1 later."""
+        """A calibration session's raters say its boundaries are agreed: pass 2 opens on
+        them, also for raters who finish pass 1 later."""
         name = rater(request)
 
         def agree() -> dict:

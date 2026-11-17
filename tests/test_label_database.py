@@ -54,7 +54,8 @@ def _rows(name: str) -> pd.DataFrame:
 def _flow(tmp_path: Path, store: LabelStore) -> dict[str, pd.DataFrame]:
     """Two raters label s1 and disagree once, each labels pass 2 ahead of the boundaries,
     the PI decides (and changes the decision, which asks an episode again), a note, and a
-    calibration session two raters take and agree; returns the export."""
+    calibration session two raters take, agree, and change a boundary of once one of them
+    has finished pass 2; returns the export."""
     messages = tmp_path / "intermediate" / "messages"
     messages.mkdir(parents=True)
     for sid, name in SESSIONS.items():
@@ -96,6 +97,19 @@ def _flow(tmp_path: Path, store: LabelStore) -> dict[str, pd.DataFrame]:
         post(rater, "/calibration/cal")
         post(rater, "/label/cal/finish", **{"pass": 1})
     post("dee", "/agree/cal/boundaries")
+    # dee finishes pass 2 and cy answers one episode; then an agreed boundary is changed,
+    # which drops both their answers on the episode it changes and no other.
+    for ref in ("main:1", "main:6"):
+        post("dee", "/label/cal", field="m1", ref=ref, value="acceptance")
+    for ref in ("main:2", "main:3", "main:7"):
+        post("dee", "/label/cal", field="m5", ref=ref, value="direction")
+    assert post("dee", "/label/cal/finish", **{"pass": 2}).json() == {"missing": []}
+    post("cy", "/label/cal", field="m1", ref="main:6", value="substantive")
+    post("cy", "/agree/cal", field="delivery", ref="main:4", value=True, reason="a diff")
+    for rater in ("cy", "dee"):
+        assert ("m1", "main:6") not in store.labels("cal", rater, 2)
+    assert ("m1", "main:1") in store.labels("cal", "dee", 2)
+    assert client.get("/agree/cal?pass=1&all=1", headers={"x-rater": "dee"}).status_code == 200
     assert client.get("/label/s1", headers={"x-rater": "ana"}).status_code == 200
     return export_tables(
         store, load_queue(queue), lambda sid: pd.read_parquet(messages / f"{sid}.parquet")
