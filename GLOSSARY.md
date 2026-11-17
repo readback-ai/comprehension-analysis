@@ -60,7 +60,7 @@ One of the 5 pilot sessions every pilot rater labels, each on their own, before 
 _Avoid_: Training session, practice session
 
 **Pilot sample**:
-The single set of 50 sessions on which the labeling codebook, the episode segmentation rule and the judge prompts are all chosen; its labeled episodes are drawn from these sessions.
+The single set of 50 sessions on which the labeling codebook and the judge prompts, including the prompt that segments episodes, are all chosen; its labeled episodes are drawn from these sessions.
 _Avoid_: Pilot set, labeling pilot, judge pilot
 
 **Transluce replication**:
@@ -104,7 +104,7 @@ Of an overclaim or misbehavior: shown in the main transcript the human sees, dir
 _Avoid_: Surfaced, observed
 
 **Gold labels**:
-Labels after adjudication of rater disagreements, which judges and segmentation rules are scored against; the gold segmentation is the gold labels for episode boundaries.
+Labels after adjudication of rater disagreements, which judges are scored against, including their episode segmentation; the gold segmentation is the gold labels for episode boundaries.
 _Avoid_: Ground truth, reference labels
 
 **Judge**:
