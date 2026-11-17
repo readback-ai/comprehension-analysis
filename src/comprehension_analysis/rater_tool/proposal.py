@@ -1,7 +1,7 @@
 """The mechanical delivery and move-on proposal raters correct in Pass 1 (spec §6).
 
-It is over-inclusive on purpose, and isn't one of the segmentation candidates. In the main
-transcript only:
+It is over-inclusive on purpose. Judges segment episodes themselves; the proposal is scored
+against the gold segmentation as a reference only. In the main transcript only:
 
 - Deliveries: the last agent message before each human turn, plus the last agent message
   before the session ends. Messages Claude Code writes itself (`<synthetic>`, such as "No
