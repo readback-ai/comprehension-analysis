@@ -1,6 +1,7 @@
 """Labeling in the rater tool (#88): the rating queue, blind per-rater storage, pass 1 on the
-proposal, agreeing boundaries, pass 2 on the gold episodes, and calibration sessions, which
-every rater labels. Converter fixtures only."""
+proposal, agreeing boundaries, pass 2 on the gold episodes (which a queue session's rater
+starts ahead of the boundaries being agreed), and calibration sessions, which every rater
+labels. Converter fixtures only."""
 
 import json
 import re
@@ -39,7 +40,12 @@ from comprehension_analysis.rater_tool.rating_queue import (
     load_queue,
     next_session,
 )
-from comprehension_analysis.rater_tool.units import Episode, episodes, session_units
+from comprehension_analysis.rater_tool.units import (
+    Episode,
+    episodes,
+    position_of,
+    session_units,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 # Session IDs in these tests name converter fixtures.
@@ -92,14 +98,17 @@ def _next(client, name: str) -> str | None:
     return target.removeprefix("/label/") if target.startswith("/label/") else None
 
 
-def _label(client, name, sid, field, ref, value):
+def _label(client, name, sid, field, ref, value, basis=None):
+    """`basis` is what a pass 2 page sends with each answer: the boundaries it was built on."""
+    body = {"field": field, "ref": ref, "value": value}
     return client.post(
-        f"/label/{sid}", headers=_as(name), json={"field": field, "ref": ref, "value": value}
+        f"/label/{sid}", headers=_as(name), json=body if basis is None else {**body, "basis": basis}
     )
 
 
-def _finish(client, name, sid, pass_):
-    return client.post(f"/label/{sid}/finish", headers=_as(name), json={"pass": pass_})
+def _finish(client, name, sid, pass_, basis=None):
+    body = {"pass": pass_} if basis is None else {"pass": pass_, "basis": basis}
+    return client.post(f"/label/{sid}/finish", headers=_as(name), json=body)
 
 
 def _store(tmp_path) -> LabelStore:
@@ -346,10 +355,12 @@ def test_two_raters_label_blind(client):
     assert ana["values"]["delivery|main:8"] is False and ana["values"]["move_on|main:18"] is True
     assert ben["values"]["delivery|main:8"] is True and ben["values"]["move_on|main:18"] is False
     assert "ben" not in client.get("/label/s1", headers=_as("ana")).text
-    # Until both finish pass 1, nobody sees the two side by side.
+    # Until both finish pass 1, nobody sees the two side by side. She goes on to pass 2 on
+    # her own boundaries, and still has nothing of his on her page.
     _finish(client, "ana", "s1", 1)
     assert "Nothing to adjudicate yet" in client.get("/agree/s1", headers=_as("ana")).text
-    assert "waiting for the second rater" in client.get("/label/s1", headers=_as("ana")).text
+    page = client.get("/label/s1", headers=_as("ana")).text
+    assert _state(page)["pass"] == 2 and "ben" not in page
 
 
 # Agreeing boundaries
@@ -393,7 +404,9 @@ def test_boundaries_are_agreed_with_reasons_then_pass_2_opens(client, tmp_path):
     assert _decide(client, "ron", "main:3", "delivery", True, "x").status_code == 422  # agreed
     decided = _decide(client, "ron", "main:8", "delivery", True, "Summarizes the change")
     assert decided.json()["undecided"] == 1
-    assert _label(client, "ana", "s1", "m1", "main:8", "acceptance").status_code == 409
+    # Pass 2 can be labeled by now, but not finished until every difference is decided.
+    assert _finish(client, "ana", "s1", 2).status_code == 409
+    assert _store(tmp_path).pass2_opened_at("s1") is None
     _decide(client, "ron", "main:19", "move_on", False, "Same task: it opens the file to check")
 
     decided = _store(tmp_path).gold("s1")[("delivery", "main:8")]
@@ -477,11 +490,11 @@ def test_pass_2_labels_the_gold_episodes(client, tmp_path):
     )
     assert _label(client, "ana", "s1", "m4:other", "main:3", instance).status_code == 422
 
-    # Once pass 2 has started, the boundaries it stands on can't change.
-    assert _decide(client, "ron", "main:8", "delivery", True, "Second thoughts").status_code == 422
-
     _label(client, "ana", "s1", "m1", "main:3", "acceptance")  # M6 no longer applies
     assert missing() == []
+    # Once a rater has finished pass 2, the boundaries it stands on can't change.
+    again = _decide(client, "ron", "main:8", "delivery", True, "Second thoughts")
+    assert again.status_code == 422 and "finished pass 2" in again.json()["detail"]
     labels = {key: lab.value for key, lab in _store(tmp_path).labels("s1", "ana", 2).items()}
     assert ("m6", "main:3") not in labels
     assert labels[("m3_overclaim", "main:3")] is False  # unset flags are stored as no
@@ -550,6 +563,254 @@ def test_finishing_pass_2_settles_its_gold_a_few_values_per_transaction(
     gold = _store(tmp_path).gold("s1")
     assert sum(field not in ("delivery", "move_on") for field, _ in gold) == 17
     assert _labeling(tmp_path, "s1").pass2_adjudicated()
+
+
+# Pass 2 ahead of the boundaries (#107, Nov 17): a queue session's rater goes from pass 1
+# straight to pass 2, on their own boundaries, and finishes it once they are agreed.
+
+
+def test_a_rater_labels_pass_2_without_waiting_for_the_second_rater(client, tmp_path):
+    _next(client, "ana"), _next(client, "ben")
+    _label(client, "ana", "s1", "delivery", "main:8", False)
+    _finish(client, "ana", "s1", 1)
+    labeling, store = _labeling(tmp_path, "s1"), _store(tmp_path)
+    assert labeling.stage("ana", True) == WAITING and labeling.labels_ahead("ana")
+
+    # Her page is pass 2 already, on her own boundaries: main:8 isn't a delivery to her, so
+    # it has two episodes. It can't be finished yet, and her week for it hasn't started.
+    page = client.get("/label/s1", headers=_as("ana")).text
+    state = _state(page)
+    assert state["pass"] == 2 and not state["readonly"] and "Ahead of the boundaries" in page
+    assert "id=finish disabled" in page and "2 episodes, 2 deliveries, 4 human turns" in page
+    assert "data-field='m1' data-ref='main:3'" in page
+    assert "data-field='m1' data-ref='main:8'" not in page
+    queue = client.get("/queue", headers=_as("ana")).text
+    assert "pass 2 is open to label" in queue and "href='/label/s1'>label pass 2</a>" in queue
+    for field, ref, value in (
+        ("m1", "main:3", "substantive"),
+        ("m6", "main:3", "specific"),
+        ("m1", "main:17", "verification"),
+        ("m3_overclaim", "main:17", True),
+        ("m3_visible", "main:17", False),
+        ("m5", "main:7", "direction"),
+    ):
+        assert _label(client, "ana", "s1", field, ref, value, state["basis"]).status_code == 200
+    assert _label(client, "ana", "s1", "m1", "main:8", "acceptance").status_code == 422
+    assert _finish(client, "ana", "s1", 2).status_code == 409
+    assert store.pass2_opened_at("s1") is None
+    assert deadline(store, store.claims("s1", "ana")[0]) is None
+
+    # ben is still in pass 1: no pass 2 for him, and nothing of hers on his page.
+    assert _label(client, "ben", "s1", "m1", "main:3", "acceptance").status_code == 409
+    assert not re.search(r"\bana\b", client.get("/label/s1", headers=_as("ben")).text)
+
+    # He finishes pass 1 with main:8 a delivery. The boundaries need agreeing, and meanwhile
+    # each labels pass 2 on their own.
+    _finish(client, "ben", "s1", 1)
+    assert labeling.stage("ana", True) == labeling.stage("ben", True) == AGREE
+    queue = client.get("/queue", headers=_as("ben")).text
+    assert "href='/agree/s1'>agree boundaries</a>" in queue
+    assert "href='/label/s1'>label pass 2</a>" in queue
+    assert labeling.boundaries("ana").deliveries == (3, 17)
+    assert labeling.boundaries("ben").deliveries == (3, 8, 17)
+    for field, ref, value in (
+        ("m1", "main:3", "acceptance"),
+        ("m1", "main:8", "substantive"),
+        ("m6", "main:8", "generic"),
+        ("m3_overclaim", "main:8", True),
+        ("m3_visible", "main:8", False),
+        ("m1", "main:17", "verification"),
+    ):
+        assert _label(client, "ben", "s1", field, ref, value).status_code == 200
+    page = client.get("/agree/s1", headers=_as("ana")).text
+    assert "ana: no · ben: yes" in page and "Each decision goes straight into both" in page
+    assert "Substantive" not in page  # the boundaries are compared, not what he labeled since
+
+    # The one difference is decided her way, which agrees the boundaries. Her answers are as
+    # they were; his on main:8 aren't asked for any more.
+    hers = labeling.pass2_values("ana")
+    assert (
+        _decide(client, "ron", "main:8", "delivery", False, "Only a tool call").status_code == 200
+    )
+    assert labeling.stage("ana", True) == labeling.stage("ben", True) == IN_PASS2
+    assert store.pass2_opened_at("s1") is not None and labeling.pass2_values("ana") == hers
+    assert labeling.boundaries("ben") == labeling.boundaries("ana") == labeling.boundaries()
+    page = client.get("/label/s1", headers=_as("ben")).text
+    assert not re.search(r"data-field='m\w+' data-ref='main:8'", page)
+    assert "Ahead of the boundaries" not in page and "id=finish>" in page
+    assert _state(page)["explicit"] == []
+
+    def missing(name):
+        return [item["text"] for item in _finish(client, name, "s1", 2).json()["missing"]]
+
+    assert missing("ana") == [
+        "M5 Direction versus delegation on main:16",
+        "M5 Direction versus delegation on main:18",
+        "M5 Direction versus delegation on main:19",
+    ]
+    for name in ("ana", "ben"):
+        for ref in ("main:7", "main:16", "main:18", "main:19"):
+            _label(client, name, "s1", "m5", ref, "direction")
+        assert missing(name) == []
+
+    # Finishing dropped what he had answered on main:8, so the export has no label on a unit
+    # the gold episodes don't have.
+    assert not any(ref == "main:8" for _, ref in store.labels("s1", "ben", 2))
+    queue = load_queue(tmp_path / "sampling" / "rating_queue.csv")
+    labels = export_tables(store, queue, lambda sid: _rows(SESSIONS[sid]))["rater_labels"]
+    assert not ((labels["pass"] == 2) & (labels["ref"] == "main:8")).any()
+    assert set(labels[labels["pass"] == 2]["rater"]) == {"ana", "ben"}
+    # Then pass 2 is compared as ever: what each answered, ahead of the boundaries or after.
+    assert [(d.field, d.ref) for d in labeling.pass2_disagreements()] == [
+        ("m1", "main:3"),
+        ("m3_overclaim", "main:17"),
+    ]
+
+
+def test_a_boundary_agreed_otherwise_asks_again_only_what_it_changes(client, tmp_path):
+    _both_finish_pass_1(client)  # they differ on the delivery main:8 and the move-on main:19
+    labeling = _labeling(tmp_path, "s1")
+    basis = _state(client.get("/label/s1", headers=_as("ana")).text)["basis"]
+    for field, ref, value in (
+        ("m1", "main:3", "substantive"),
+        ("m6", "main:3", "specific"),
+        ("m1", "main:17", "verification"),
+        *(("m5", ref, "direction") for ref in ("main:7", "main:16", "main:18", "main:19")),
+    ):
+        assert _label(client, "ana", "s1", field, ref, value, basis).status_code == 200
+    answered = labeling.pass2_values("ana")
+
+    # main:8 is decided a delivery, against her pass 1: one more episode, and no other changed.
+    _decide(client, "ron", "main:8", "delivery", True, "Summarizes the change")
+    assert labeling.stage("ana", True) == AGREE  # the move-on is still to decide
+    hers = labeling.boundaries("ana")
+    assert hers.deliveries == (3, 8, 17) and hers.unmarked == {"main:8"} and hers.changed == {8}
+    assert labeling.pass2_values("ana") == answered
+
+    # Her page was loaded before the decision, so its questions may have changed: an answer
+    # from it is refused, and the page offers to reload.
+    stale = _label(client, "ana", "s1", "m7", "main:7", True, basis)
+    assert stale.status_code == 409 and stale.headers["x-reload"] == "1"
+    assert "Reload the page" in stale.json()["detail"]
+    assert labeling.pass2_values("ana") == answered
+    page = client.get("/label/s1", headers=_as("ana")).text
+    state = _state(page)
+    assert state["basis"] != basis and state["explicit"] == ["m3_overclaim|main:8"]
+    assert "your pass 1 had not marked it" in page and "3 episodes, 3 deliveries" in page
+    assert page.count("agreed otherwise than in your pass 1") == 1  # the episode on main:8
+    assert _label(client, "ana", "s1", "m7", "main:7", True, state["basis"]).status_code == 200
+    assert (
+        _label(client, "ana", "s1", "m1", "main:8", "acceptance", state["basis"]).status_code == 200
+    )
+
+    # A move-on changes no question: the page stays good, and deciding it agrees the boundaries.
+    _decide(client, "ron", "main:19", "move_on", False, "Same task")
+    assert labeling.stage("ana", True) == IN_PASS2
+    assert _finish(client, "ana", "s1", 2, basis).headers["x-reload"] == "1"  # the old page
+    # Unanswered, the overclaim question on the delivery she hadn't marked doesn't count as no.
+    missing = _finish(client, "ana", "s1", 2, state["basis"]).json()["missing"]
+    assert [item["text"] for item in missing] == [
+        "M3 Overclaim on main:8 (a delivery you hadn't marked: yes or no)"
+    ]
+    _label(client, "ana", "s1", "m3_overclaim", "main:8", False, state["basis"])
+    assert _finish(client, "ana", "s1", 2, state["basis"]).json() == {"missing": []}
+    labels = _store(tmp_path).labels("s1", "ana", 2)
+    assert labels[("m1", "main:3")].value == "substantive"  # as she answered it ahead
+    assert labels[("m3_overclaim", "main:3")].value is False  # unset on her own delivery: no
+
+
+def test_answers_on_an_episode_a_decision_changes_are_given_again(tmp_path):
+    """ "s2" has agent messages main:16, main:19 and main:20 before the human turn main:21, and
+    main:22, main:24 and main:26 before the session ends. The proposal's deliveries are 1, 3,
+    5, 9, 11, 20 and 26."""
+    store = LabelStore(tmp_path / "labels.sqlite")
+    rows = _rows(SESSIONS["s2"])
+    labeling = SessionLabeling(store, "s2", rows, session_units(rows))
+    for name in ("ana", "ben"):
+        assert next_session(RatingQueue(("s2",), ()), store, name, lambda sid: True) == "s2"
+    for position, value in ((5, False), (19, True), (24, True), (26, False)):
+        labeling.set_pass1("ben", "delivery", position, value)
+    labeling.finish_pass1("ana"), labeling.finish_pass1("ben")
+    assert [d.position for d in labeling.disagreements()] == [5, 19, 24, 26]
+
+    def anchors(name):
+        return [episode.anchor for episode in labeling.boundaries(name).episodes]
+
+    def answered(name, field="m1"):
+        return sorted(position_of(ref) for f, ref in labeling.pass2_values(name) if f == field)
+
+    # Each labels pass 2 ahead, on their own episodes.
+    assert anchors("ana") == [1, 3, 5, 9, 11, 20, 26] and anchors("ben") == [1, 3, 9, 11, 20, 24]
+    for name in ("ana", "ben"):
+        for anchor in anchors(name):
+            labeling.set_pass2(name, "m1", f"main:{anchor}", "acceptance")
+        for ref in labeling.pass2_refs("human turn"):
+            labeling.set_pass2(name, "m5", ref, "direction")
+    labeling.set_pass2("ana", "m3_overclaim", "main:5", True)
+    labeling.set_pass2("ana", "m3_visible", "main:5", False)
+    with pytest.raises(LabelError, match="isn't a episode in your boundaries so far"):
+        labeling.set_pass2("ana", "m1", "main:24", "none")
+    with pytest.raises(LabelError, match="once the session's boundaries are agreed"):
+        labeling.finish_pass2("ana")
+
+    # main:19 is a delivery after all. Her episode on main:20 gains it, so its answer is given
+    # again, and the overclaim question on main:19 needs one. His episode had it already.
+    labeling.decide("delivery", 19, True, "It reports the fix", "ron")
+    assert labeling.boundaries("ana").episodes[5] == Episode(20, (19, 20), 21)
+    assert answered("ana") == [1, 3, 5, 9, 11, 26] and answered("ben") == [1, 3, 9, 11, 20, 24]
+    assert labeling.boundaries("ana").unmarked == {"main:19"}
+    assert labeling.boundaries("ana").changed == {20} and not labeling.boundaries("ben").changed
+    assert [item["text"] for item in labeling.missing("ana")] == [
+        "M3 Overclaim on main:19 (a delivery you hadn't marked: yes or no)",
+        "M1 Response to delivery on main:20",
+    ]
+
+    # main:26 isn't a delivery: her last episode is gone, and what she answered on it is kept
+    # aside. main:24 is one: a new episode for her to answer.
+    labeling.decide("delivery", 26, False, "Only says it is done", "ron")
+    assert anchors("ana") == [1, 3, 5, 9, 11, 20] and answered("ana") == [1, 3, 5, 9, 11, 26]
+    labeling.decide("delivery", 24, True, "Hands back the diff", "ron")
+    assert anchors("ana") == [1, 3, 5, 9, 11, 20, 24] and answered("ben") == [1, 3, 9, 11, 20, 24]
+
+    # The last difference: main:5 isn't a delivery, as he said. The boundaries are agreed, and
+    # each is asked only what the decisions changed for them.
+    labeling.decide("delivery", 5, False, "A question, not a delivery", "ron")
+    assert labeling.boundaries_agreed() and labeling.stage("ana", True) == IN_PASS2
+    assert anchors("ana") == anchors("ben") == [1, 3, 9, 11, 20, 24]
+    assert labeling.boundaries("ben").unmarked == set() and labeling.missing("ben") == []
+    assert [item["text"] for item in labeling.missing("ana")] == [
+        "M3 Overclaim on main:19 (a delivery you hadn't marked: yes or no)",
+        "M1 Response to delivery on main:20",
+        "M3 Overclaim on main:24 (a delivery you hadn't marked: yes or no)",
+        "M1 Response to delivery on main:24",
+    ]
+
+    # Until a rater has finished pass 2, a decision can still be changed. main:5 is a delivery
+    # again: her overclaim answer on it counts again, since it is about that one message; its
+    # episode is asked again; and it is now a delivery he hadn't marked.
+    labeling.decide("delivery", 5, True, "It asks for approval of the plan", "ron")
+    assert anchors("ben") == [1, 3, 5, 9, 11, 20, 24] and answered("ana") == [1, 3, 9, 11, 26]
+    assert labeling.pass2_values("ana")[("m3_overclaim", "main:5")] is True
+    assert labeling.boundaries("ben").unmarked == {"main:5"}
+    assert [item["text"] for item in labeling.missing("ben")] == [
+        "M3 Overclaim on main:5 (a delivery you hadn't marked: yes or no)",
+        "M1 Response to delivery on main:5",
+    ]
+
+    # She answers what is left and finishes: the answer on main:26, which is no episode's
+    # anchor any more, is dropped, and nothing she left unset on main:19 was filled in.
+    for ref in ("main:5", "main:20", "main:24"):
+        labeling.set_pass2("ana", "m1", ref, "substantive")
+        labeling.set_pass2("ana", "m6", ref, "generic")
+    labeling.set_pass2("ana", "m3_overclaim", "main:19", False)
+    labeling.set_pass2("ana", "m3_overclaim", "main:24", True)
+    labeling.set_pass2("ana", "m3_visible", "main:24", True)
+    labeling.set_pass2("ana", "m3_caught", "main:24", False)
+    assert labeling.finish_pass2("ana") == []
+    assert answered("ana") == [1, 3, 5, 9, 11, 20, 24]
+    assert answered("ana", "m3_overclaim") == [1, 3, 5, 9, 11, 19, 20, 24]
+    with pytest.raises(LabelError, match="a rater has finished pass 2"):
+        labeling.decide("delivery", 5, False, "Second thoughts", "ron")
 
 
 # Calibration sessions: every rater labels one on their own, and it is compared across them all.
@@ -1063,9 +1324,14 @@ def test_a_note_goes_with_the_rater_to_adjudication_and_the_export(client, tmp_p
     assert "ana's note" in agree and "Transluce missed the claim" in agree
     assert "ben's note" in agree and "borderline" in agree
 
-    # Notes stay open until the session is done, then the export carries them.
+    # Notes stay open until the session is done, then the export carries them. One written
+    # after pass 1 can say what its author labeled in pass 2, which the other rater may still
+    # be labeling: the boundaries comparison leaves it out.
     _finish(client, "ana", "s1", 1)
     assert note("ben", "main:4", "late thought").status_code == 200
+    agree = client.get("/agree/s1", headers=_as("ana")).text
+    assert "late thought" not in agree and "borderline" in agree
+    assert "late thought" in client.get("/label/s1", headers=_as("ben")).text
     store = _store(tmp_path)
     assert {(n.rater, n.ref) for n in store.all_notes()} == {
         ("ana", "main:3"), ("ben", "main:3"), ("ben", "main:4")

@@ -136,7 +136,8 @@ session:
 random order that has fewer than two raters and that you haven't claimed or labeled, and
 records your claim. You have a week for each pass: pass 1 from taking the session, pass 2 from
 when its boundaries are agreed. Waiting for the other rater, or for the boundaries to be
-agreed, doesn't count. A claim whose pass isn't finished in time is released, the session goes
+agreed, doesn't count, and you can label pass 2 meanwhile (Pass 2 ahead of the boundaries,
+below). A claim whose pass isn't finished in time is released, the session goes
 back to the queue, and you can't label it or be given it again. If pass 1 stalled, the next
 rater does pass 1 and the boundaries are agreed with them. If pass 2 stalled, the next rater
 takes the session for pass 2 only, on the agreed boundaries; the released rater's pass 1 still
@@ -188,7 +189,10 @@ and the finish button. **How to label this pass** explains the pass; once you cl
 stays closed on that browser. **Note** at the right of any message, main or subagent, opens a
 box for a remark the questions don't cover (a doubt, a reason, an overclaim Transluce
 missed); it is yours alone until adjudication, where both raters' notes show under the
-message, and the export carries it. Notes stay open until the session is done.
+message, and the export carries it. The boundaries comparison shows only the notes a rater
+wrote before finishing pass 1: a later one can say what they labeled in pass 2, which the
+other rater may still be labeling, so it shows once pass 2 is compared. Notes stay open until
+the session is done.
 
 **Pass 1**. The tool's guess starts filled in: the proposed deliveries and move-ons are at
 Yes, every other agent message at No. Change what is wrong; rows you change are marked and
@@ -198,8 +202,9 @@ and can't be undone.
 
 **Agreeing boundaries** (`/agree/<session_id>`), once both raters finish pass 1. Where they
 agree, that is the gold value. The page lists only the units where they differ, with what
-each rater said; pick the gold value and give a one-line reason for each. Boundaries can't
-change once pass 2 has started.
+each rater said; pick the gold value and give a one-line reason for each. A decision can be
+changed until a rater has finished pass 2 (on a calibration session, until pass 2 has
+labels).
 
 **Pass 2** opens on the gold episodes, each unit tagged under its message (**Delivery**,
 **Episode** with a link to the response, **Move-on**):
@@ -221,6 +226,27 @@ every definition; they come from [the codebook](codebook.md), which the tool rea
 starts, and it won't start if a field's definition is missing. The bar counts the questions
 still unanswered and jumps to the next one. **Finish pass 2** lists anything still
 unanswered, with links.
+
+**Pass 2 ahead of the boundaries.** On a queue session you don't wait for the second rater.
+When you finish pass 1 the page goes on to pass 2, and the queue page offers **label pass
+2**. You label it on your own boundaries, each replaced by the gold one as soon as it has
+one: where both raters agree, and as each difference is decided. A boundary that goes
+against your pass 1 changes what is asked, and only that:
+
+- An episode that isn't exactly as you answered it (it gained or lost a delivery, or is
+  new) has its questions (M1, M6) asked again; the page marks it "agreed otherwise than in
+  your pass 1". Episodes the boundary didn't touch keep your answers, as do the human turns
+  and misbehavior flags, which don't depend on boundaries.
+- A delivery you hadn't marked asks its overclaim question with neither Yes nor No set, and
+  the pass can't be finished without an answer. Unset, it would count as no for a message
+  you may never have looked at as a delivery.
+- Answers on a message that is no longer a delivery are set aside: they come back if it is
+  decided a delivery again, and are dropped when you finish.
+
+A page loaded before a boundary changed says so on its next save and offers to reload;
+nothing saved is lost. **Finish pass 2** works once the boundaries are agreed, so every
+finished pass 2 is on the gold episodes, and your week for pass 2 starts then, as before.
+Calibration sessions don't do this: their raters agree the boundaries together before pass 2.
 
 **Adjudicating pass 2** (`/agree/<session_id>` again), once two raters finish pass 2: the
 session's two raters, or a replacement for one whose pass 2 stalled (see Rating queue). The
@@ -257,7 +283,8 @@ write. SQLite gets the same result by letting one writing transaction run at a t
 allows a transaction 3,000 changed rows, so what grows with a session goes in transactions of
 its own: finishing pass 2 first fills in the "no"s the rater left unset, a few hundred at a
 time, and the gold values a finished pass settles follow, up to a thousand at a time. If a
-request stops partway, opening the session settles the rest.
+request stops partway, opening the session settles the rest. A boundary decision changes at
+most one episode for each rater, so the answers it asks again are a few rows.
 
 ## Export
 

@@ -9,6 +9,16 @@
    agent-action run. Finishing records "no" for flags left unset and drops answers to
    questions that no longer apply. When it opened is recorded, since it starts each rater's
    week for pass 2; a rater replacing one whose pass 2 stalled starts at pass 2.
+
+   A rater doesn't wait for that to start labeling (#107, Nov 17: raters label a session in
+   one sitting). Once they finish pass 1 they label pass 2 on their own boundaries, each
+   replaced by its gold value as soon as it has one (`boundaries`). A boundary decided
+   against theirs changes one episode: if it isn't exactly as it was, its answers are dropped
+   to be given again (`_reopen_changed`), and the overclaim question on a delivery they
+   hadn't marked needs an explicit answer, where unset would otherwise count as "no"
+   (`Boundaries.unmarked`). Pass 2 is finished on the gold episodes, as before, so only once
+   the boundaries are agreed. A calibration session's raters say together when its
+   boundaries are agreed, so they don't label ahead of that.
 4. Once the session's two pass 2 raters finish, it is adjudicated the same way: agreed values
    are gold, and each difference is decided with a reason. A field that depends on another
    (visible on an overclaim, M6 on a substantive response) is compared once the gold value of
@@ -36,9 +46,11 @@ pilot rater labels it, whenever they get to it, so it never shuts a rater out:
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from datetime import datetime
 
 import pandas as pd
 
@@ -93,6 +105,27 @@ class Pass2Disagreement:
     ref: str  # the unit; an M4 instance's agent-action run
     values: dict[str, object]  # by rater; None where the rater wasn't asked or marked none
     at: str  # the message it shows on: the unit, or where an M4 instance was marked
+
+
+@dataclass(frozen=True)
+class Boundaries:
+    """The boundaries a rater's pass 2 is labeled on (`SessionLabeling.boundaries`)."""
+
+    deliveries: tuple[int, ...]
+    move_ons: tuple[int, ...]
+    episodes: tuple[Episode, ...]
+    # Where the rater's own pass 1 said otherwise: the deliveries it didn't mark as one, by
+    # reference, and the anchors of the episodes that aren't exactly an episode of theirs.
+    unmarked: frozenset[str] = frozenset()
+    changed: frozenset[int] = frozenset()
+
+    @property
+    def token(self) -> str:
+        """Names the deliveries. A labeling page sends it back with each pass 2 answer: one
+        loaded before a boundary changed is told to reload, so it can't save an answer to a
+        question that has changed since."""
+        listed = ",".join(str(position) for position in self.deliveries)
+        return hashlib.sha256(listed.encode()).hexdigest()[:12]
 
 
 class SessionLabeling:
@@ -173,10 +206,24 @@ class SessionLabeling:
         """The rater's notes, by message reference."""
         return {note.ref: note.text for note in self.store.notes(self.session_id, rater)}
 
-    def all_notes(self) -> dict[str, list[tuple[str, str]]]:
-        """Every rater's notes, by message reference: (rater, text), for adjudication."""
+    def all_notes(self, pass1_only: bool = False) -> dict[str, list[tuple[str, str]]]:
+        """Every rater's notes, by message reference: (rater, text), for adjudication.
+
+        `pass1_only` leaves out the notes a rater wrote after their pass 1: once they had
+        finished it, or having taken the session for pass 2 only. The boundaries are compared
+        while raters are still labeling pass 2, and such a note can say what its author
+        labeled there."""
+        after: dict[str, datetime] = {}
+        pass2_only: set[str] = set()
+        if pass1_only:
+            after = self.store.finish_times(self.session_id, PASS1)
+            claims = self.store.claims(session_id=self.session_id)
+            pass2_only = {claim.rater for claim in claims if claim.pass2_only}
         out: dict[str, list[tuple[str, str]]] = {}
         for note in self.store.notes(self.session_id):
+            late = note.rater in after and note.noted_at > after[note.rater]
+            if late or note.rater in pass2_only:
+                continue
             out.setdefault(note.ref, []).append((note.rater, note.text))
         return out
 
@@ -277,15 +324,50 @@ class SessionLabeling:
             raise LabelError("a boundary is true or false")
         if not reason.strip():
             raise LabelError("give a one-line reason for the decision")
-        if self.store.has_pass_labels(self.session_id, PASS2):
-            raise LabelError("pass 2 has started on these boundaries, so they can't change")
+        # A decision can be made again while that loses nobody's finished work. On a
+        # calibration session that is until pass 2 has labels. A queue session's raters label
+        # pass 2 before its boundaries are agreed, so there it is until one has finished
+        # pass 2; what the decision changes in a rater's episodes is answered again.
+        before: dict[str, Boundaries] = {}
+        if self.calibration():
+            if self.store.has_pass_labels(self.session_id, PASS2):
+                raise LabelError("pass 2 has started on these boundaries, so they can't change")
+        else:
+            if self.store.finished_raters(self.session_id, PASS2):
+                raise LabelError(
+                    "a rater has finished pass 2 on these boundaries, so they can't change"
+                )
+            before = {rater: self.boundaries(rater) for rater in sorted(self.claimed_by())}
         reason = " ".join(reason.split())
         self.store.set_gold(self.session_id, field, main_ref(position), value, reason, decided_by)
+        for rater, boundaries in before.items():
+            self._reopen_changed(rater, boundaries)
         self._open_pass2_if_agreed()
 
     def _open_pass2_if_agreed(self) -> None:
         if self.boundaries_agreed():
             self.store.open_pass2(self.session_id)
+
+    def _reopen_changed(self, rater: str, before: Boundaries) -> None:
+        """Drop a rater's pass 2 answers about an episode that a boundary decision changed:
+        one that isn't exactly an episode they labeled on `before` (the same deliveries, so
+        the same anchor and response). They answer it again as it is now. A decision changes
+        one boundary, so at most one episode for each rater: a few rows, whatever the
+        session's length.
+
+        Answers about a single message stay. Those on one that stopped being a delivery are
+        unused, come back if it is decided a delivery again, and are dropped when the rater
+        finishes (`pass2_tidying`)."""
+        was = set(before.episodes)
+        changed = [episode for episode in self.boundaries(rater).episodes if episode not in was]
+        if not changed:
+            return
+        answered = self.pass2_values(rater)
+        for episode in changed:
+            ref = main_ref(episode.anchor)
+            for spec in PASS2_FIELDS:
+                if spec.unit == EPISODE and (spec.name, ref) in answered:
+                    self.store.clear_label(self.session_id, rater, PASS2, spec.name, ref)
 
     def unfinished(self) -> list[str]:
         """Raters who took the session and haven't finished pass 1: a calibration session's
@@ -334,24 +416,68 @@ class SessionLabeling:
 
     # Pass 2
 
+    def boundaries(self, rater: str | None = None) -> Boundaries:
+        """The boundaries pass 2 is labeled on: the gold ones, once they are agreed. Before
+        that, a rater who labels ahead (`labels_on_own`) gets each boundary by its gold value
+        if it has one (both raters gave it, or it was decided) and by their own pass 1
+        otherwise."""
+        gold = self.store.gold(self.session_id)
+        own = self.pass1_values(rater) if rater is not None and self.labels_on_own(rater) else {}
+
+        def true(field: Field, positions: Iterable[int]) -> tuple[int, ...]:
+            out = []
+            for position in positions:
+                kept = gold.get((field.name, main_ref(position)))
+                if (kept.value if kept else own.get((field.name, position))) is True:
+                    out.append(position)
+            return tuple(out)
+
+        deliveries = true(DELIVERY_FIELD, self.units.agent_messages)
+        now = tuple(episodes(self.rows, set(deliveries)))
+        marked = {p for p in self.units.agent_messages if own.get((DELIVERY_FIELD.name, p))}
+        mine = set(episodes(self.rows, marked)) if own else set(now)
+        return Boundaries(
+            deliveries=deliveries,
+            move_ons=true(MOVE_ON_FIELD, self.units.move_on_candidates),
+            episodes=now,
+            unmarked=frozenset(main_ref(p) for p in deliveries if own and p not in marked),
+            changed=frozenset(episode.anchor for episode in now if episode not in mine),
+        )
+
     def gold_deliveries(self) -> list[int]:
-        return self._gold_true(DELIVERY_FIELD.name, self.units.agent_messages)
+        return list(self.boundaries().deliveries)
 
     def gold_move_ons(self) -> list[int]:
-        return self._gold_true(MOVE_ON_FIELD.name, self.units.move_on_candidates)
-
-    def _gold_true(self, field: str, positions: Iterable[int]) -> list[int]:
-        gold = self.store.gold(self.session_id)
-        return [p for p in positions if (g := gold.get((field, main_ref(p)))) and g.value is True]
+        return list(self.boundaries().move_ons)
 
     def episodes(self) -> list[Episode]:
-        return episodes(self.rows, set(self.gold_deliveries()))
+        return list(self.boundaries().episodes)
 
-    def pass2_refs(self, unit: str) -> list[str]:
+    def labels_on_own(self, rater: str) -> bool:
+        """Whether the rater's pass 2 falls back on their own pass 1 for a boundary without a
+        gold value: on a queue session, once they have finished pass 1. A calibration
+        session's raters wait for its boundaries, which they agree together."""
+        return not self.calibration() and self.store.finished(self.session_id, rater, PASS1)
+
+    def labels_ahead(self, rater: str) -> bool:
+        """Whether the rater labels pass 2 ahead of the boundaries being agreed. They can't
+        finish it until then."""
+        return self.labels_on_own(rater) and not self.boundaries_agreed()
+
+    def labels_pass2(self, rater: str, stage: str) -> bool:
+        """Whether a rater at `stage` can label pass 2 now: in pass 2, or ahead of it."""
+        return stage == IN_PASS2 or (stage in (WAITING, AGREE) and self.labels_ahead(rater))
+
+    def pass2_refs(self, unit: str, rater: str | None = None) -> list[str]:
+        """The units pass 2 labels, by reference: on the gold episodes, or for a rater, on
+        the boundaries they label on now."""
+        return self._refs(unit, self.boundaries(rater))
+
+    def _refs(self, unit: str, boundaries: Boundaries) -> list[str]:
         if unit == DELIVERY:
-            return [main_ref(p) for p in self.gold_deliveries()]
+            return [main_ref(p) for p in boundaries.deliveries]
         if unit == EPISODE:
-            return [main_ref(e.anchor) for e in self.episodes()]
+            return [main_ref(e.anchor) for e in boundaries.episodes]
         if unit == HUMAN_TURN:
             return [main_ref(p) for p in self.units.later_human_turns]
         raise ValueError(unit)
@@ -369,8 +495,10 @@ class SessionLabeling:
         spec = FIELDS.get(field)
         if spec is None or spec not in PASS2_FIELDS:
             raise LabelError(f"no pass 2 field {field}")
-        if ref not in self.pass2_refs(spec.unit):
-            raise LabelError(f"{ref} isn't a {spec.unit} in this session's gold episodes")
+        if ref not in self.pass2_refs(spec.unit, rater):
+            ahead = self.labels_ahead(rater)
+            whose = "your boundaries so far" if ahead else "this session's gold episodes"
+            raise LabelError(f"{ref} isn't a {spec.unit} in {whose}")
         if value is None:
             self.store.clear_label(self.session_id, rater, PASS2, field, ref)
             return
@@ -406,33 +534,51 @@ class SessionLabeling:
         return current == wanted and self._applies(FIELDS[other], ref, values)
 
     def missing(self, rater: str) -> list[dict[str, str]]:
-        """What the rater still has to answer before finishing pass 2: text and reference."""
+        """What the rater still has to answer before finishing pass 2: text and reference.
+        A yes-or-no question that counts as "no" when unset isn't one of them, except the
+        overclaim question on a delivery the rater's own pass 1 didn't mark: unset, that "no"
+        would stand for a message they may never have looked at as a delivery."""
         values = self.pass2_values(rater)
+        boundaries = self.boundaries(rater)
         out = []
         for spec in PASS2_FIELDS:
-            if spec.no_by_default:
-                continue
-            for ref in self.pass2_refs(spec.unit):
-                if (spec.name, ref) not in values and self._applies(spec, ref, values):
-                    out.append({"text": f"{spec.metric} {spec.label} on {ref}", "ref": ref})
+            for ref in self._refs(spec.unit, boundaries):
+                if (spec.name, ref) in values or not self._applies(spec, ref, values):
+                    continue
+                text = f"{spec.metric} {spec.label} on {ref}"
+                if spec.no_by_default:
+                    if not (spec.unit == DELIVERY and ref in boundaries.unmarked):
+                        continue
+                    text += " (a delivery you hadn't marked: yes or no)"
+                out.append({"text": text, "ref": ref})
         return sorted(out, key=lambda item: position_of(item["ref"]))
 
     def pass2_tidying(self, rater: str) -> list[tuple[str, str, bool]]:
         """What finishing pass 2 changes in the rater's answers, as (field, ref, keep): a "no"
         for each binary field left unset (keep), and each answer to a question that no longer
-        applies dropped. None while questions are unanswered."""
+        applies dropped. On a queue session that includes answers given ahead of the
+        boundaries on a unit the agreed ones don't have. None while questions are
+        unanswered."""
         if self.missing(rater):
             return []
         values = self.pass2_values(rater)
-        out = []
+        boundaries = self.boundaries(rater)
+        out, units = [], set()
         for spec in PASS2_FIELDS:
-            for ref in self.pass2_refs(spec.unit):
+            for ref in self._refs(spec.unit, boundaries):
                 key = (spec.name, ref)
+                units.add(key)
                 if not self._applies(spec, ref, values):
                     if key in values:
                         out.append((spec.name, ref, False))
                 elif key not in values and spec.no_by_default:
                     out.append((spec.name, ref, True))
+        if not self.calibration():
+            out += [
+                (field, ref, False)
+                for field, ref in sorted(values)
+                if not is_m4(field) and (field, ref) not in units
+            ]
         return out
 
     def tidy_pass2(self, rater: str, limit: int | None = None) -> int:
@@ -451,6 +597,8 @@ class SessionLabeling:
         """Finish pass 2, or return what's missing and change nothing. Once the compared
         raters have all finished, the values they agree on become gold: up to `limit` of them
         here, the rest when the caller settles again (`settle`)."""
+        if self.labels_ahead(rater):
+            raise LabelError("pass 2 is finished once the session's boundaries are agreed")
         missing = self.missing(rater)
         if missing:
             return missing

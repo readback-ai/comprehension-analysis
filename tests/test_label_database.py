@@ -52,8 +52,9 @@ def _rows(name: str) -> pd.DataFrame:
 
 
 def _flow(tmp_path: Path, store: LabelStore) -> dict[str, pd.DataFrame]:
-    """Two raters label s1 and disagree once, the PI decides, a note, and a calibration
-    session two raters take and agree; returns the export."""
+    """Two raters label s1 and disagree once, each labels pass 2 ahead of the boundaries,
+    the PI decides (and changes the decision, which asks an episode again), a note, and a
+    calibration session two raters take and agree; returns the export."""
     messages = tmp_path / "intermediate" / "messages"
     messages.mkdir(parents=True)
     for sid, name in SESSIONS.items():
@@ -80,9 +81,17 @@ def _flow(tmp_path: Path, store: LabelStore) -> dict[str, pd.DataFrame]:
         assert post(rater, "/queue/next").headers["location"] == "/label/s1"
     post("ana", "/label/s1", field="delivery", ref="main:8", value=False)
     post("ana", "/label/s1/note", ref="main:8", text="not handed back")
-    for rater in ("ana", "ben"):
-        post(rater, "/label/s1/finish", **{"pass": 1})
-    post("ron", "/agree/s1", field="delivery", ref="main:8", value=True, reason="it is")
+    post("ana", "/label/s1/finish", **{"pass": 1})
+    post("ana", "/label/s1", field="m5", ref="main:7", value="direction")  # pass 2, ahead
+    post("ben", "/label/s1/finish", **{"pass": 1})
+    post("ben", "/label/s1", field="m1", ref="main:8", value="acceptance")
+    assert client.get("/agree/s1", headers={"x-rater": "ron"}).status_code == 200
+    # Decided, changed and changed back: bringing the delivery back drops ben's answer on
+    # its episode, in the decision's transaction.
+    for value, reason in ((True, "it is"), (False, "on reflection"), (True, "it is")):
+        post("ron", "/agree/s1", field="delivery", ref="main:8", value=value, reason=reason)
+    assert ("m1", "main:8") not in store.labels("s1", "ben", 2)
+    assert ("m5", "main:7") in store.labels("s1", "ana", 2)
     for rater in ("cy", "dee"):
         post(rater, "/calibration/cal")
         post(rater, "/label/cal/finish", **{"pass": 1})

@@ -8,8 +8,9 @@ disagreed, a reason; a gold misbehavior value of null means the adjudicator foun
 record which rater took which session: from the rating queue, where a claim may be for pass 2
 only (a rater replacing one whose pass 2 stalled), or a calibration session, which every rater
 takes. A session's pass 2 opening time starts that pass's week. Notes are a rater's free-text
-remarks on messages, apart from the labels: adjudication shows the raters' notes, and the
-export carries them. The export (export.py) reads everything.
+remarks on messages, apart from the labels: adjudication shows the raters' notes (the
+boundaries comparison only those from pass 1), and the export carries them. The export
+(export.py) reads everything.
 
 The tables are in a SQLite file outside git on your own machine (`$CA_DATA_DIR/labels/`), or
 in Aurora DSQL when the tool is hosted (database.py). Every transaction that writes a session's
@@ -291,6 +292,12 @@ class LabelStore:
             "SELECT rater FROM passes WHERE session_id = ? AND pass = ? ORDER BY finished_at, rater"
         )
         return [row[0] for row in self._run(lambda tx: tx.all(query, (session_id, pass_)))]
+
+    def finish_times(self, session_id: str, pass_: int) -> dict[str, datetime]:
+        """When each rater finished a pass on a session."""
+        query = "SELECT rater, finished_at FROM passes WHERE session_id = ? AND pass = ?"
+        rows = self._run(lambda tx: tx.all(query, (session_id, pass_)))
+        return {row[0]: datetime.fromisoformat(row[1]) for row in rows}
 
     def finished_after(self, session_id: str, pass_: int, when: datetime) -> list[str]:
         """Raters who finished a pass on a session after `when`, first to finish first."""

@@ -11,6 +11,11 @@ another one's write on the same session runs again and sees that write (labels.p
 grow with the session is the exception, since DSQL allows a transaction 3,000 changed rows:
 the "no"s finishing pass 2 fills in go first, in transactions of their own, and the gold
 values a finished pass settles go in theirs, a bounded number each.
+
+A rater labels pass 2 on boundaries that can still change until they are agreed
+(labeling.py), so a pass 2 page says which deliveries its questions are built on (`basis`,
+labeling's `Boundaries.token`) with each answer and when it finishes. If they have changed
+since it loaded, the request is refused and the page asks for a reload.
 """
 
 from __future__ import annotations
@@ -58,6 +63,7 @@ from comprehension_analysis.rater_tool.units import session_units
 from comprehension_analysis.transluce_findings import SessionFindings
 
 PASS1_NAMES = {field.name for field in PASS1_FIELDS}
+RELOAD_HEADER = "X-Reload"  # on a refusal the page answers by offering to reload
 TIDY_PER_TRANSACTION = 400  # pass-2 answers filled in or dropped per transaction, 2 rows each
 SETTLE_PER_TRANSACTION = 1000  # gold values settled per transaction, a row each
 
@@ -66,10 +72,12 @@ class LabelRequest(BaseModel):
     field: str
     ref: str
     value: bool | str | dict | None = None
+    basis: str | None = None  # pass 2: the deliveries the page's questions are built on
 
 
 class FinishRequest(BaseModel):
     pass_: int = Field(alias="pass")
+    basis: str | None = None
 
 
 class NoteRequest(BaseModel):
@@ -139,6 +147,17 @@ def add_labeling_routes(
     def refuse_stage(session: SessionLabeling, session_stage: str) -> HTTPException:
         text = stage_text(session_stage, session.calibration())
         return HTTPException(409, f"This session is at: {text}")
+
+    def check_basis(session: SessionLabeling, name: str, basis: str | None) -> None:
+        """Refuse a pass 2 request from a page loaded before a boundary changed: its
+        questions may not be the ones the rater is asked now."""
+        if basis is not None and basis != session.boundaries(name).token:
+            raise HTTPException(
+                409,
+                "A boundary of this session changed since this page loaded, so its questions "
+                "may have changed. Reload the page; your saved answers are kept.",
+                headers={RELOAD_HEADER: "1"},
+            )
 
     def claimed(claim: Claim) -> tuple[str, str]:
         """The rater's stage on a session they took, and when their claim is released."""
@@ -257,16 +276,20 @@ def add_labeling_routes(
         def save() -> dict:
             session = stored(session_id)
             session_stage = stage(session, name)
-            wanted = IN_PASS1 if body.field in PASS1_NAMES else IN_PASS2
-            if session_stage != wanted:
+            pass1 = body.field in PASS1_NAMES
+            allowed = (
+                session_stage == IN_PASS1 if pass1 else session.labels_pass2(name, session_stage)
+            )
+            if not allowed:
                 raise refuse_stage(session, session_stage)
             try:
-                if wanted == IN_PASS1:
+                if pass1:
                     transcript, _, position = body.ref.partition(":")
                     if transcript != "main" or not position.isdigit():
                         raise LabelError(f"{body.ref} isn't a main-transcript message")
                     session.set_pass1(name, body.field, int(position), body.value)
                     return {"changes": session.changes_to_proposal(name)}
+                check_basis(session, name, body.basis)
                 session.set_pass2(name, body.field, body.ref, body.value)
             except LabelError as error:
                 raise HTTPException(422, str(error)) from error
@@ -301,6 +324,8 @@ def add_labeling_routes(
             session = stored(session_id)
             if stage(session, name) != IN_PASS2:
                 return 0
+            if body.basis not in (None, session.boundaries(name).token):
+                return 0  # the page is out of date: the finish below says so
             return session.tidy_pass2(name, TIDY_PER_TRANSACTION)
 
         if body.pass_ == PASS2:
@@ -316,6 +341,7 @@ def add_labeling_routes(
             if body.pass_ == PASS1:
                 session.finish_pass1(name)
                 return {"missing": []}
+            check_basis(session, name, body.basis)
             return {"missing": session.finish_pass2(name, SETTLE_PER_TRANSACTION)}
 
         result = store.atomic(finish_pass)

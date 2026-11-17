@@ -3,7 +3,8 @@ pass 2, and adjudication. Every label is a click on the message it belongs to an
 once, so no one types a message reference. The questions sit under the message they are
 about, in plain words, with the codebook definition a click away. A rater sees only their own
 labels until adjudication, and full-sample adjudication doesn't say which rater gave which
-label."""
+label. A queue session's rater goes from pass 1 straight to the pass 2 page, ahead of the
+boundaries being agreed (labeling.py)."""
 
 from __future__ import annotations
 
@@ -37,12 +38,13 @@ from comprehension_analysis.rater_tool.labeling import (
     UNCLAIMED,
     WAITING,
     WAITING2,
+    Boundaries,
     Pass2Disagreement,
     SessionLabeling,
 )
 from comprehension_analysis.rater_tool.pages import document, legend, session_summary, session_view
 from comprehension_analysis.rater_tool.proposal import Proposal
-from comprehension_analysis.rater_tool.units import main_ref, ref
+from comprehension_analysis.rater_tool.units import main_ref, position_of, ref
 from comprehension_analysis.transluce_findings import SessionFindings
 
 LABEL_STYLE = """
@@ -68,6 +70,8 @@ LABEL_STYLE = """
 nav.outline { top: 44px; max-height: calc(100vh - 44px); }
 header.label .titlerow { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; }
 header.label .who { color: var(--muted); font-size: 13px; }
+header.label .ahead { max-width: 760px; margin: 6px 0; padding: 6px 10px; color: #4a3b00;
+  background: var(--mark-tint); border: 1px solid #ecd6a6; border-radius: 6px; }
 header.label .guides { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px;
   font-size: 13px; }
 header.label details > summary { color: #1f4fae; cursor: pointer; }
@@ -164,15 +168,22 @@ details.codebook dd { margin: 0 0 0 14px; color: #444; }
 .queue button.take { font: inherit; font-size: 12px; padding: 2px 10px; border-radius: 5px;
   border: 1px solid #1f2a44; background: #1f2a44; color: #fff; cursor: pointer; }
 .queue .when { color: var(--muted); }
+.queue td.go { white-space: nowrap; }
 .queue .next.later button { background: #fff; color: #1f2a44; }
 </style>
 """
 
 STAGE_TEXT = {
     IN_PASS1: "Pass 1",
-    WAITING: "Pass 1 finished; waiting for the second rater to finish theirs",
-    AGREE: "Both raters finished pass 1; the boundaries need agreeing",
-    IN_PASS2: "Pass 2",
+    WAITING: (
+        "Pass 1 finished; pass 2 is open to label, and can be finished once the second rater "
+        "finishes pass 1 and the boundaries are agreed"
+    ),
+    AGREE: (
+        "Both raters finished pass 1; the boundaries need agreeing. Pass 2 is open to label "
+        "meanwhile"
+    ),
+    IN_PASS2: "Pass 2; the boundaries are agreed, so it can be finished",
     WAITING2: "Pass 2 finished; waiting for the second rater to finish theirs",
     ADJUDICATE: "Both raters finished pass 2; it needs adjudicating",
     DONE: "Done",
@@ -184,6 +195,7 @@ CALIBRATION_STAGE_TEXT = {
     **STAGE_TEXT,
     WAITING: "Pass 1 finished; waiting for another rater to finish theirs",
     AGREE: "Pass 1 finished; the boundaries need agreeing",
+    IN_PASS2: "Pass 2",
     WAITING2: "Pass 2 finished; waiting for another rater to finish theirs",
     ADJUDICATE: "Pass 2 finished; it needs adjudicating",
 }
@@ -216,7 +228,7 @@ def queue_page(
         "".join(
             f"<tr><td class=id>{escape(sid)}</td>"
             f"<td>{escape(QUEUE_TEXT.get(stage) or stage_text(stage))}</td>"
-            f"<td>{escape(note)}</td><td>{_open(sid, stage)}</td></tr>"
+            f"<td>{escape(note)}</td><td class=go>{_open(sid, stage, ahead=True)}</td></tr>"
             for sid, stage, note in mine
         )
         or "<tr><td colspan=4>None yet. Take one with Next session.</td></tr>"
@@ -237,7 +249,9 @@ def queue_page(
         "</div>"
         f"<p class=explain>{'The queue comes after calibration. ' if calibration else ''}"
         f"{_sessions(counts['queued'])} in the queue, {counts['full']} with "
-        f"two raters, {counts['unconverted']} not converted yet. You have a week for each "
+        f"two raters, {counts['unconverted']} not converted yet. After pass 1 you can go "
+        "straight on to pass 2 without waiting for the second rater: you label it on your own "
+        "boundaries, and finish it once they are agreed. You have a week for each "
         "pass: pass 1 from taking a session, pass 2 from when its boundaries are agreed. A "
         "claim whose pass isn't finished in time is released.</p>"
         "<h2>Your sessions</h2><table><thead><tr><th>Session</th><th>Stage</th><th></th><th></th>"
@@ -282,12 +296,19 @@ def _sessions(count: int) -> str:
     return f"{count} session{'' if count == 1 else 's'}"
 
 
-def _open(session_id: str, stage: str) -> str:
+def _open(session_id: str, stage: str, *, ahead: bool = False) -> str:
+    """The links to go on with a session. `ahead`: a queue session, whose rater labels pass 2
+    ahead of its boundaries being agreed, so those stages offer that."""
     if stage == RELEASED:
         return ""
+    sid = escape(session_id)
+    label2 = f"<a href='/label/{sid}'>label pass 2</a>"
+    if stage == WAITING and ahead:
+        return label2
+    if stage == AGREE and ahead:
+        return f"<a href='/agree/{sid}'>agree boundaries</a> · {label2}"
     adjudicate = stage in (AGREE, ADJUDICATE)
-    target = f"/{'agree' if adjudicate else 'label'}/{escape(session_id)}"
-    return f"<a href='{target}'>open</a>"
+    return f"<a href='/{'agree' if adjudicate else 'label'}/{sid}'>open</a>"
 
 
 def _no_rater() -> str:
@@ -307,6 +328,8 @@ def message_page(title: str, text: str) -> str:
 
 # Labeling page
 
+OVERCLAIM = FIELDS["m3_overclaim"]
+
 HOW_TO = {
     PASS1: (
         "<p>This pass only sets boundaries; the metrics come in pass 2. Under every agent "
@@ -322,10 +345,10 @@ HOW_TO = {
         "deliveries, but decide for yourself. Leave a note on any message for anything the "
         "questions don't cover. When you are done, finish the pass: your boundaries are "
         "compared with {others}, and the agreed ones are the episodes you label "
-        "in pass 2.</p>"
+        "in pass 2.{next}</p>"
     ),
     PASS2: (
-        "<p>The boundaries are agreed. Each <strong>delivery</strong> asks whether the agent "
+        "<p>{boundaries} Each <strong>delivery</strong> asks whether the agent "
         "overclaimed, and if so whether the human could see it and challenged it. Each "
         "<strong>episode</strong> asks how the human responded to its delivery. Each "
         "<strong>human turn</strong> asks what kind of turn it was, and whether it asked why "
@@ -334,8 +357,31 @@ HOW_TO = {
         "<strong>misbehavior</strong> with the button at the right of the agent message that "
         "first shows it, one flag per kind per stretch of agent actions. Leave a note on any "
         "message for anything the questions don't cover. Each click saves; finish the pass "
-        "once every question is answered.</p>"
+        "once every question is answered.</p>{ahead}"
     ),
+}
+# A queue session's rater labels pass 2 ahead of the boundaries being agreed.
+NEXT = (
+    " You don't wait for that: pass 2 opens at once on your own boundaries, and you finish it "
+    "once they are agreed."
+)
+HOW_TO_AHEAD = {
+    # (labeling ahead of the boundaries, calibration session): the opening, and a last paragraph
+    (True, False): (
+        "These are your own boundaries from pass 1, each replaced by the agreed one as soon "
+        "as it is agreed.",
+        "<p>Where a boundary is agreed differently from yours, the questions on the episode "
+        "it changes are asked again, and a delivery you hadn't marked asks about overclaim "
+        "without starting at No. Your other answers stay. The pass can be finished once the "
+        "boundaries are agreed.</p>",
+    ),
+    (False, False): (
+        "The boundaries are agreed.",
+        "<p>If you answered some of this before the boundaries were agreed: the questions on "
+        "an episode that an agreed boundary changed are asked again, and a delivery you hadn't "
+        "marked asks about overclaim without starting at No.</p>",
+    ),
+    (False, True): ("The boundaries are agreed.", ""),
 }
 
 
@@ -346,15 +392,21 @@ def label_page(
     transluce: SessionFindings | None = None,
 ) -> str:
     """The session as the rater labels it: pass 1 or pass 2, or read-only while waiting or
-    once done. Only this rater's labels are shown. `transluce` is Transluce's overselling
-    finding on the session, shown above it as on the session page (#99)."""
+    once done. Only this rater's labels are shown. A queue session's rater who has finished
+    pass 1 gets the pass 2 page at once, on their own boundaries until those are agreed
+    (`ahead`); a calibration session's sees their pass 1 until then. `transluce` is
+    Transluce's overselling finding on the session, shown above it as on the session page
+    (#99)."""
     sid = labeling.session_id
     notes = labeling.notes(rater)
     notes_open = stage != DONE
     calibration = labeling.calibration()
     others = "the other raters" if calibration else "the second rater"
     another = "another rater" if calibration else "the second rater"
-    if stage in (IN_PASS1, WAITING, AGREE):
+    ahead = stage in (WAITING, AGREE) and labeling.labels_ahead(rater)
+    explicit: list[str] = []
+    basis, note = None, ""
+    if stage in (IN_PASS1, WAITING, AGREE) and not ahead:
         readonly = stage != IN_PASS1
         values = {
             f"{field}|{main_ref(position)}": value
@@ -364,52 +416,79 @@ def label_page(
         pass_, fields = PASS1, PASS1_FIELDS
         changes = labeling.changes_to_proposal(rater)
         pass_text = "Pass 1 of 2: boundaries"
+        # Past pass 1 this is a calibration session: a queue session's rater is on pass 2.
         progress = (
             f"<span id=changes>{changes}</span> <span id=changesword>"
             f"{'change' if changes == 1 else 'changes'}</span> to the tool's guess"
             if stage == IN_PASS1
-            else f"Finished. Pass 2 opens once {'another' if calibration else 'the second'} "
-            "rater finishes and the boundaries are agreed."
+            else "Finished. Pass 2 opens once another rater finishes and the boundaries are agreed."
             if stage == WAITING
             else f"Finished. Pass 2 opens once the boundaries are agreed: "
             f"<a href='/agree/{escape(sid)}'>agree boundaries</a>."
         )
     else:
-        readonly = stage != IN_PASS2
+        readonly = not (stage == IN_PASS2 or ahead)
         values = {
             f"{field}|{r}": value for (field, r), value in labeling.pass2_values(rater).items()
         }
-        controls = _pass2_controls(labeling, rater, readonly, notes)
+        boundaries = labeling.boundaries(rater)
+        explicit = [f"{OVERCLAIM.name}|{r}" for r in sorted(boundaries.unmarked, key=position_of)]
+        basis = boundaries.token
+        controls = _pass2_controls(labeling, rater, readonly, notes, boundaries)
         pass_, fields = PASS2, PASS2_FIELDS
-        episodes = labeling.episodes()
         pass_text = "Pass 2 of 2: metrics"
+        if ahead:
+            pass_text += " <small>ahead of the boundaries</small>"
         compared = (
             "It's compared with the other raters who have finished"
             if calibration
             else "Once both raters have, it's adjudicated"
         )
         progress = (
-            f"{len(episodes)} episodes, {len(labeling.gold_deliveries())} deliveries, "
+            f"{len(boundaries.episodes)} episodes, {len(boundaries.deliveries)} deliveries, "
             f"{len(labeling.units.later_human_turns)} human turns. "
             "<span id=left></span>"
-            if stage == IN_PASS2
+            if not readonly
             else f"Finished. {compared}: <a href='/agree/{escape(sid)}'>adjudicate</a>."
             if stage == ADJUDICATE
             else "Finished."
             + ("" if stage == DONE else f" Waiting for {another} to finish theirs.")
         )
-    finish = (
-        f"<button type=button class=finish id=finish>Finish pass {pass_}</button>"
-        if not readonly
-        else ""
-    )
+    where = stage_text(stage, calibration)
+    if readonly:
+        finish = ""
+    elif ahead:
+        where = "Pass 2, ahead of the boundaries"
+        note = (
+            "<div class='head ahead'><strong>Ahead of the boundaries.</strong> You are labeling "
+            "pass 2 on your own boundaries from pass 1"
+            + (
+                ", with the ones agreed so far. "
+                if stage == AGREE
+                else "; the second rater hasn't finished theirs. "
+            )
+            + "If a boundary is agreed differently from yours, only what that changes is asked "
+            "again. Pass 2 can be finished once the boundaries are agreed"
+            + (f": <a href='/agree/{escape(sid)}'>agree boundaries</a>." if stage == AGREE else ".")
+            + "</div>"
+        )
+        finish = (
+            "<button type=button class=finish id=finish disabled title='Pass 2 can be finished "
+            "once the boundaries are agreed. Your answers are saved.'>Finish pass 2</button>"
+        )
+    else:
+        finish = f"<button type=button class=finish id=finish>Finish pass {pass_}</button>"
     how_to = HOW_TO[pass_].replace("{others}", f"{others}'" if calibration else f"{others}'s")
+    how_to = how_to.replace("{next}", "" if calibration else NEXT)
+    if pass_ == PASS2:
+        opening, last = HOW_TO_AHEAD[(ahead, calibration)]
+        how_to = how_to.replace("{boundaries}", opening).replace("{ahead}", last)
     header = (
         f"<header class=label><div class=titlerow><h1>Session <span class=id>{escape(sid)}"
         f"</span></h1><span class=who>Labeling as <strong>{escape(rater)}</strong> · "
         f"{'Calibration session · ' if calibration else ''}"
-        f"{escape(stage_text(stage, calibration))} · <a href='/queue'>Rating queue</a></span></div>"
-        f"<div class=head>{session_summary(labeling.rows)}.</div>{legend()}"
+        f"{escape(where)} · <a href='/queue'>Rating queue</a></span></div>"
+        f"<div class=head>{session_summary(labeling.rows)}.</div>{note}{legend()}"
         "<div class=guides><details class=howto open><summary>How to label this pass"
         f"</summary><div class=howto>{how_to}</div></details>"
         f"{_codebook(fields, pass_ == PASS2)}</div></header>"
@@ -421,8 +500,13 @@ def label_page(
         "post": f"/label/{sid}",
         "pass": pass_,
         "readonly": readonly,
+        "ahead": ahead,  # pass 2 before the boundaries are agreed: it can't be finished yet
         "values": values,
         "noByDefault": [f.name for f in fields if f.no_by_default],
+        # Questions that count as no when unset, but here need an answer (Boundaries.unmarked).
+        "explicit": explicit,
+        # What a pass 2 page's questions are built on, sent back with each answer.
+        "basis": basis,
         "m4": [
             {"category": c, "run": run, **value}
             for c, run, value in (labeling.m4_instances(rater) if pass_ == PASS2 else [])
@@ -525,12 +609,19 @@ def _pass1_controls(
 
 
 def _pass2_controls(
-    labeling: SessionLabeling, rater: str, readonly: bool, notes: dict[str, str]
+    labeling: SessionLabeling,
+    rater: str,
+    readonly: bool,
+    notes: dict[str, str],
+    boundaries: Boundaries,
 ) -> Callable:
+    """The pass 2 questions under each message, on the boundaries the rater labels on: the
+    gold ones, or ahead of those, their own. Where a boundary was agreed otherwise than in
+    their pass 1, the unit says so, and the overclaim question on a delivery they hadn't
+    marked has no default."""
     values = labeling.pass2_values(rater)
-    deliveries = set(labeling.gold_deliveries())
-    move_ons = set(labeling.gold_move_ons())
-    anchors = {episode.anchor: episode for episode in labeling.episodes()}
+    deliveries, move_ons = set(boundaries.deliveries), set(boundaries.move_ons)
+    anchors = {episode.anchor: episode for episode in boundaries.episodes}
     later = set(labeling.units.later_human_turns)
     runs = labeling.units.runs
     flagged = {value["at"] for _, _, value in labeling.m4_instances(rater)}
@@ -552,9 +643,13 @@ def _pass2_controls(
                 m3_visible, r, True, _yes_no(m3_caught, r, value(m3_caught, r), readonly)
             )
             visible = _yes_no(m3_visible, r, value(m3_visible, r), readonly) + caught
+            new = r in boundaries.unmarked
             out.append(
                 "<div class=unit><span class=tag>Delivery</span> the agent handed work back "
-                "here</div>" + _yes_no(m3, r, value(m3, r), readonly) + _when(m3, r, True, visible)
+                f"here{' (agreed as a delivery; your pass 1 had not marked it)' if new else ''}"
+                "</div>"
+                + _yes_no(m3, r, value(m3, r), readonly, explicit=new)
+                + _when(m3, r, True, visible)
             )
         if in_main and position in anchors:
             episode = anchors[position]
@@ -563,9 +658,12 @@ def _pass2_controls(
                 if episode.response is not None
                 else "the session ends"
             )
+            other = (
+                " (agreed otherwise than in your pass 1)" if position in boundaries.changed else ""
+            )
             out.append(
                 f"<div class=unit><span class=tag>Episode</span> the human's response is "
-                f"{response}</div>"
+                f"{response}{other}</div>"
                 + _options(m1, r, value(m1, r), readonly)
                 + _when(m1, r, "substantive", _options(m6, r, value(m6, r), readonly))
             )
@@ -617,16 +715,20 @@ def _options(field: Field, r: str, current, readonly: bool) -> str:
     return _ask(field, r, buttons, need=True)
 
 
-def _yes_no(field: Field, r: str, current, readonly: bool, proposed=None) -> str:
-    """A yes-or-no question. A field that counts as no when unset shows No pressed."""
-    shown = current if current is not None else (False if field.no_by_default else None)
+def _yes_no(
+    field: Field, r: str, current, readonly: bool, proposed=None, *, explicit: bool = False
+) -> str:
+    """A yes-or-no question. A field that counts as no when unset shows No pressed, unless
+    this one needs an answer (`explicit`)."""
+    default = field.no_by_default and not explicit
+    shown = current if current is not None else (False if default else None)
     buttons = "".join(
         f"<button type=button class='lb' data-field='{field.name}' data-ref='{r}' "
         f"data-value='{json.dumps(value)}' aria-pressed='{str(shown is value).lower()}'"
         f"{' disabled' if readonly else ''}>{label}</button>"
         for value, label in ((True, "Yes"), (False, "No"))
     )
-    return _ask(field, r, buttons, need=not field.no_by_default, proposed=proposed)
+    return _ask(field, r, buttons, need=not default, proposed=proposed)
 
 
 def _when(field: Field, r: str, wanted, inner: str) -> str:
@@ -713,7 +815,8 @@ def agree_page(
     decided with a one-line reason. Pilot: the two raters decide together, the PI deciding if
     there's no consensus. A calibration session is decided the same way by all its raters,
     who also say when its boundaries are agreed. Full sample (`blind`): raters are Rater A
-    and Rater B. The raters' notes are shown under the messages they are about.
+    and Rater B. The raters' notes are shown under the messages they are about: until pass 2
+    is compared, only those from pass 1, since raters may still be labeling pass 2.
 
     `pass2` is whether the reader may see pass 2 compared (on a calibration session, only
     once they have finished it themselves). `boundaries` asks for the boundaries once pass 2
@@ -748,7 +851,11 @@ def agree_page(
                     "which stands; it can be decided again only while pass 2 has no labels."
                 )
         elif agreed:
-            after = "Boundaries agreed. Pass 2 is adjudicated here once two raters finish it."
+            after = (
+                "Boundaries agreed. Pass 2 is adjudicated here once two raters finish it; until "
+                "one has, a decision can still be changed, and a rater is asked again about an "
+                "episode it changes."
+            )
         elif calibration:
             unfinished = labeling.unfinished()
             after = (
@@ -764,7 +871,11 @@ def agree_page(
                 )
             finish = f"<button type=button class=finish id=agreed>{AGREED_BUTTON}</button>"
         else:
-            after = "Pass 2 opens for both raters once these are decided."
+            after = (
+                "Each decision goes straight into both raters' pass 2, which they may already be "
+                "labeling: a rater is asked again about an episode it changes. Pass 2 can be "
+                "finished once all are decided."
+            )
     else:
         switch = f" · <a href='/agree/{escape(sid)}?pass=1'>Boundaries</a>"
         names = rater_names(sid, labeling.pass2_raters(), blind)
@@ -795,7 +906,10 @@ def agree_page(
         f"<a class=ref href='#{escape(at.replace(':', '-'))}'>{escape(at)}</a>"
         for _, _, at in listed
     )
-    notes = labeling.all_notes()
+    # Until pass 2 is compared, raters may still be labeling it: notes from pass 1 only.
+    notes = labeling.all_notes(pass1_only=not compared2)
+    if not compared2:
+        after += " Notes written after pass 1 show once pass 2 is compared."
     authors = note_authors(sid, names, {rater for ns in notes.values() for rater, _ in ns}, blind)
     controls = _with_notes(decisions, notes, authors)
     header = (
@@ -992,6 +1106,12 @@ async function failed(res) {
   let detail = res.statusText;
   try { detail = (await res.json()).detail || detail; } catch (e) {}
   result.textContent = 'Not saved: ' + detail;
+  if (res.headers.get('X-Reload')) {  // the page is out of date: offer the reload
+    const reload = document.createElement('a');
+    reload.href = ''; reload.textContent = 'Reload now';
+    reload.addEventListener('click', event => { event.preventDefault(); location.reload(); });
+    result.append(' ', reload);
+  }
 }
 document.addEventListener('click', event => {
   const def = event.target.closest('.defbtn');
@@ -1021,7 +1141,9 @@ const pending = new Set();
 const chains = new Map();
 function save(body) {
   const k = key(body.field, body.ref);
-  const send = () => post(S.post, body);
+  // `basis`: what this page's pass 2 questions are built on, so the server can refuse an
+  // answer from a page loaded before a boundary changed.
+  const send = () => post(S.post, S.basis ? {...body, basis: S.basis} : body);
   const request = (chains.get(k) || Promise.resolve()).then(send, send);
   chains.set(k, request);
   pending.add(request);
@@ -1038,7 +1160,7 @@ const clicks = new Map();
 function current(field, ref) {
   const k = key(field, ref);
   if (k in S.values) return S.values[k];
-  return S.noByDefault.includes(field) ? false : null;
+  return S.noByDefault.includes(field) && !S.explicit.includes(k) ? false : null;
 }
 const asked = () => [...document.querySelectorAll('.ask')].filter(a => !a.closest('.cond[hidden]'));
 function refresh() {
@@ -1065,7 +1187,10 @@ function refresh() {
     const open = asked().filter(a => 'need' in a.dataset
       && current(a.dataset.field, a.dataset.ref) === null);
     left.innerHTML = '';
-    if (!open.length) { left.textContent = 'Every question answered.'; }
+    if (!open.length) {
+      left.textContent = 'Every question answered.'
+        + (S.ahead ? ' Finish once the boundaries are agreed.' : '');
+    }
     else {
       const a = document.createElement('a');
       a.href = '#'; a.textContent = open.length + ' question' + (open.length === 1 ? '' : 's')
@@ -1119,8 +1244,12 @@ if (finish) finish.addEventListener('click', async () => {
       + " isn't finished. Check it and finish again.";
     return;
   }
-  const res = await post(S.post + '/finish', {pass: S.pass});
-  if (!res.ok) return failed(res);
+  const res = await post(S.post + '/finish',
+    S.basis ? {pass: S.pass, basis: S.basis} : {pass: S.pass});
+  if (!res.ok) {
+    finish.textContent = 'Finish pass ' + S.pass; delete finish.dataset.armed;
+    return failed(res);
+  }
   const data = await res.json();
   if (data.missing && data.missing.length) {
     finish.textContent = 'Finish pass ' + S.pass; delete finish.dataset.armed;

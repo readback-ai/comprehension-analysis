@@ -11,8 +11,9 @@ sessions shuffled with a committed seed (`QUEUE_SEED`), so the order is the same
 **Next session** gives a rater the first session in the order that has fewer than two raters
 and that they haven't claimed or labeled, and records their claim. A rater has a week for
 each pass: pass 1 from taking the session, pass 2 from when the boundaries are agreed. Waiting
-for the other rater or for the boundaries to be agreed doesn't count. A claim whose pass isn't
-finished in time is released, and the session goes back to the queue:
+for the other rater or for the boundaries to be agreed doesn't count, though a rater can label
+pass 2 meanwhile (labeling.py). A claim whose pass isn't finished in time is released, and the
+session goes back to the queue:
 
 - Pass 1 stalled: another rater takes the session and does pass 1, and the boundaries are
   agreed with them.
