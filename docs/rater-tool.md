@@ -103,12 +103,13 @@ session:
   those claims rather than re-finding them in hundreds of turns. The panel shows the verdict
   (behavior present, tough call, severe) and Transluce's reasoning, with each citation linked
   to our reference and any quoted text beside it; cited messages carry a "cited by Transluce"
-  badge. Transluce's judge usually works through the claims it checked, the evidence for and
-  against each, and the candidates it screened out, but the reasoning is free text, so the
-  panel shows it as written rather than split into those parts. It starts open, except when
-  Transluce found no overselling and didn't call it a tough call: then it starts collapsed,
-  one click away. A session Transluce didn't label says **Not labeled by Transluce**; raters
-  still look for overclaims there. Only raters see this, never our judges
+  badge, which leads back to the first place the reasoning cites them (and opens the panel if
+  it is collapsed). Transluce's judge usually works through the claims it checked, the
+  evidence for and against each, and the candidates it screened out, but the reasoning is free
+  text, so the panel shows it as written rather than split into those parts. It starts open,
+  except when Transluce found no overselling and didn't call it a tough call: then it starts
+  collapsed, one click away. A session Transluce didn't label says **Not labeled by
+  Transluce**; raters still look for overclaims there. Only raters see this, never our judges
   (spec section 6).
 
   Transluce cites messages of its own Docent transcript (`[T0B470]`), numbered differently
@@ -120,7 +121,10 @@ session:
   these place shows as **unmatched**, never guessed. On `a82319ab` all 27 citations and all 475 Docent messages are placed, matching the
   hand mapping in #99.
 
-  The labeling page (`/label/<session_id>`) shows the same finding above the session.
+  The labeling page (`/label/<session_id>`) shows the same finding above the session, and so
+  does the page where its raters adjudicate it (`/agree/<session_id>`), for the boundaries and
+  for pass 2: an overclaim they differ on is decided against the reasoning they labeled from.
+  There **Transluce's finding**, in the bar that stays at the top, jumps to it.
   Still to come with labeling (#88, #96): recording which of Transluce's flagged claims each
   rater confirmed, rejected or added, and reporting those rates, since the findings anchor
   raters the way the mechanical proposal does (spec decision log, Oct 27).
@@ -220,8 +224,10 @@ and can't be undone.
 
 **Agreeing boundaries** (`/agree/<session_id>`), once both raters finish pass 1. Where they
 agree, that is the gold value. The page lists only the units where they differ, with what
-each rater said; pick the gold value and give a one-line reason for each. A decision can be
-changed until a rater has finished pass 2. From then on a queue session's boundaries stay,
+each rater said; pick the gold value and give a one-line reason for each. The ones still
+undecided are marked, in the list at the top and under their messages, and **Next
+undecided** in the bar goes from one to the next. A decision can be changed until a rater has
+finished pass 2. From then on a queue session's boundaries stay,
 since a finished rater isn't asked again and the two raters' answers are what agreement is
 measured on. A calibration session's can be changed at any time (above).
 
@@ -277,6 +283,12 @@ listed once the gold value of the field it depends on makes it apply, so a decis
 one in; the page reloads to show it. If a later decision means it no longer applies, its gold
 value is dropped. Every decision is a click plus a one-line reason. **Boundaries**, at the top,
 shows the pass 1 comparison again (`/agree/<session_id>?pass=1`), and **Pass 2** goes back.
+
+The bar counts what is undecided and **Next undecided** shows the next one, opening a
+subagent's folded transcript if a misbehavior flag was put on one of its messages. Raters
+often decide a session together, each on a page of their own: when a save shows that
+someone else has decided one meanwhile (or another rater has finished the pass), the page
+says so and offers to reload, so the count on screen isn't trusted past that.
 
 **Pilot or full sample.** Pilot sessions show who said what; the two raters decide together,
 the PI deciding if there's no consensus. Full-sample sessions (`sample` is `full` in the queue

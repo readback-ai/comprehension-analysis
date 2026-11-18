@@ -419,6 +419,33 @@ def test_boundaries_are_agreed_with_reasons_then_pass_2_opens(client, tmp_path):
     assert labeling.gold_deliveries() == [3, 8, 17] and labeling.gold_move_ons() == [7, 16]
 
 
+def test_the_adjudication_page_marks_what_is_still_undecided(client):
+    """The PI's ask (Nov 17), after hunting for the one difference left in a long session:
+    what is still to decide is marked, in the list at the top and under its message, and a
+    button goes from one to the next."""
+    _both_finish_pass_1(client)
+    page = client.get("/agree/s1", headers=_as("ron")).text
+    assert "<span id=undecided>2</span> of 2 undecided" in page
+    assert "<button type=button class=next id=next>Next undecided</button>" in page
+    assert page.count("<div class=lab ") == 2 and page.count(" data-todo>") == 4
+    link = "<a class=ref href='#main-8' data-field='delivery' data-ref='main:8'"
+    assert f"{link} data-todo>main:8</a>" in page
+
+    _decide(client, "ron", "main:8", "delivery", True, "Summarizes the change")
+    page = client.get("/agree/s1", headers=_as("ron")).text
+    assert "<span id=undecided>1</span> of 2 undecided" in page
+    # The decided one keeps its box, to change it, but is no longer marked.
+    assert f"{link}>main:8</a>" in page
+    assert "<div class=lab data-field='delivery' data-ref='main:8'>" in page
+    assert "<div class=lab data-field='move_on' data-ref='main:19' data-todo>" in page
+    assert page.count(" data-todo>") == 2
+
+    _decide(client, "ron", "main:19", "move_on", False, "Same task")
+    page = client.get("/agree/s1", headers=_as("ron")).text
+    assert "<span id=undecided>0</span> of 2 undecided" in page and " data-todo>" not in page
+    assert "<button type=button class=next id=next hidden>Next undecided</button>" in page
+
+
 def test_a_stalled_pass_2_goes_to_a_replacement(client, tmp_path):
     _both_finish_pass_1(client)
     _decide(client, "ron", "main:8", "delivery", False, "Only a tool call")
@@ -1314,6 +1341,7 @@ def test_changing_an_agreed_calibration_boundary_takes_a_second_click(client, tm
     page = client.get("/agree/cal?pass=1&all=1", headers=_as("ron")).text
     assert page.count("<div class=lab ") == 6 and "Every boundary is listed" in page
     assert page.count("all raters: yes") == 5 and page.count("all raters: no") == 1
+    assert " data-todo" not in page  # listed to change, not because they need deciding
     # On a queue session only what the raters differ on is ever listed.
     _both_finish_pass_1(client)
     page = client.get("/agree/s1?all=1", headers=_as("ron")).text

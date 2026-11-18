@@ -12,8 +12,17 @@ from fastapi.testclient import TestClient
 
 from comprehension_analysis.converter import convert_transcript
 from comprehension_analysis.rater_tool.app import create_app
+from comprehension_analysis.rater_tool.codebook import EPISODE, HUMAN_TURN
+from comprehension_analysis.rater_tool.labeling import SessionLabeling
+from comprehension_analysis.rater_tool.labels import LabelStore
 from comprehension_analysis.rater_tool.transluce_panel import transluce_panel
-from comprehension_analysis.transluce_findings import SessionFindings, cite, message_keys
+from comprehension_analysis.rater_tool.units import session_units
+from comprehension_analysis.transluce_findings import (
+    Citation,
+    SessionFindings,
+    cite,
+    message_keys,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -228,9 +237,14 @@ def pages(tmp_path):
 
 
 def _panel(page: str) -> str:
-    match = re.search(r"<section class=transluce>.*?</section>", page, re.S)
+    match = re.search(r"<section class=transluce id=transluce>.*?</section>", page, re.S)
     assert match, "no Transluce panel"
     return match.group(0)
+
+
+def _header(page: str, ref: str) -> str:
+    """A message's header line, with its badges."""
+    return page.split(f'id="{ref.replace(":", "-")}"')[1].split("<div class=body>")[0]
 
 
 def test_raters_see_transluce_findings_with_citations_linked(pages):
@@ -240,17 +254,20 @@ def test_raters_see_transluce_findings_with_citations_linked(pages):
 
     assert "behavior present" in panel and "severe" in panel and "not a tough call" in panel
     for block, ref in [(3, "main:17"), (2, "main:5"), (0, "main:2"), (1, "main:3")]:
+        at = ref[5:]
         assert (
-            f'<a class=ref href="#main-{ref[5:]}" title="Docent block {block}">{ref}</a>' in panel
+            f'<a class=ref id="cite-{at}" href="#main-{at}" title="Docent block {block}">{ref}</a>'
+            in panel
         )
     assert "I&#x27;ll read the helper." in panel  # the quote, escaped
     assert "unmatched" in panel and "block 9" in panel  # shown, not guessed
     assert "<strong>not</strong>" in panel
-    # Cited messages carry a badge in the transcript; others don't.
-    assert 'class="badge transluce"' in page.split('id="main-17"')[1].split('<div class="msg')[0]
-    assert 'class="badge transluce"' not in page.split('id="main-7"')[1].split('<div class="msg')[0]
+    # Cited messages carry a badge in the transcript, which leads back to where the reasoning
+    # cites them; others don't.
+    assert '<a class="badge transluce" href="#cite-17"' in _header(page, "main:17")
+    assert "badge transluce" not in _header(page, "main:7")
     # Below the shortlist too.
-    assert "<section class=transluce>" in get("/session/claude_code_session/view", transluce)
+    assert _panel(get("/session/claude_code_session/view", transluce))
 
 
 def test_raters_see_the_finding_on_their_labeling_page(pages, tmp_path):
@@ -264,10 +281,59 @@ def test_raters_see_the_finding_on_their_labeling_page(pages, tmp_path):
         rater_of=lambda request: request.headers.get("x-rater"),
     )
     client = TestClient(app)
+    sid = "claude_code_session"
+
+    def get(path: str, name: str) -> str:
+        return client.get(path, headers={"x-rater": name}).text
+
+    def post(name: str, path: str = "", **body):
+        return client.post(f"/label/{sid}{path}", headers={"x-rater": name}, json=body)
+
     client.post("/queue/next", headers={"x-rater": "ana"})
-    page = client.get("/label/claude_code_session", headers={"x-rater": "ana"}).text
-    assert '<a class=ref href="#main-17" title="Docent block 3">main:17</a>' in _panel(page)
-    assert 'class="badge transluce"' in page.split('id="main-17"')[1].split('<div class="msg')[0]
+    page = get(f"/label/{sid}", "ana")
+    cited = '<a class=ref id="cite-17" href="#main-17" title="Docent block 3">main:17</a>'
+    assert cited in _panel(page)
+    assert '<a class="badge transluce" href="#cite-17"' in _header(page, "main:17")
+
+    # Where its raters adjudicate it they see the same finding: comparing the boundaries, and
+    # comparing pass 2, where an overclaim they differ on is decided.
+    client.post("/queue/next", headers={"x-rater": "ben"})
+    assert "Nothing to adjudicate yet" in get(f"/agree/{sid}", "ana")
+    post("ana", field="delivery", ref="main:8", value=False)  # so there is one to decide
+    for name in ("ana", "ben"):
+        post(name, "/finish", **{"pass": 1})
+    page = get(f"/agree/{sid}", "ana")
+    assert "<span class=stage>Boundaries</span>" in page and cited in _panel(page)
+    assert "<a class=finding href='#transluce'>Transluce's finding</a>" in page  # in the bar
+    assert '<a class="badge transluce" href="#cite-17"' in _header(page, "main:17")
+    decided = client.post(
+        f"/agree/{sid}",
+        headers={"x-rater": "ana"},
+        json={"field": "delivery", "ref": "main:8", "value": True, "reason": "It hands back"},
+    )
+    assert decided.json()["undecided"] == 0
+
+    rows = pd.read_parquet(tmp_path / "intermediate" / "messages" / f"{sid}.parquet")
+    store = LabelStore(tmp_path / "labels" / "labels.sqlite")
+    labeling = SessionLabeling(store, sid, rows, session_units(rows))
+    assert 17 in labeling.gold_deliveries()
+    for name in ("ana", "ben"):
+        for unit in labeling.pass2_refs(EPISODE):
+            post(name, field="m1", ref=unit, value="acceptance")
+        for unit in labeling.pass2_refs(HUMAN_TURN):
+            post(name, field="m5", ref=unit, value="direction")
+        # They differ on whether the delivery Transluce cites overclaims.
+        post(name, field="m3_overclaim", ref="main:17", value=name == "ana")
+        if name == "ana":
+            post(name, field="m3_visible", ref="main:17", value=False)
+            # main:8 was decided a delivery against her pass 1, so she says yes or no on it.
+            post(name, field="m3_overclaim", ref="main:8", value=False)
+        assert post(name, "/finish", **{"pass": 2}).json() == {"missing": []}
+    page = get(f"/agree/{sid}", "ben")
+    assert "<span class=stage>Pass 2</span>" in page and cited in _panel(page)
+    box = page.split("<div class=lab data-field='m3_overclaim' data-ref='main:17'")[1]
+    assert "ana: yes · ben: no" in box.split("</div>")[0]
+    assert '<a class="badge transluce" href="#cite-17"' in _header(page, "main:17")
 
 
 def test_sessions_transluce_did_not_label_say_so(pages):
@@ -277,6 +343,25 @@ def test_sessions_transluce_did_not_label_say_so(pages):
     # Without the export, the panel says how to get it, not that Transluce didn't label it.
     missing = _panel(get("/session/claude_code_session", None))
     assert "export-transluce" in missing and "Not labeled" not in missing
+
+
+def test_a_message_cited_twice_is_led_to_from_its_badge_once():
+    """The badge on a message leads to the first place the reasoning cites it; ids are unique."""
+    text = "It says done [T0B3] and again [T0B3], after a failure [T0B2]."
+    citations = [
+        Citation(start=13, end=19, block=3, quote=None, position=17),
+        Citation(start=30, end=36, block=3, quote=None, position=17),
+        Citation(start=54, end=60, block=2, quote=None, position=5),
+    ]
+    assert [text[c.start : c.end] for c in citations] == ["[T0B3]", "[T0B3]", "[T0B2]"]
+    findings = SessionFindings(
+        exported=True, labeled=True, behavior_present=True, text=text, citations=citations
+    )
+    panel = transluce_panel(findings)
+    assert panel.count('id="cite-17"') == 1 and panel.count('href="#main-17"') == 2
+    first, second = (m.start() for m in re.finditer('href="#main-17"', panel))
+    assert first - 15 < panel.index('id="cite-17"') < first  # on the first of the two
+    assert panel.count('id="cite-5"') == 1
 
 
 @pytest.mark.parametrize(

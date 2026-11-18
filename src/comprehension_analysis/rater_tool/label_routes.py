@@ -413,6 +413,7 @@ def add_labeling_routes(
             pass2=sees_pass2(session, name),
             boundaries=pass_ == PASS1,
             every=bool(every),
+            transluce=findings(session_id, session.rows) if findings else None,
         )
 
     @app.post("/agree/{session_id}")

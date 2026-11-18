@@ -20,8 +20,13 @@ import pandas as pd
 from comprehension_analysis.claude_code import MAIN_TRANSCRIPT
 from comprehension_analysis.rater_tool.pick import MIN_OVERSOLD, PICK_SIZE
 from comprehension_analysis.rater_tool.proposal import Proposal
+from comprehension_analysis.rater_tool.transluce_panel import SCRIPT as TRANSLUCE_SCRIPT
 from comprehension_analysis.rater_tool.transluce_panel import STYLE as TRANSLUCE_STYLE
-from comprehension_analysis.rater_tool.transluce_panel import cited_positions, transluce_panel
+from comprehension_analysis.rater_tool.transluce_panel import (
+    cite_anchor,
+    cited_positions,
+    transluce_panel,
+)
 from comprehension_analysis.transluce_findings import SessionFindings
 
 GAP_SECONDS = 60  # gaps longer than this are shown
@@ -167,7 +172,7 @@ def document(title: str, body: str, script: str = "") -> str:
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width, initial-scale=1">'
         f"<title>{escape(title)}</title><style>{STYLE}{TRANSLUCE_STYLE}</style></head>"
-        f"<body>{body}<script>{LAZY_SCRIPT}{script}</script></body></html>"
+        f"<body>{body}<script>{LAZY_SCRIPT}{TRANSLUCE_SCRIPT}{script}</script></body></html>"
     )
 
 
@@ -435,7 +440,7 @@ class _Renderer:
             f"<span class=ref>{escape(transcript)}:{position}</span>"
             + (f"<span class=kind>{escape(label)}</span>" if label else "")
             + (f'<span class=when title="{stamp}">{clock}</span>' if clock else "")
-            + "".join(f'<span class="badge {cls}">{text}</span>' for cls, text in badges)
+            + "".join(self.badge(cls, text, position) for cls, text in badges)
             + (f"<span class=tools>{self.tools(row)}</span>" if self.tools else "")
             + "</div>"
         )
@@ -444,6 +449,17 @@ class _Renderer:
         return (
             f'<div class="msg {css}" id="{anchor}">{head}<div class=body>{inner}</div>{extra}</div>'
         )
+
+    @staticmethod
+    def badge(cls: str, text: str, position: int) -> str:
+        """A badge on a message's header line. Transluce's leads to where its reasoning
+        cites the message."""
+        if cls == "transluce":
+            return (
+                f'<a class="badge transluce" href="#{cite_anchor(position)}" title="Show where '
+                f"Transluce's reasoning cites this message\">{text}</a>"
+            )
+        return f'<span class="badge {cls}">{text}</span>'
 
     def src(self, transcript: str, position: int, part: str) -> str:
         ref = quote(f"{transcript}:{position}", safe=":")

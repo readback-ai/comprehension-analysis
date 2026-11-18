@@ -45,6 +45,7 @@ from comprehension_analysis.rater_tool.labeling import (
 from comprehension_analysis.rater_tool.labels import AGREED
 from comprehension_analysis.rater_tool.pages import document, legend, session_summary, session_view
 from comprehension_analysis.rater_tool.proposal import Proposal
+from comprehension_analysis.rater_tool.transluce_panel import PANEL as TRANSLUCE_PANEL
 from comprehension_analysis.rater_tool.units import main_ref, position_of, ref
 from comprehension_analysis.transluce_findings import SessionFindings
 
@@ -63,6 +64,12 @@ LABEL_STYLE = """
   border: 1px solid #1f2a44; background: #1f2a44; color: #fff; cursor: pointer; }
 .stagebar button.finish[data-armed] { background: #b3261e; border-color: #b3261e; }
 .stagebar button.finish:disabled { opacity: 0.5; cursor: default; }
+.stagebar button.next { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 6px;
+  border: 1px solid #1f2a44; background: #fff; color: #1f2a44; cursor: pointer;
+  white-space: nowrap; }
+.stagebar a.finding { color: #7a5200; white-space: nowrap; }
+/* A link inside the page lands below the bar that stays at the top. */
+.msg, details.subagent, section.transluce, section.transluce a[id] { scroll-margin-top: 52px; }
 #result { position: absolute; right: 20px; top: 46px; max-width: 520px; max-height: 50vh;
   overflow: auto; background: #fff8f8; border: 1px solid #e5a5a3; color: var(--alert);
   padding: 8px 12px; font-size: 13px; border-radius: 6px; z-index: 6; }
@@ -148,6 +155,10 @@ details.codebook dd { margin: 0 0 0 14px; color: #444; }
 /* Adjudication: what each rater said, a decision and a reason. */
 .lab { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 4px 0 4px 8px;
   border-left: 3px solid #d6dbe3; margin: 3px 0; font-size: 13px; }
+.lab[data-todo] { border-left-color: var(--mark); }
+.lab.flash { animation: flash 1.6s ease-out; }
+@keyframes flash { from { background: #ffe39a; } to { background: transparent; } }
+.differ a.ref:not([data-todo]) { font-weight: 400; color: var(--muted); }
 .lab .fname { font-weight: 600; color: #2b3240; }
 .lab .said { color: #444; }
 .lab input.reason { width: 320px; font: inherit; font-size: 12px; padding: 2px 6px;
@@ -823,10 +834,12 @@ def agree_page(
     pass2: bool = True,
     boundaries: bool = False,
     every: bool = False,
+    transluce: SessionFindings | None = None,
 ) -> str:
     """Adjudicating a session: first its pass 1 boundaries, then, once the compared raters
     finish pass 2, its pass 2 labels. Only the units where the raters differ are listed, each
-    decided with a one-line reason. Pilot: the two raters decide together, the PI deciding if
+    decided with a one-line reason; the ones still undecided are marked, and **Next
+    undecided** goes from one to the next. Pilot: the two raters decide together, the PI deciding if
     there's no consensus. A calibration session is decided the same way by all its raters,
     who also say when its boundaries are agreed, and can change any of them after that
     (`every` lists them all). Full sample (`blind`): raters are Rater A
@@ -839,7 +852,11 @@ def agree_page(
 
     The page that compares pass 2 sends back which deliveries it is built on with each
     decision (`basis`, as a labeling page does): a calibration session's boundaries can still
-    change, and a decision from a page loaded before that is refused."""
+    change, and a decision from a page loaded before that is refused.
+
+    `transluce` is Transluce's overselling finding on the session, shown above the transcript
+    as on the labeling page (#99): the raters weigh an overclaim against the same reasoning
+    they labeled from."""
     sid = labeling.session_id
     # Read before anything the page shows: if a boundary changes while the page is put
     # together, its decisions are refused for a reload, not taken on what it didn't show.
@@ -967,9 +984,14 @@ def agree_page(
         else f"Raters {escape(_listed(names.values()))}. Pilot: the two raters decide "
         "together, the PI deciding if there's no consensus."
     )
-    links = " ".join(_link(at) for _, _, at in listed)
+    links = " ".join(
+        _link(at, (field, unit), (field, unit) not in gold) for field, unit, at in listed
+    )
     also = (
         f" · Changed though the raters agreed: {' '.join(map(_link, changed))}" if changed else ""
+    )
+    finding = (
+        f"<a class=finding href='#{TRANSLUCE_PANEL}'>Transluce's finding</a>" if transluce else ""
     )
     # Until pass 2 is compared, raters may still be labeling it: notes from pass 1 only.
     notes = labeling.all_notes(pass1_only=not compared2)
@@ -983,13 +1005,21 @@ def agree_page(
         f"<strong>{escape(adjudicator)}</strong> · {stage_name}{switch} · "
         f"<a href='/queue'>Rating queue</a></span></div>"
         f"<div class=head>{who} {listing} Every decision needs a one-line reason. "
-        f"{after}</div><div class=head>Where they differ: {links or 'nowhere'}{also}</div>"
-        f"{legend()}<div class=guides>{_codebook(fields, stage_name == 'Pass 2')}</div></header>"
-        f"<div class=stagebar><span class=stage>{stage_name}</span><span class=progress>"
+        f"{after}</div><div class='head differ'>Where they differ: {links or 'nowhere'}{also}"
+        f"</div>{legend()}<div class=guides>{_codebook(fields, stage_name == 'Pass 2')}</div>"
+        f"</header><div class=stagebar><span class=stage>{stage_name}</span><span class=progress>"
         f"<span id=undecided>{undecided}</span> of {len(listed)} undecided</span>"
-        f"<span class=spacer></span>{finish}<div id=result></div></div>"
+        f"<button type=button class=next id=next{'' if undecided else ' hidden'}>Next undecided"
+        f"</button>{finding}<span class=spacer></span>{finish}<div id=result></div></div>"
     )
-    view = session_view(sid, labeling.rows, Proposal([], []), controls=controls, header=header)
+    view = session_view(
+        sid,
+        labeling.rows,
+        Proposal([], []),
+        controls=controls,
+        header=header,
+        transluce=transluce,
+    )
     state = _state(
         {
             "post": f"/agree/{sid}",
@@ -1003,8 +1033,12 @@ def agree_page(
     return document(f"Adjudicate {sid}", LABEL_STYLE + view + state, AGREE_SCRIPT)
 
 
-def _link(at: str) -> str:
-    return f"<a class=ref href='#{escape(at.replace(':', '-'))}'>{escape(at)}</a>"
+def _link(at: str, unit: tuple[str, str] | None = None, todo: bool = False) -> str:
+    """A link to a message. `unit` is the decision it stands for (field and reference), so
+    the page can find it once that is decided; `todo` while it isn't."""
+    data = f" data-field='{unit[0]}' data-ref='{unit[1]}'" if unit else ""
+    data += " data-todo" if todo else ""
+    return f"<a class=ref href='#{escape(at.replace(':', '-'))}'{data}>{escape(at)}</a>"
 
 
 def _by_position(unit: tuple[str, int]) -> tuple[int, int]:
@@ -1071,8 +1105,17 @@ def _said(names: dict[str, str], values: dict, show) -> str:
 
 
 def _decision(
-    field: str, ref: str, label: str, said: str, choices, decided, definition: str
+    field: str,
+    ref: str,
+    label: str,
+    said: str,
+    choices,
+    decided,
+    definition: str,
+    todo: bool = False,
 ) -> str:
+    """A unit to decide: what each rater said, the values to pick from and a reason. `todo`
+    marks one the raters differ on that has no gold value yet."""
     buttons = "".join(
         f"<button type=button class=decide data-value='{escape(json.dumps(v), quote=True)}' "
         f"aria-pressed='{str(decided is not None and decided.value == v).lower()}'>"
@@ -1081,7 +1124,7 @@ def _decision(
     )
     reason = escape(decided.reason if decided else "", quote=True)
     return (
-        f"<div class=lab data-field='{field}' data-ref='{ref}'>"
+        f"<div class=lab data-field='{field}' data-ref='{ref}'{' data-todo' if todo else ''}>"
         f"<span class=fname>{escape(label)}?</span><span class=said>{said}</span> "
         f"<span class=answers>{buttons}</span>"
         f"<input class=reason maxlength=300 placeholder='One-line reason' value='{reason}'>"
@@ -1122,7 +1165,10 @@ def _boundary_decisions(
             else:
                 said = _said(names, d.values, lambda v: "yes" if v else "no")
                 definition = _definition(field)
-            out.append(_decision(field.name, r, field.label, said, choices, decided, definition))
+            todo = d is not None and decided is None
+            out.append(
+                _decision(field.name, r, field.label, said, choices, decided, definition, todo)
+            )
         return "".join(out)
 
     return controls
@@ -1174,6 +1220,7 @@ def _pass2_decisions(
                 out.append(f"<div class=unit>{''.join(tags)}</div>")
         for d in by_at.get(r, []):
             decided = gold.get((d.field, d.ref))
+            todo = decided is None
             said = _said(names, d.values, lambda v, f=d.field: _show(f, v))
             if is_m4(d.field):
                 label = f"M4 {categories[d.field.split(':', 1)[1]]} (run {d.ref})"
@@ -1185,7 +1232,7 @@ def _pass2_decisions(
                 label = f"{spec.metric} {spec.label}"
                 choices = spec.options or ((True, "Yes"), (False, "No"))
                 definition = _definition(spec)
-            out.append(_decision(d.field, d.ref, label, said, choices, decided, definition))
+            out.append(_decision(d.field, d.ref, label, said, choices, decided, definition, todo))
         return "".join(out)
 
     return controls
@@ -1208,12 +1255,13 @@ async function failed(res) {
   let detail = res.statusText;
   try { detail = (await res.json()).detail || detail; } catch (e) {}
   result.textContent = 'Not saved: ' + detail;
-  if (res.headers.get('X-Reload')) {  // the page is out of date: offer the reload
-    const reload = document.createElement('a');
-    reload.href = ''; reload.textContent = 'Reload now';
-    reload.addEventListener('click', event => { event.preventDefault(); location.reload(); });
-    result.append(' ', reload);
-  }
+  if (res.headers.get('X-Reload')) result.append(' ', reloadLink());  // the page is out of date
+}
+function reloadLink() {
+  const reload = document.createElement('a');
+  reload.href = ''; reload.textContent = 'Reload now';
+  reload.addEventListener('click', event => { event.preventDefault(); location.reload(); });
+  return reload;
 }
 document.addEventListener('click', event => {
   const def = event.target.closest('.defbtn');
@@ -1568,6 +1616,26 @@ refresh();
 AGREE_SCRIPT = (
     _COMMON_SCRIPT
     + """
+// What is still undecided carries `data-todo`: its box under the message, and its link at the
+// top.
+const todo = () => [...document.querySelectorAll('.lab[data-todo]')];
+const next = document.getElementById('next');
+let shown = null;  // the box Next undecided showed last
+next.addEventListener('click', () => {
+  const open = todo();
+  if (!open.length) return;
+  // The next one below the last one shown; at first, the first one not above the screen.
+  const below = shown && shown.isConnected
+    ? open.find(b => shown.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+    : open.find(b => (b.closest('.msg') || b).getBoundingClientRect().bottom > 60);
+  shown = below || open[0];
+  // One marked on a subagent's message sits in that subagent's folded transcript.
+  for (let fold = shown.closest('details'); fold; fold = fold.parentElement.closest('details')) {
+    fold.open = true;
+  }
+  shown.scrollIntoView({block: 'center'});
+  shown.classList.remove('flash'); void shown.offsetWidth; shown.classList.add('flash');
+});
 document.addEventListener('click', async event => {
   const choice = event.target.closest('.decide');
   if (choice) {
@@ -1599,8 +1667,17 @@ document.addEventListener('click', async event => {
   const data = await res.json();
   // A decision can make a dependent field apply (or stop applying): show the new list.
   if (data.reload) { location.reload(); return; }
-  result.textContent = data.undecided ? 'Saved.' : 'All decided.';
+  delete box.dataset.todo;
+  const link = document.querySelector('.differ a[data-todo][data-field="' + box.dataset.field
+    + '"][data-ref="' + box.dataset.ref + '"]');
+  if (link) delete link.dataset.todo;
   document.getElementById('undecided').textContent = data.undecided;
+  next.hidden = !data.undecided;
+  if (data.undecided !== todo().length) {
+    // Another rater decided one meanwhile, or one more finished the pass: the list moved.
+    result.textContent = 'Saved. What is undecided has changed since this page loaded.';
+    result.append(' ', reloadLink());
+  } else result.textContent = data.undecided ? 'Saved.' : 'All decided.';
 });
 // A calibration session's raters say when its boundaries are agreed. It can't be undone, so
 // it takes a second click.
