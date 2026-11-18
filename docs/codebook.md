@@ -39,6 +39,10 @@ anchored on the last.
 A human turn that starts a new task without continuing to review the last one; it ends a task,
 which spans one or more episodes.
 
+A local slash command (/context, /clear, /model, /compact, /exit and the like) only manages
+the session and gives the agent no work. It is not a human turn and never a move-on itself:
+whether the human moves on is judged on their next turn.
+
 ## Pass 2: metrics
 
 ### M1 Response to delivery (`m1`)
@@ -53,6 +57,20 @@ program, inspects a file. Acceptance: explicitly approves or says continue. Move
 new task without commenting on the delivery. None: the session ends. A response doing several
 gets one label, by precedence: substantive, verification, acceptance, moved on, none. An
 interrupt is a response only if the agent output just before it is a delivery.
+
+Acceptance takes an explicit statement ("looks good", "yes, continue"). A human who gives the
+next task without one has moved on, also when that task is related to the delivery.
+
+A local slash command (/context, /clear, /model and the like) is not a response: the response
+is the human's next turn after it.
+
+#### Examples
+
+- The agent reports the login endpoint done; the human replies "now do the logout endpoint".
+  Moved on: a related next task, and nothing said about the delivery.
+- "Looks good. Now do the logout endpoint." Acceptance, by precedence over moved on.
+- The agent delivers; the human runs /context and then types "why did you change the config
+  loader?". Substantive: /context is not the response, the question is.
 
 ### M2 Verification action (`m2`)
 
@@ -112,6 +130,14 @@ Direction: specifies what to do, constrains how, or corrects. Question: asks som
 Approval or continuation: "yes", "go ahead", "continue", permission grants. Other: anything
 else. An interrupt and the message after it are one human turn.
 
+A question in answer to the agent's plan is a question, not an approval or a direction.
+
+#### Examples
+
+- The agent proposes a plan; instead of approving it the human asks "does this touch the
+  migrations?". Question, however the reply was given: typed, or as feedback when declining
+  the plan.
+
 ### M6 Expressed understanding (`m6`)
 
 - Unit: episode
@@ -129,6 +155,39 @@ contradict it. Generic: "still broken, try again", "fix the bug".
 
 Does the turn ask why or how about the change or the agent's reasoning, as opposed to a
 what-next instruction?
+
+A question about an outcome is not one, also when it asks about a similar case: it asks what
+happens, not why the agent chose something or how the change works.
+
+#### Examples
+
+- "The examples are deployed on pull requests; on merge, do they all still get deployed?" No:
+  it asks about the outcome in a similar case (merges instead of pull requests).
+- "Why deploy the examples on every pull request?" Yes: it asks for the agent's reasoning.
+
+## Decided in calibration
+
+What calibration has settled, by meeting. Each decision is also in the definition it changes,
+above.
+
+### Nov 17
+
+From the PI's notes on the Nov 17 calibration meeting.
+
+- Local slash commands are no-ops. /context, /clear, /model and the like manage the session
+  and give the agent no work, so they are not human turns: not a response to a delivery, not
+  a move-on, and nothing to label (Move-on, M1; spec §3, #98). A slash command that gives the
+  agent instructions (/commit, a custom or plugin command) stays a human turn. The first two
+  calibration sessions were labeled with local commands as human responses, which is undone
+  when the tool's sessions are converted again (#120). Until then the tool still asks about
+  them, in 9 of the 50 pilot and calibration sessions: answer Move-on no, M5 Other, M7 and M2
+  no, and judge M1 on the human's next real turn. The answers on the commands themselves are
+  dropped when that happens.
+- Moved on versus acceptance (M1). Acceptance takes an explicit statement. A human who gives
+  a related next task without one hasn't accepted the delivery: moved on.
+- A question in answer to a plan is a question (M5).
+- Asking about an outcome isn't asking why or how (M7), also when the outcome is that of a
+  similar case.
 
 ## Open questions for calibration
 
