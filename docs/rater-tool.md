@@ -410,9 +410,10 @@ to the hosted tool:
    runs on into the next one: its M1 and M6 are dropped too. A rater still in pass 2 is asked
    again; one who has finished stays finished, their page says so, and the episode is decided
    where pass 2 is compared. A misbehavior flag in a run that a command used to start moves
-   to the run it is part of now. An episode answer given after `--before` was given on the
-   new units and stays, so running it again with the same time changes nothing. Label history
-   keeps every value dropped (`local_commands.py`).
+   to the run it is part of now, and what was agreed or decided about that kind in either run
+   is dropped, to be agreed or decided on the whole run. An episode answer given after
+   `--before` was given on the new units and stays, so running it again with the same time
+   changes nothing. Label history keeps every value dropped (`local_commands.py`).
 
    Boundaries stay as the raters gave them. The report counts the deliveries that the
    proposal marked only because a command followed them; a calibration session's raters can
@@ -420,7 +421,8 @@ to the hosted tool:
    finished pass 2.
 
 Ask raters to pause between steps 2 and 3: until step 3, a session that had commands shows
-answers given on episodes as they were.
+answers given on episodes as they were. A pass 2 page left open from before step 2 is told to
+reload at its next answer or decision, so nothing is saved on an episode as it was.
 
 ### Set up AWS (once)
 

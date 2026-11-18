@@ -14,7 +14,9 @@ are now, session by session:
   boundary is changed (labeling.decide);
 - a misbehavior flag in a run that a command used to start now belongs to the run before it.
   It moves there, unless the rater flagged the same kind in that run already (one per kind
-  per run): then the one in the earlier run stays and this one is dropped.
+  per run): then the one in the earlier run stays and this one is dropped. What was agreed
+  or decided about that kind in either run covered only a part of the run as it is now, so
+  its gold value is dropped too, to be agreed or decided on the whole run (#107 review).
 
 What a session's units were is worked out from its rows as they are now, counting each local
 command as a human turn again; the conversion changed nothing else. `before` is when the
@@ -52,6 +54,7 @@ from comprehension_analysis.rater_tool.units import main_ref, position_of, sessi
 COMMAND = "on a local command"
 EPISODE = "on an episode a local command changed"
 FLAG = "a misbehavior flag its run already has"
+RUN = "on a run a local command had split"
 # What one session's changes may write in one transaction; DSQL allows 3,000 rows, and each
 # change writes up to three (the label, its history, the session guard's row).
 MAX_CHANGES = 900
@@ -113,6 +116,8 @@ def plan(store: LabelStore, session_id: str, rows: pd.DataFrame, before: datetim
     now = SessionLabeling(store, session_id, rows, new)
     was = SessionLabeling(store, session_id, old_rows, old)
     drops, moves = [], []
+    # A kind of misbehavior and the run that another run's flag or gold value of it joins.
+    joined: set[tuple[str, str]] = set()
     for rater in sorted(now.claimed_by()):
         labels = store.labels(session_id, rater)
         finished = {p for p in (1, 2) if store.finished(session_id, rater, p)}
@@ -138,19 +143,26 @@ def plan(store: LabelStore, session_id: str, rows: pd.DataFrame, before: datetim
                 drops.append(Drop(rater, PASS2, field, ref, FLAG, PASS2 in finished))
             elif run != ref:
                 moves.append(Move(rater, field, ref, run))
+            if run != ref:
+                joined.add((field, run))
             taken.add((field, run))
 
     gold = store.gold(session_id)
     again, gone = SessionLabeling._voided(was.boundaries(), now.boundaries())
     runs = set(new.runs.values())
+    joined |= {
+        (field, new.runs.get(ref, ref)) for field, ref in gold if is_m4(field) and ref not in runs
+    }
     gold_drops = []
     for (field, ref), kept in sorted(gold.items(), key=_in_order):
         if field in TURN_FIELDS and ref in commands:
             gold_drops.append((field, ref, COMMAND))
         elif (field, ref) in gone or ((field, ref) in again and kept.decided_at < before):
             gold_drops.append((field, ref, EPISODE))
-        elif is_m4(field) and ref not in runs:
-            gold_drops.append((field, ref, FLAG))
+        elif is_m4(field) and (ref not in runs or (field, ref) in joined):
+            # A value on a run that is gone, or on the run a flag or value from one joins: it
+            # was agreed or decided on a part of the run as it is now.
+            gold_drops.append((field, ref, RUN))
 
     proposed = set(new.proposal.deliveries)
     kept_deliveries = []

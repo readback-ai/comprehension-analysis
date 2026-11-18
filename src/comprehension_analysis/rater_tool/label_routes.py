@@ -13,11 +13,13 @@ the "no"s finishing pass 2 fills in go first, in transactions of their own, and 
 values a finished pass settles go in theirs, a bounded number each.
 
 A rater labels pass 2 on boundaries that can still change until they are agreed
-(labeling.py), so a pass 2 page says which deliveries its questions are built on (`basis`,
+(labeling.py), so a pass 2 page says which episodes its questions are built on (`basis`,
 labeling's `Boundaries.token`) with each answer and when it finishes. If they have changed
 since it loaded, the request is refused and the page asks for a reload. The page that
 compares pass 2 says it with each decision too: a calibration session's agreed boundaries can
-still be changed, and a decision is about an episode as the page showed it (#107 review).
+still be changed, and a decision is about an episode as the page showed it. A session
+converted again with other human turns changes episodes too, so a page from before that
+reloads the same way (#107 review).
 """
 
 from __future__ import annotations
@@ -74,7 +76,7 @@ class LabelRequest(BaseModel):
     field: str
     ref: str
     value: bool | str | dict | None = None
-    basis: str | None = None  # pass 2: the deliveries the page's questions are built on
+    basis: str | None = None  # pass 2: the episodes the page's questions are built on
 
 
 class FinishRequest(BaseModel):
@@ -96,7 +98,7 @@ class DecideRequest(BaseModel):
     ref: str
     value: bool | str | dict | None = None
     reason: str = ""
-    basis: str | None = None  # pass 2: the deliveries the page compares the raters on
+    basis: str | None = None  # pass 2: the episodes the page compares the raters on
 
 
 def add_labeling_routes(
@@ -152,20 +154,21 @@ def add_labeling_routes(
         return HTTPException(409, f"This session is at: {text}")
 
     def check_basis(session: SessionLabeling, name: str | None, basis: str | None) -> None:
-        """Refuse a pass 2 request from a page loaded before a boundary changed: a rater's
-        answer (`name`), since its questions may not be the ones they are asked now, or a
-        decision where pass 2 is compared (no `name`: the gold boundaries), since the episode
-        it is about may not be the one the page showed."""
+        """Refuse a pass 2 request from a page loaded before an episode changed (a boundary
+        was changed, or the session was converted again): a rater's answer (`name`), since
+        its questions may not be the ones they are asked now, or a decision where pass 2 is
+        compared (no `name`: the gold boundaries), since the episode it is about may not be
+        the one the page showed."""
         if basis is None or basis == session.boundaries(name).token:
             return
         detail = (
             "its questions may have changed. Reload the page; your saved answers are kept."
             if name
-            else "the episodes it compares may have changed. Reload the page before deciding."
+            else "what it compares may have changed. Reload the page before deciding."
         )
         raise HTTPException(
             409,
-            f"A boundary of this session changed since this page loaded, so {detail}",
+            f"This session's episodes changed since this page loaded, so {detail}",
             headers={RELOAD_HEADER: "1"},
         )
 

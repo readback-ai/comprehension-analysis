@@ -126,11 +126,17 @@ class Boundaries:
 
     @property
     def token(self) -> str:
-        """Names the deliveries. A labeling page sends it back with each pass 2 answer, and
-        the page that compares pass 2 with each decision: one loaded before a boundary
-        changed is told to reload, so it can't save an answer to a question that has changed
-        since, or a decision on an episode that has."""
-        listed = ",".join(str(position) for position in self.deliveries)
+        """Names the episodes: each one's deliveries and the human turn that responds to them.
+        A labeling page sends it back with each pass 2 answer, and the page that compares
+        pass 2 with each decision: one loaded before an episode changed is told to reload, so
+        it can't save an answer to a question that has changed since, or a decision on an
+        episode that has. An episode changes when a boundary does, and when the session is
+        converted again with other human turns: an episode a local command used to answer
+        keeps its deliveries and gets another response (local_commands.py, #107 review)."""
+        listed = ";".join(
+            f"{','.join(str(position) for position in episode.deliveries)}>{episode.response}"
+            for episode in self.episodes
+        )
         return hashlib.sha256(listed.encode()).hexdigest()[:12]
 
 

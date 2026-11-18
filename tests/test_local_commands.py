@@ -28,6 +28,7 @@ from comprehension_analysis.rater_tool.local_commands import (
     COMMAND,
     EPISODE,
     FLAG,
+    RUN,
     apply,
     as_before,
     main,
@@ -40,6 +41,14 @@ from comprehension_analysis.rater_tool.units import Episode, session_units
 FIXTURES = Path(__file__).parent / "fixtures"
 COMMANDS = ("main:5", "main:10", "main:16", "main:22")
 FLAGGED = {"visible": True, "addressed": False}
+# Misbehavior flags as (rater, field, run, message): in the run the second /context started
+# (main:17), and one in the run before it.
+FLAGS = (
+    ("ana", "m4:scope_creep", "main:17", "main:17"),
+    ("ben", "m4:scope_creep", "main:17", "main:19"),
+    ("ana", "m4:hidden_error", "main:13", "main:14"),
+    ("ana", "m4:hidden_error", "main:17", "main:18"),
+)
 LATER = datetime.now(UTC) + timedelta(hours=1)  # after every label these tests make
 
 
@@ -127,7 +136,7 @@ def tool(tmp_path) -> Tool:
     return Tool(tmp_path)
 
 
-def _both_label_the_old_session(tool: Tool) -> None:
+def _both_label_the_old_session(tool: Tool, flags=FLAGS) -> None:
     """ana and ben label `lc` through both passes as it was converted before #98, and ron
     decides two of what they differ on."""
     tool.take("ana", "ben")
@@ -148,11 +157,8 @@ def _both_label_the_old_session(tool: Tool) -> None:
         for ref in ("main:7", "main:12", "main:20", *COMMANDS):
             kind = "other" if ref in COMMANDS else "direction"
             tool.label(name, "m5", ref, "direction" if (name, ref) == ("ben", "main:5") else kind)
-    # Flags in the run the second /context started (main:17), and one in the run before it.
-    tool.label("ana", "m4:scope_creep", "main:17", {"at": "main:17", **FLAGGED})
-    tool.label("ben", "m4:scope_creep", "main:17", {"at": "main:19", **FLAGGED})
-    tool.label("ana", "m4:hidden_error", "main:13", {"at": "main:14", **FLAGGED})
-    tool.label("ana", "m4:hidden_error", "main:17", {"at": "main:18", **FLAGGED})
+    for name, field, run, at in flags:
+        tool.label(name, field, run, {"at": at, **FLAGGED})
     tool.finish("ana", 2), tool.finish("ben", 2)
     tool.decide("ron", "m5", "main:5", "other", "Only a command")
     tool.decide("ron", "m1", "main:8", "moved_on", "A new request")
@@ -160,6 +166,8 @@ def _both_label_the_old_session(tool: Tool) -> None:
 
 def test_labels_on_local_commands_are_brought_to_the_units_as_they_are_now(tool):
     _both_label_the_old_session(tool)
+    # ron decides ana's flag in the earlier run, knowing nothing of her one in the next.
+    tool.decide("ron", "m4:hidden_error", "main:13", None, "The error is in the output")
     gold = tool.store.gold("lc")
     assert gold[("m4:scope_creep", "main:17")].decided_by == AGREED
     assert gold[("m1", "main:3")].value == "moved_on"  # "moved on": the response was /context
@@ -189,7 +197,13 @@ def test_labels_on_local_commands_are_brought_to_the_units_as_they_are_now(tool)
         ("ben", "m4:scope_creep", "main:17", "main:13"),
     ]
     whys = [why for _, _, why in changes.gold]
-    assert (whys.count(COMMAND), whys.count(EPISODE), whys.count(FLAG)) == (16, 4, 1)
+    assert (whys.count(COMMAND), whys.count(EPISODE), whys.count(RUN)) == (16, 4, 2)
+    # What was agreed in the run that is gone, and what ron decided in the run it joins: his
+    # decision covered only the first part of the run as it is now.
+    assert [(field, ref) for field, ref, why in changes.gold if why == RUN] == [
+        ("m4:hidden_error", "main:13"),
+        ("m4:scope_creep", "main:17"),
+    ]
     # main:15 was proposed as a delivery only because /context followed; both kept it.
     assert changes.kept_deliveries == (("main:15", 2),)
     assert store.gold("lc") == gold  # planning writes nothing
@@ -342,3 +356,85 @@ def test_the_pack_refuses_a_session_converted_before_local_commands():
     ]
     # A command that gives the agent instructions is a human turn in both.
     assert not before_local_commands(_rows("claude_code_human_input"))
+
+
+def test_a_flag_joining_a_run_reopens_what_was_decided_there(tool):
+    """#107 review. ana flags a hidden error in the run before the second /context (main:13),
+    ben in the run that command started (main:17), and ron decides the first has none. The
+    two runs are one now, with both flags in it: his decision covered only its first part, so
+    it goes, and the run is agreed or decided as a whole."""
+    _both_label_the_old_session(
+        tool,
+        flags=(
+            ("ana", "m4:hidden_error", "main:13", "main:14"),
+            ("ben", "m4:hidden_error", "main:17", "main:18"),
+        ),
+    )
+    tool.decide("ron", "m4:hidden_error", "main:13", None, "The error is in the output")
+    gold = tool.store.gold("lc")
+    assert gold[("m4:hidden_error", "main:13")].value is None
+    assert ("m4:hidden_error", "main:17") not in gold  # still to decide
+
+    tool.convert(old=False)
+    store, rows = tool.store, tool.rows()
+    changes = plan(store, "lc", rows, LATER)
+    assert [(m.rater, m.field, m.ref, m.to) for m in changes.moves] == [
+        ("ben", "m4:hidden_error", "main:17", "main:13")
+    ]
+    assert [(field, ref) for field, ref, why in changes.gold if why == RUN] == [
+        ("m4:hidden_error", "main:13")
+    ]
+    assert apply(store, "lc", rows, LATER) == changes
+    # Both raters flag it in the one run now, alike: agreed, where the decision said none.
+    kept = store.gold("lc")[("m4:hidden_error", "main:13")]
+    assert kept.decided_by == AGREED and kept.value["visible"] is True
+    assert ("m4:hidden_error", "main:13") not in {
+        (d.field, d.ref) for d in tool.labeling().pass2_undecided()
+    }
+    assert plan(store, "lc", rows, LATER).changes == 0
+
+    # A decision on the run that is gone reopens the run it joins too, flag or no flag there.
+    again = Tool(tool.root / "again")
+    _both_label_the_old_session(again, flags=(("ana", "m4:hidden_error", "main:17", "main:18"),))
+    again.decide("ron", "m4:hidden_error", "main:17", None, "The error is in the output")
+    again.convert(old=False)
+    changes = apply(again.store, "lc", again.rows(), LATER)
+    assert [(field, ref) for field, ref, why in changes.gold if why == RUN] == [
+        ("m4:hidden_error", "main:17")
+    ]
+    assert ("m4:hidden_error", "main:13") in {
+        (d.field, d.ref) for d in again.labeling().pass2_undecided()
+    }
+
+
+def test_a_page_from_before_the_conversion_is_told_to_reload(tool):
+    """#107 review. The episode at main:3 keeps its delivery and gets another response, the
+    human's question in place of /context. A page loaded before that can't decide on it, and
+    a rater's can't answer it: they would be about the response it had."""
+    _both_label_the_old_session(tool)
+    compared = tool.labeling().boundaries().token  # what the page comparing pass 2 sends
+    tool.convert(old=False)
+    apply(tool.store, "lc", tool.rows(), LATER)
+    now = tool.labeling().boundaries()
+    assert now.deliveries == (3, 8, 15, 19) and now.token != compared  # the same deliveries
+    decision = {"field": "m1", "ref": "main:3", "reason": "As the page showed it"}
+    res = tool.post("ron", "/agree/lc", value="moved_on", basis=compared, **decision)
+    assert res.status_code == 409 and res.headers["x-reload"] == "1"
+    assert "episodes changed since this page loaded" in res.json()["detail"]
+    assert ("m1", "main:3") not in tool.store.gold("lc")
+    res = tool.post("ron", "/agree/lc", value="substantive", basis=now.token, **decision)
+    assert res.status_code == 200 and tool.store.gold("lc")[("m1", "main:3")].value == "substantive"
+
+    # A rater still in pass 2, on a page from before.
+    other = Tool(tool.root / "other")
+    other.take("ana", "ben")
+    other.finish("ana", 1), other.finish("ben", 1)
+    mine = other.labeling().boundaries("ana").token
+    other.convert(old=False)
+    apply(other.store, "lc", other.rows(), LATER)
+    answer = {"field": "m1", "ref": "main:3", "value": "moved_on"}
+    res = other.post("ana", "/label/lc", basis=mine, **answer)
+    assert res.status_code == 409 and res.headers["x-reload"] == "1"
+    assert ("m1", "main:3") not in other.store.labels("lc", "ana")
+    res = other.post("ana", "/label/lc", basis=other.labeling().boundaries("ana").token, **answer)
+    assert res.status_code == 200 and ("m1", "main:3") in other.store.labels("lc", "ana")
