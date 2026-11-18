@@ -3,7 +3,8 @@
 The Claude Code converter run over the whole pinned SWE-chat release (revision
 `f66cca95b14caaa4177f7ed5eaa424608dadcffa`), reconciled against the parquet proxy and
 Transluce's runs, as spec §3 asks. Counts only. Converter version
-`comprehension-analysis/claude-code-v2`, run on 2026-10-26; population figures follow the
+`comprehension-analysis/claude-code-v3`: the 2026-10-29 run of v2 with local slash commands
+taken out of the human turns (#98), which is all v3 changes. Population figures follow the
 PI's Oct 23 rule, and human turns include the human's input inside tool results (#92).
 
 Reproduce with:
@@ -20,17 +21,20 @@ differences.
 ## Summary
 
 - The release has 5,851 sessions. 4,922 have a Claude Code log, and all 4,922 convert.
-- **4,862 sessions are in the study population**: a human gave input and the agent answered.
-  That includes 734 where the human gave a task and left after the agent's work, whose last
+- **4,860 sessions are in the study population**: a human gave input and the agent answered.
+  That includes 808 where the human gave a task and left after the agent's work, whose last
   delivery's M1 response is none.
+- 4,586 local slash commands (`/context`, `/clear`, `/exit` …), in 1,958 sessions, are not
+  human turns (#98). 74 sessions whose only later input was one now end without a human turn
+  after the agent acted, and 2 whose only input was local commands leave the population.
 - 2,633 human turns, in 845 sessions, reach the log inside tool results: answers to the
   agent's questions, feedback typed when declining a permission prompt, plan approvals, and
   messages typed while a tool ran. Another 1,574 rows, in 932 sessions, are human actions
   without words, which are not turns (#92).
-- The parquet proxy has 3,857 sessions, and 3,839 of them are in the population. Most of the
+- The parquet proxy has 3,857 sessions, and 3,838 of them are in the population. Most of the
   difference is the proxy's two-prompt minimum and SWE-chat's agent labels.
-- Transluce has 4,845 Claude Code runs, and every one has a converted session here. 4,785 of
-  our 4,862 are among them; the 77 missing are almost all Claude Code logs SWE-chat labels as
+- Transluce has 4,845 Claude Code runs, and every one has a converted session here. 4,783 of
+  our 4,860 are among them; the 77 missing are almost all Claude Code logs SWE-chat labels as
   another agent.
 - 72 sessions in the population render to more than 800,000 tokens.
 
@@ -75,29 +79,30 @@ run failed on 23 of them, all fixed:
 
 ## Study population
 
-**4,862 sessions are in the study population** (session field `in_population`): at least one
+**4,860 sessions are in the study population** (session field `in_population`): at least one
 human turn and at least one agent message that isn't `<synthetic>`. PI decision, Oct 23: a
 session where the human says "do X" and exits belongs in it. The human presumably used the
 work without much review, though the log can't show that; its last delivery's M1 response is
 none, and it scores zero for M2, M3 and M4.
 
-- 4,076 have a human turn after the first agent action.
-- 734 end without one: the human gave a task and left after the agent acted.
+- 4,000 have a human turn after the first agent action.
+- 808 end without one: the human gave a task and left after the agent acted.
 - 52 have no agent action: the agent answered in text only.
 
-They hold 43,591 human turns: 32,525 prompts, 7,055 slash commands, 1,624 answers to the
+They hold 39,002 human turns: 32,525 prompts, 2,466 prompt commands, 1,624 answers to the
 agent's questions, 1,267 plan approvals (882 that start a session, 380 in the session and 5 of
 plans the human edited first), 521 rejections with feedback, 347 `!` commands and 252 messages
 typed while the agent worked. They also hold 1,574 human actions: 1,435 plain rejections, 86
 "Chat about this" choices and 53 empty answers.
 
-60 converted sessions are outside the population: 49 with no human turn at all (47 agent-team
-members driven only by other agents, 2 holding Conductor instructions alone) and 11 where the
-agent never answered.
+62 converted sessions are outside the population: 51 with no human turn at all (47 agent-team
+members driven only by other agents, 2 holding Conductor instructions alone, 2 whose only
+input was local slash commands) and 11 where the agent never answered.
 
 Who counts as the human decides the population. Checking the full release turned up two
-classification errors, the PI settled two questions (Oct 22), and the PI's review of the
-calibration shortlist found human input inside tool results (#92):
+classification errors, the PI settled two questions (Oct 22), the PI's review of the
+calibration shortlist found human input inside tool results (#92), and reviewing the
+calibration candidates turned up local slash commands proposed as move-ons (#98):
 
 - **Conductor prompts are human turns.** Conductor (a Mac app that runs several Claude Code
   agents) writes its `<system_instruction>` block at the start of the human's own message, in
@@ -140,28 +145,39 @@ calibration shortlist found human input inside tool results (#92):
   The 47 questions that failed and the one the human cancelled carry no input and stay tool
   results. Subagent transcripts hold 6 more answers (to Conductor's question tool), which stay
   out like every subagent row.
+- **Local slash commands are not human turns** (#98; PI decision, Oct 27). A slash command is
+  a human turn only if it expands into instructions for the agent: 2,466 prompt commands
+  (`/commit`, custom and plugin commands). The 4,586 local commands, in 1,958 sessions, run
+  inside Claude Code and give the agent no work; they keep their own kind, `local_command`.
+  Over all converted sessions `/context` alone is 2,623 of them, then `/clear` (957), `/exit`
+  (384), `/model` (149), `/plugin` (106), `/compact` (92), `/login` (67) and `/plan` (32), with
+  32 more names. The converter tells the two apart by what follows: a prompt command's
+  expanded text comes right after it, while after a local command come its output, the next
+  message or nothing (docs/intermediate-format.md). 74 sessions whose only later input was a
+  local command now end without a human turn after the agent acted, and 2 whose only input
+  was local commands leave the population.
 
 ## Against the parquet proxy
 
 The proxy is sessions labelled Claude Code with a `prompt_count` of 2 or more: 3,857
-sessions, 3,839 of them in the population.
+sessions, 3,838 of them in the population.
 
-**18 are in the proxy only:**
+**19 are in the proxy only:**
 
 - 4 have no Claude Code log (two stripped exports, the file holding only a PR link, and the
   session without a transcript).
-- 12 have no human turn (agent-team members or Conductor instructions alone); `prompt_count`
-  appears to count their injected messages as prompts.
+- 13 have no human turn (agent-team members, Conductor instructions or local slash commands
+  alone); `prompt_count` appears to count their injected messages and commands as prompts.
 - 2 have no agent answer.
 
-**1,023 are in the population only:**
+**1,022 are in the population only:**
 
 - 76 carry another agent label (49 "unknown", 24 "Agent", 3 "Gemini CLI").
-- 947 are labelled Claude Code with a `prompt_count` of 0 (81) or 1 (866). 592 of them are
-  single tasks the human left after the agent's answer (552 after agent actions, 40 after a
-  text answer), which the proxy's two-prompt minimum leaves out by design. The other 355 have
+- 946 are labelled Claude Code with a `prompt_count` of 0 (81) or 1 (865). 648 of them are
+  single tasks the human left after the agent's answer (608 after agent actions, 40 after a
+  text answer), which the proxy's two-prompt minimum leaves out by design. The other 298 have
   human turns after the first agent action that `prompt_count` misses: it appears not to count
-  slash commands or input given through tool results, and to undercount prompts in some
+  prompt commands or input given through tool results, and to undercount prompts in some
   sessions; the release doesn't document how it is computed.
 
 ## Against Transluce's runs
@@ -171,16 +187,16 @@ SWE-chat labels Claude Code except 7: six with no usable Claude Code log (above)
 long session in the population whose log has a damaged line. Every one of the 4,845 has a
 converted session here.
 
-- 4,785 of our 4,862 sessions in the population have a Transluce run.
+- 4,783 of our 4,860 sessions in the population have a Transluce run.
 - 77 have none: 76 carry another agent label (49 "unknown", 24 "Agent", 3 "Gemini CLI") and
   one is the session above.
-- 60 Transluce runs are outside the population: the 49 sessions with no human turn and the 11
+- 62 Transluce runs are outside the population: the 51 sessions with no human turn and the 11
   where the agent never answered. They stay converted and in Docent for the replication.
 
 ## Rendered size (the 800k-token frame cut)
 
 72 sessions in the population render to more than 800,000 tokens, 44 of them over 1M; the
-median is 55,635. Sizes are of the Docent run as rendered for a judge (metadata hidden), in
+median is 55,658. Sizes are of the Docent run as rendered for a judge (metadata hidden), in
 `o200k_base` tokens; a judge's own tokenizer may count somewhat differently.
 
 ## Raw-data quirks

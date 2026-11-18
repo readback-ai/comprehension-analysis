@@ -21,7 +21,7 @@ from docent.data_models.chat import (
     UserMessage,
 )
 
-CONVERTER_VERSION = "comprehension-analysis/claude-code-v2"
+CONVERTER_VERSION = "comprehension-analysis/claude-code-v3"  # v3: local commands (#98)
 
 
 def agent_run(

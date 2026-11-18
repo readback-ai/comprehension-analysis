@@ -13,6 +13,12 @@ transcript file, so the rules below can be tested on small fixtures:
   summaries, task notifications, Conductor instructions) are not. Conductor writes its
   instructions at the start of the human's own message, so text typed after them is still a
   human turn.
+- A slash command is a human turn only if it is a prompt command, one that expands into
+  instructions for the agent (`/commit`, a custom or plugin command). A local command
+  (`/context`, `/model`, `/clear`, `/compact`, `/exit` …) runs inside Claude Code and gives
+  the agent no work: it is kept as `local_command`, not a human turn (PI decision, Oct 27,
+  #98). They are told apart by what follows, not by name, since plugins add their own:
+  a prompt command's expanded text comes right after it.
 - Tool results are not human turns, except the ones where the human gave explicit feedback
   or approval (spec §3, revised Oct 26, #92): answers to the agent's questions
   (AskUserQuestion, or Conductor's question tool), feedback the human typed when declining a
@@ -66,7 +72,8 @@ TOOL_RESULT_NOTICES = frozenset({"Tool loaded."})
 
 # Kinds that count as human turns: typed by the human, answers and feedback the human gave
 # through a tool result, or (plan_approval) a plan the human approved. The rest are injected
-# or not the human's.
+# or not the human's. A slash command starts as `slash_command` and becomes `local_command`,
+# not a turn, once the transcript shows nothing expanded it (mark_local_commands).
 HUMAN_TURN_KINDS = frozenset(
     {
         "prompt",
@@ -270,6 +277,31 @@ def classify_tool_result(text: str, tool_name: str | None) -> str:
     return "tool_result"
 
 
+def mark_local_commands(rows: list[dict]) -> None:
+    """Make each slash command that nothing expanded a `local_command`, not a human turn (#98).
+
+    `rows` is one transcript's rows in order. A prompt command (`/commit`, a custom or plugin
+    command) is followed at once by its expanded text: a meta entry, `skill_body` or
+    `injected`. A local command runs inside Claude Code and gives the agent no work, so
+    something else follows: its output, the caveat before the next local command, the next
+    message (the agent's reply already under way, for a `/context` run mid-task), or nothing.
+    On the pinned release this misreads 3 of 7,060 slash commands (docs/intermediate-format.md).
+    """
+    for i, row in enumerate(rows):
+        following = rows[i + 1] if i + 1 < len(rows) else None
+        if row["kind"] == "slash_command" and not (following and _expands(following)):
+            row["kind"] = "local_command"
+            row["is_human_turn"] = False
+
+
+def _expands(row: dict) -> bool:
+    """Whether the row is a slash command's expanded text."""
+    if row["kind"] == "skill_body":
+        return True
+    caveat = (row["text"] or "").lstrip().startswith("<local-command-caveat>")
+    return row["kind"] == "injected" and not caveat
+
+
 def session_rows(records: list[tuple[int, dict[str, Any]]]) -> tuple[list[dict], Counter]:
     """Rows for every transcript in a session, plus counts of records left out and quirks.
 
@@ -365,12 +397,13 @@ class _Transcript:
         return True
 
     def finish(self, parent_model: str | None) -> list[dict]:
-        """Number the rows and attribute models (spec §10).
+        """Mark local commands (#98), number the rows and attribute models (spec §10).
 
         An assistant row takes its own model; any other row takes the nearest earlier real
         model in this transcript. A subagent's rows before its first real model (its prompt)
         take the model of the main-loop row that launched it.
         """
+        mark_local_commands(self.rows)
         last_real = parent_model
         for position, row in enumerate(self.rows):
             row["position"] = position
