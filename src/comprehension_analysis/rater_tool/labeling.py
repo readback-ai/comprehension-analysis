@@ -126,9 +126,10 @@ class Boundaries:
 
     @property
     def token(self) -> str:
-        """Names the deliveries. A labeling page sends it back with each pass 2 answer: one
-        loaded before a boundary changed is told to reload, so it can't save an answer to a
-        question that has changed since."""
+        """Names the deliveries. A labeling page sends it back with each pass 2 answer, and
+        the page that compares pass 2 with each decision: one loaded before a boundary
+        changed is told to reload, so it can't save an answer to a question that has changed
+        since, or a decision on an episode that has."""
         listed = ",".join(str(position) for position in self.deliveries)
         return hashlib.sha256(listed.encode()).hexdigest()[:12]
 

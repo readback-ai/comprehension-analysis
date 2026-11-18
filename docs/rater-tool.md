@@ -189,6 +189,9 @@ who hasn't may still label it.
   - Gold values on that episode, agreed or decided, are dropped and decided again. Answers
     about one message that is still a delivery stay, as do human turns and misbehavior
     flags. A move-on changes no pass 2 question.
+  - A page comparing pass 2 that was loaded before the change still shows the episode as it
+    was. A decision saved from it is refused, and the page offers to reload: decide on what
+    it shows then.
 - Its pass 2 is compared once two raters have finished it, across everyone who has. A unit is
   listed unless all of them gave the same value. A rater who finishes later joins: a value
   the earlier raters agreed on that the later one didn't give becomes a difference to decide,

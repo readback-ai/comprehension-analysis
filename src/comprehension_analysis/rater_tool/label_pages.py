@@ -835,8 +835,15 @@ def agree_page(
 
     `pass2` is whether the reader may see pass 2 compared (on a calibration session, only
     once they have finished it themselves). `boundaries` asks for the boundaries once pass 2
-    is compared too."""
+    is compared too.
+
+    The page that compares pass 2 sends back which deliveries it is built on with each
+    decision (`basis`, as a labeling page does): a calibration session's boundaries can still
+    change, and a decision from a page loaded before that is refused."""
     sid = labeling.session_id
+    # Read before anything the page shows: if a boundary changes while the page is put
+    # together, its decisions are refused for a reload, not taken on what it didn't show.
+    basis = labeling.boundaries().token
     gold = labeling.store.gold(sid)
     calibration = labeling.calibration()
     agreed = labeling.boundaries_agreed()
@@ -849,6 +856,7 @@ def agree_page(
     )
     changed: list[str] = []
     if not compared2 or boundaries:
+        basis = None  # a boundary is decided on its own message, whatever the others are
         if compared2:
             switch = f" · <a href='/agree/{escape(sid)}'>Pass 2</a>"
         names = rater_names(sid, labeling.pass1_raters(), blind)
@@ -989,6 +997,7 @@ def agree_page(
             "without": unfinished,
             # Said before a boundary decision that drops pass 2 answers; it takes a second click.
             "confirm": confirm,
+            "basis": basis,
         }
     )
     return document(f"Adjudicate {sid}", LABEL_STYLE + view + state, AGREE_SCRIPT)
@@ -1581,8 +1590,11 @@ document.addEventListener('click', async event => {
     return;
   }
   disarm(save);
-  const res = await post(S.post, {field: box.dataset.field, ref: box.dataset.ref,
-    value: JSON.parse(picked.dataset.value), reason});
+  // `basis`: the boundaries this page compares pass 2 on, so the server can refuse a
+  // decision from a page loaded before one of them changed.
+  const body = {field: box.dataset.field, ref: box.dataset.ref,
+    value: JSON.parse(picked.dataset.value), reason};
+  const res = await post(S.post, S.basis ? {...body, basis: S.basis} : body);
   if (!res.ok) return failed(res);
   const data = await res.json();
   // A decision can make a dependent field apply (or stop applying): show the new list.

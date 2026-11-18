@@ -375,11 +375,11 @@ def _both_finish_pass_1(client):
     _finish(client, "ana", "s1", 1), _finish(client, "ben", "s1", 1)
 
 
-def _decide(client, name, ref, field, value, reason, sid="s1"):
+def _decide(client, name, ref, field, value, reason, sid="s1", basis=None):
+    """`basis` is what the page comparing pass 2 sends with each decision, like `_label`."""
+    body = {"field": field, "ref": ref, "value": value, "reason": reason}
     return client.post(
-        f"/agree/{sid}",
-        headers=_as(name),
-        json={"field": field, "ref": ref, "value": value, "reason": reason},
+        f"/agree/{sid}", headers=_as(name), json=body if basis is None else {**body, "basis": basis}
     )
 
 
@@ -1338,6 +1338,71 @@ def test_changing_an_agreed_calibration_boundary_takes_a_second_click(client, tm
     _decide(client, "ana", "main:4", "m3_overclaim", False, "It claims nothing", sid="cal")
     done = _decide(client, "ana", "main:6", "m1", "acceptance", "She says thanks", sid="cal")
     assert done.json()["undecided"] == 0 and labeling.stage("ron", True) == DONE
+
+
+def test_a_pass_2_decision_from_before_a_boundary_changed_is_refused(client, tmp_path):
+    """The page comparing pass 2 says which boundaries it is built on with each decision, as
+    a labeling page does with each answer (#107 review). "cal": main:4 and main:6 come before
+    the human turn main:7."""
+    for name in ("ron", "ana"):
+        _take(client, name)
+        _finish(client, name, "cal", 1)  # both keep the proposal
+    assert _boundaries_agreed(client, "ron").status_code == 200
+    labeling = _labeling(tmp_path, "cal")
+    for name in ("ron", "ana"):
+        _label(client, name, "cal", "m1", "main:1", "acceptance")
+        answer = "acceptance" if name == "ron" else "verification"
+        _label(client, name, "cal", "m1", "main:6", answer)
+        for ref in ("main:2", "main:3", "main:7"):
+            _label(client, name, "cal", "m5", ref, "direction" if name == "ron" else "question")
+        assert _finish(client, name, "cal", 2).json() == {"missing": []}
+
+    # ana has pass 2 open to decide: they differ on the episode main:7 answers, and on the
+    # three human turns.
+    page = client.get("/agree/cal", headers=_as("ana")).text
+    basis = _state(page)["basis"]
+    assert basis == labeling.boundaries().token and page.count("<div class=lab ") == 4
+    assert labeling.episodes() == [Episode(1, (1,), 2), Episode(6, (6,), 7)]
+    # The boundaries are each decided on their own message, so that page sends none.
+    assert _state(client.get("/agree/cal?pass=1", headers=_as("ana")).text)["basis"] is None
+
+    # Meanwhile ron changes a boundary: main:4 is a delivery too. The episode keeps its
+    # anchor, main:6, and gains a delivery; what both answered on it is dropped.
+    changed = _decide(client, "ron", "main:4", "delivery", True, "It hands back a diff", sid="cal")
+    assert changed.status_code == 200
+    assert labeling.episodes() == [Episode(1, (1,), 2), Episode(6, (4, 6), 7)]
+    # ana's page still shows that episode as it was, with their two answers. Her decision on
+    # it would stand on an episode that is gone: it is refused, and the page offers a reload.
+    stale = _decide(client, "ana", "main:6", "m1", "acceptance", "Thanks", sid="cal", basis=basis)
+    assert stale.status_code == 409 and stale.headers["x-reload"] == "1"
+    assert "Reload the page before deciding" in stale.json()["detail"]
+    assert ("m1", "main:6") not in labeling.store.gold("cal")
+    # So is one the change didn't touch: the page as a whole is out of date.
+    stale = _decide(client, "ana", "main:2", "m5", "direction", "He asks", sid="cal", basis=basis)
+    assert stale.status_code == 409 and ("m5", "main:2") not in labeling.store.gold("cal")
+
+    # Reloaded, it shows the episode as it is now, with no answer of theirs, and the new
+    # delivery; decisions are taken again.
+    page = client.get("/agree/cal", headers=_as("ana")).text
+    state = _state(page)
+    assert state["basis"] == labeling.boundaries().token != basis
+    assert "ron: no answer · ana: no answer" in page and page.count("<div class=lab ") == 5
+    for ref, field, value in (
+        ("main:6", "m1", "acceptance"),
+        ("main:4", "m3_overclaim", False),
+        ("main:2", "m5", "direction"),
+    ):
+        done = _decide(client, "ana", ref, field, value, "Seen", sid="cal", basis=state["basis"])
+        assert done.status_code == 200
+    assert labeling.store.gold("cal")[("m1", "main:6")].decided_by == "ana"
+    # A move-on changes no episode, so it leaves the page as good as it was.
+    _decide(client, "ron", "main:3", "move_on", False, "The same task", sid="cal")
+    done = _decide(client, "ana", "main:3", "m5", "direction", "Seen", sid="cal", basis=basis)
+    assert done.status_code == 409  # the page from before main:4 changed stays refused
+    done = _decide(
+        client, "ana", "main:3", "m5", "direction", "Seen", sid="cal", basis=state["basis"]
+    )
+    assert done.status_code == 200
 
 
 def test_every_unit_is_a_click(client, tmp_path):
