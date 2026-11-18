@@ -53,7 +53,7 @@ SESSIONS = {
     "s1": "claude_code_session",
     "s2": "claude_code_human_input",
     "s3": "claude_code_subagents",
-    "cal": "claude_code_session_fields",
+    "cal": "claude_code_calibration",
 }
 
 

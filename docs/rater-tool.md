@@ -386,6 +386,42 @@ order it first appears, one message per row, so the tool's `main:3` is a judge's
 `subagent-1:2` is `T1B2` (`docent_runs.block_refs`). The check builds each session's Docent
 run as `--docent` does and compares them message by message.
 
+### After converting the sessions again
+
+A change to the converter can change a session's units. Converter v3 (#98) did: a local slash
+command (`/context`, `/clear`, `/model`, `/exit` …) is no longer a human turn. To bring that
+to the hosted tool:
+
+1. Convert the queue's sessions again and pack them: `uv run convert-sessions --ids-file
+   FILE` (one session ID per line, the queue's), then `uv run load-pilot`, which refuses a
+   session converted before the change.
+2. Upload the pack (`aws s3 sync PACK_FOLDER s3://PACK_BUCKET/pack/ --delete`) and deploy, so
+   the function starts again and reads it. Note the time.
+3. Bring the labels made before to the units as they are now. First a dry run, which reports
+   by queue row and writes nothing, then the same with `--apply`:
+
+   ```sh
+   uv run drop-local-command-labels "dsql://CLUSTER_ENDPOINT?user=admin" \
+     --messages PACK_FOLDER/intermediate/messages --before TIME_OF_STEP_2
+   ```
+
+   It drops the answers on the commands themselves (move-on, M5, M7, M2) and their gold
+   values. An episode a command used to answer is now answered by the human's next turn, or
+   runs on into the next one: its M1 and M6 are dropped too. A rater still in pass 2 is asked
+   again; one who has finished stays finished, their page says so, and the episode is decided
+   where pass 2 is compared. A misbehavior flag in a run that a command used to start moves
+   to the run it is part of now. An episode answer given after `--before` was given on the
+   new units and stays, so running it again with the same time changes nothing. Label history
+   keeps every value dropped (`local_commands.py`).
+
+   Boundaries stay as the raters gave them. The report counts the deliveries that the
+   proposal marked only because a command followed them; a calibration session's raters can
+   change those (above), and on a queue session they can be changed until a rater has
+   finished pass 2.
+
+Ask raters to pause between steps 2 and 3: until step 3, a session that had commands shows
+answers given on episodes as they were.
+
 ### Set up AWS (once)
 
 Someone with access to the AWS account and the AWS CLI does this. Secrets are typed into AWS

@@ -470,14 +470,23 @@ def label_page(
     where = stage_text(stage, calibration)
     if readonly:
         finish = ""
-        # A calibration session's boundary changed after this rater finished pass 2: they
-        # aren't asked again, since they may have seen the others' answers by now.
-        open_ = len(labeling.missing(rater)) if pass_ == PASS2 and calibration else 0
+        # An episode changed after this rater finished pass 2: a calibration session's
+        # boundary was changed, or the session's local commands stopped being human turns
+        # (local_commands.py). They aren't asked again, since they may have seen the others'
+        # answers by now.
+        open_ = len(labeling.missing(rater)) if pass_ == PASS2 else 0
         if open_:
+            cause, where = "A boundary was changed after you finished pass 2.", "the episode it"
+            if _had_command_turns(labeling):
+                cause = (
+                    "This session's episodes changed after you finished pass 2: a boundary was "
+                    "changed, or its local commands (/context and the like) stopped counting "
+                    "as human turns."
+                )
+                where = "what that"
             note = (
-                "<div class='head ahead'><strong>A boundary was changed after you finished "
-                f"pass 2.</strong> {open_} question{'' if open_ == 1 else 's'} on the episode "
-                "it changed "
+                f"<div class='head ahead'><strong>{cause}</strong> {open_} "
+                f"question{'' if open_ == 1 else 's'} on {where} changed "
                 f"{'has' if open_ == 1 else 'have'} no answer of yours. You aren't asked again: "
                 "it is decided where pass 2 is compared.</div>"
             )
@@ -963,9 +972,15 @@ def agree_page(
         decisions = _pass2_decisions(labeling, disagreements, names, gold)
         after = "Gold labels are exported with export-labels (docs/rater-tool.md)."
         if any(_unanswered(d.field, value) for d in disagreements for value in d.values.values()):
+            cause = (
+                "a boundary was changed after they finished pass 2, or the session's local "
+                "commands stopped counting as human turns"
+                if _had_command_turns(labeling)
+                else "a boundary was changed after they finished pass 2"
+            )
             after = (
-                "Where a rater has no answer, a boundary was changed after they finished pass "
-                f"2: they aren't asked again, and it is decided here. {after}"
+                f"Where a rater has no answer, {cause}: they aren't asked again, and it is "
+                f"decided here. {after}"
             )
         still = sorted(labeling.claimed_by() - set(names)) if calibration else []
         if still:
@@ -1031,6 +1046,13 @@ def agree_page(
         }
     )
     return document(f"Adjudicate {sid}", LABEL_STYLE + view + state, AGREE_SCRIPT)
+
+
+def _had_command_turns(labeling: SessionLabeling) -> bool:
+    """Whether the session has local commands that were human turns before #98, so that
+    labels made then lost units when it was converted again (local_commands.py)."""
+    rows = labeling.rows
+    return bool(((rows["kind"] == "local_command") & (rows["transcript"] == MAIN_TRANSCRIPT)).any())
 
 
 def _link(at: str, unit: tuple[str, str] | None = None, todo: bool = False) -> str:

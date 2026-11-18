@@ -368,6 +368,13 @@ class SessionLabeling:
         if self.boundaries_agreed():
             self.store.open_pass2(self.session_id)
 
+    def units_changed(self) -> None:
+        """Bring the session up to date after labels on units it no longer has were dropped
+        (local_commands.py): if its raters differed only there, its boundaries are agreed
+        now, and what the compared raters agree on in pass 2 becomes gold."""
+        self._open_pass2_if_agreed()
+        self.settle()
+
     @staticmethod
     def _voided(
         before: Boundaries, after: Boundaries

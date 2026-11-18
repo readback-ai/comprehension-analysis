@@ -3,7 +3,8 @@ as raters and judges will see it, then pack the files a hosted copy of the tool 
 
 A session passes when:
 
-- it was converted by the current converter (its messages have `is_human_action`, #92);
+- it was converted by the current converter: its messages have `is_human_action` (#92), and
+  no local slash command is still a human turn (#98);
 - its message references are the judge collection's: `--docent` uploads each transcript in
   the order it first appears, the main one first, one message per row in position order, so
   the rater tool's `transcript:position` is Docent's `T<i>B<position>` only if every
@@ -31,7 +32,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from comprehension_analysis.claude_code import MAIN_TRANSCRIPT
+from comprehension_analysis.claude_code import MAIN_TRANSCRIPT, mark_local_commands
 from comprehension_analysis.config import load_settings
 from comprehension_analysis.rater_tool.rating_queue import QUEUE_FILE
 from comprehension_analysis.rater_tool.units import ref, session_units
@@ -49,11 +50,32 @@ class Checked:
     problems: list[str]  # "row N: what's wrong", in queue order
 
 
+def before_local_commands(rows: pd.DataFrame) -> bool:
+    """Whether the session was converted before local commands stopped being human turns
+    (#98): a slash command that nothing expanded is still one."""
+    for _, group in rows.groupby("transcript", sort=False):
+        ordered = [
+            {
+                "kind": row.kind,
+                "text": row.text if isinstance(row.text, str) else "",
+                "is_human_turn": bool(row.is_human_turn),
+            }
+            for row in group.sort_values("position").itertuples()
+        ]
+        kinds = [row["kind"] for row in ordered]
+        mark_local_commands(ordered)
+        if kinds != [row["kind"] for row in ordered]:
+            return True
+    return False
+
+
 def session_problems(session_id: str, rows: pd.DataFrame) -> list[str]:
     """What keeps a converted session from opening in the tool with the judge's references."""
     missing = [column for column in CURRENT_COLUMNS if column not in rows.columns]
     if missing:
         return ["converted by an older converter (no human actions): convert it again"]
+    if before_local_commands(rows):
+        return ["converted before local commands stopped being human turns: convert it again"]
     problems = []
     names = list(dict.fromkeys(rows["transcript"]))
     if not names or names[0] != MAIN_TRANSCRIPT:

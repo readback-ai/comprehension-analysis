@@ -29,7 +29,7 @@ from comprehension_analysis.rater_tool.rating_queue import load_queue
 pgserver = pytest.importorskip("pgserver")
 
 FIXTURES = Path(__file__).parent / "fixtures"
-SESSIONS = {"s1": "claude_code_session", "cal": "claude_code_session_fields"}
+SESSIONS = {"s1": "claude_code_session", "cal": "claude_code_calibration"}
 
 
 @pytest.fixture(scope="module")
