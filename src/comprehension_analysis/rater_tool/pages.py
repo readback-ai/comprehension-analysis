@@ -294,6 +294,7 @@ def session_summary(rows: pd.DataFrame) -> str:
 KIND_WORDS = {
     "prompt": "typed",
     "slash_command": "ran a slash command",
+    "local_command": "ran a local command",
     "bash_input": "ran a shell command",
     "queued_prompt": "typed while the agent worked",
     "plan_approval": "approved the plan",
@@ -418,6 +419,10 @@ class _Renderer:
             inner = f"<div class=text>{escape(text)}</div>"
         elif row["kind"] == "subagent_prompt":
             css = "agent"
+            inner = f"<div class=text>{escape(text)}</div>"
+        elif row["kind"] == "local_command":
+            # The human ran it, but it gave the agent no work, so it isn't a turn (#98).
+            css = "action"
             inner = f"<div class=text>{escape(text)}</div>"
         else:
             css = "injected"
