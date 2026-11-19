@@ -24,6 +24,7 @@ export-transluce = "comprehension_analysis.transluce_export:main"
 cluster-split = "comprehension_analysis.cluster_split:main"
 calibration-shortlist = "comprehension_analysis.calibration_shortlist:main"
 pilot-draw = "comprehension_analysis.pilot_draw:main"
+score-judge = "comprehension_analysis.judge_scoring:main"
 
 [dependency-groups]
 dev = [
