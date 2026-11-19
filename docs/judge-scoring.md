@@ -15,10 +15,10 @@ It reads three things and calls no model:
   give each session's units: its agent messages, human turns and agent-action runs, and the
   mechanical proposal.
 
-This is the statistics half of the judge harness. The runner that calls a judge through
-Docent and writes a run's tables is the other half; it waits for the Docent check (#109) and
-the judge output schemas (#111). Until it exists, a run's tables can be written by hand or by
-a script, which is how the tests do it.
+This is the statistics half of the judge harness. The other half is the runner.
+`comprehension_analysis.judge_readings` ([judge-readings.md](judge-readings.md)) already says
+what each reading returns and turns a judge's answers into a run's tables; the part that
+calls the judge through Docent waits for the Docent check (#109).
 
 ## A judge run's tables
 
