@@ -35,6 +35,7 @@ rater-tool-server = "comprehension_analysis.rater_tool.server:main"
 rater-tool-check-db = "comprehension_analysis.rater_tool.db_check:main"
 rater-tool-db-setup = "comprehension_analysis.rater_tool.db_setup:main"
 drop-local-command-labels = "comprehension_analysis.rater_tool.local_commands:main"
+score-judge = "comprehension_analysis.judge_scoring:main"
 
 [dependency-groups]
 dev = [
