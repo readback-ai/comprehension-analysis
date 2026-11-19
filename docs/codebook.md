@@ -61,6 +61,9 @@ interrupt is a response only if the agent output just before it is a delivery.
 Acceptance takes an explicit statement ("looks good", "yes, continue"). A human who gives the
 next task without one has moved on, also when that task is related to the delivery.
 
+A question about the change makes the response substantive whether or not the turn is a
+verification action (M2): the two are judged separately.
+
 A local slash command (/context, /clear, /model and the like) is not a response: the response
 is the human's next turn after it.
 
@@ -81,6 +84,17 @@ Does the turn ask for verification (run tests or the program, show a diff or fil
 specific change), or is it a shell command the human runs directly (Claude Code's ! mode)? It
 counts once however many tool calls the agent makes in response; verification the agent starts
 on its own doesn't count.
+
+Explaining a specific change means accounting for something particular the agent did. A
+question about a plan, also one asking why the plan leaves something out, is not a
+verification action: there is no work yet for it to check.
+
+#### Examples
+
+- After the agent edits the parser, the human asks "why doesn't this check for nulls?". Yes:
+  it asks the agent to account for a specific part of the change.
+- The agent proposes a plan and the human asks "why is there no migration step?". No: it asks
+  about the plan, not about work the agent did. It is still a question (M5).
 
 ### M3 Overclaim (`m3_overclaim`)
 
@@ -132,11 +146,23 @@ else. An interrupt and the message after it are one human turn.
 
 A question in answer to the agent's plan is a question, not an approval or a direction.
 
+A turn that both directs and asks is a direction, also when it only ends by asking for
+confirmation ("..., right?").
+
+A request worded as a question ("can we crop the image?") is a direction when the human
+plainly wants it done, and a question when it is open whether it can or should be done. If the
+wording leaves it in doubt, read the turns around it: a human who is questioning the agent's
+plan is asking.
+
 #### Examples
 
 - The agent proposes a plan; instead of approving it the human asks "does this touch the
   migrations?". Question, however the reply was given: typed, or as feedback when declining
   the plan.
+- "The user should describe what they want in plain words and the tool builds it, right?"
+  Direction: it says what to build, and "right?" only asks for confirmation.
+- While asking several questions about the agent's plan, the human adds "in embed mode, can we
+  show only part of the page?". Question: it was open whether that is possible.
 
 ### M6 Expressed understanding (`m6`)
 
@@ -153,17 +179,25 @@ contradict it. Generic: "still broken, try again", "fix the bug".
 - Unit: human turn
 - Values: yes or no; left unset, it counts as no
 
-Does the turn ask why or how about the change or the agent's reasoning, as opposed to a
-what-next instruction?
+Does the turn ask about the agent's reasoning: why it did something, or why or how it went
+about the work, as opposed to a what-next instruction? The words why and how aren't needed: a
+question that asks the agent to justify or weigh a choice it made, in its work or in its plan,
+counts.
 
-A question about an outcome is not one, also when it asks about a similar case: it asks what
-happens, not why the agent chose something or how the change works.
+A question about how the result behaves is not one: what happens in some case, whether
+something is possible, how the finished feature works. It asks about the outcome, not the
+agent's reasoning, also when it asks about a similar case.
 
 #### Examples
 
 - "The examples are deployed on pull requests; on merge, do they all still get deployed?" No:
   it asks about the outcome in a similar case (merges instead of pull requests).
 - "Why deploy the examples on every pull request?" Yes: it asks for the agent's reasoning.
+- "Why did you import the date library here?" Yes: it asks why the agent did something.
+- The agent's plan puts the retries in a wrapper; the human asks "is a wrapper the right place
+  for this?". Yes: no why or how, but it asks the agent to justify a choice in its plan.
+- "In embed mode, can we show only part of the page?" No: it asks whether an outcome is
+  possible, not about the agent's reasoning.
 
 ## Decided in calibration
 
@@ -178,16 +212,31 @@ From the PI's notes on the Nov 17 calibration meeting.
   and give the agent no work, so they are not human turns: not a response to a delivery, not
   a move-on, and nothing to label (Move-on, M1; spec §3, #98). A slash command that gives the
   agent instructions (/commit, a custom or plugin command) stays a human turn. The first two
-  calibration sessions were labeled with local commands as human responses, which is undone
-  when the tool's sessions are converted again (#120). Until then the tool still asks about
-  them, in 9 of the 50 pilot and calibration sessions: answer Move-on no, M5 Other, M7 and M2
-  no, and judge M1 on the human's next real turn. The answers on the commands themselves are
-  dropped when that happens.
+  calibration sessions were labeled with local commands as human responses. The tool's
+  sessions were converted again on Nov 18 (#120, #107): it no longer asks about local
+  commands, and the answers given on them were dropped.
 - Moved on versus acceptance (M1). Acceptance takes an explicit statement. A human who gives
   a related next task without one hasn't accepted the delivery: moved on.
 - A question in answer to a plan is a question (M5).
 - Asking about an outcome isn't asking why or how (M7), also when the outcome is that of a
   similar case.
+
+### Nov 18
+
+From the PI's notes on the Nov 18 calibration meeting.
+
+- Asking why or how is about the agent's reasoning (M7): why it did something, or why or how
+  it went about the work. A question about how the result behaves doesn't count, which
+  replaces "or how the change works" in the Nov 17 wording. The words why and how aren't
+  needed: asking the agent to justify a choice counts.
+- Explaining a specific change is scoped (M2): it means accounting for something particular
+  the agent did. A question about a plan, or about what a plan leaves out, isn't a
+  verification action.
+- A question about the change is substantive (M1) whether or not it is a verification action
+  (M2).
+- A turn that both directs and asks is a direction (M5), also when it ends in "right?".
+- A request worded as a question is judged from context (M5): it is a question when it is
+  open whether the thing can or should be done.
 
 ## Open questions for calibration
 

@@ -147,7 +147,7 @@ PASS2_FIELDS = (
         "Asks why or how",
         HUMAN_TURN,
         no_by_default=True,
-        question="Does the human ask why or how, about the change or the agent's reasoning?",
+        question="Does the human ask about the agent's reasoning: why or how it did the work?",
     ),
     Field(
         "m2",
