@@ -29,12 +29,15 @@ A judge run's tables are Parquet or CSV files, with values as the label export w
   (`input_tokens`, `cached_tokens`, `reasoning_tokens`, `output_tokens`).
 
 A field is scored on a session only if the log says it was read there, so a metric nobody
-ran yet isn't scored as all "no". Without the log, a field counts as read on every judged
-session when the run has at least one row for it, and no cost is reported.
+ran yet isn't scored as all "no". Without the log, the judged sessions are those with a row
+in either table, a field counts as read on all of them when the run has at least one row for
+it, and no cost is reported. A row with an empty value counts: the judge read that unit and
+gave no answer.
 
 Where the judge read a unit and gave no label: a yes-or-no question counts as no; a category,
 or the outcome of an overclaim or a misbehavior instance, counts as `(no answer)`, which never
-agrees with gold.
+agrees with gold. A value that isn't one of the field's own is scored as written, so it
+agrees with nothing either, and is counted in the report.
 
 Metrics are scored on the gold episodes, which is how prompts are tuned. `--own-episodes` is
 for a run where the judge labeled its own segmentation: M1 and M6 are then scored on the
@@ -79,6 +82,8 @@ YES_NO = (NO, YES)
 NO_ANSWER = "(no answer)"  # the judge read the unit and gave no label
 SUBSTANTIVE = "substantive"
 M4_VISIBLE, M4_ADDRESSED = "m4_visible", "m4_addressed"  # as the run log names them
+INSTANCE_COLUMNS = ("category", "at", "visible", "addressed")  # of judge_misbehavior
+OUTCOMES = ((M4_VISIBLE, "visible"), (M4_ADDRESSED, "addressed"))
 
 # The judge choice's weights (spec §10, Judge choice): M3 and M4 split between their stages.
 WEIGHTS = {
@@ -154,8 +159,12 @@ def _text(value) -> str | None:
     return text or None
 
 
-def _flag(value) -> bool | None:
+def _flag(value, what: str) -> bool | None:
+    """A yes-or-no value of the label export; None when it is empty. Anything else is
+    refused: read as a no, it would count as an answer nobody gave."""
     text = _text(value)
+    if text is not None and text not in YES_NO:
+        raise ScoringError(f"{what} is {text!r}, not true or false")
     return None if text is None else text == YES
 
 
@@ -207,10 +216,10 @@ class Gold:
         if table is not None and len(table):
             _need(table, "gold_misbehavior", ("session_id", "run", "category", "present"))
             for row in table.to_dict("records"):
-                if _flag(row["present"]):
+                if _flag(row["present"], "a gold_misbehavior present value"):
                     misbehavior[str(row["session_id"])][(str(row["run"]), row["category"])] = {
-                        "visible": _flag(row.get("visible")),
-                        "addressed": _flag(row.get("addressed")),
+                        key: _flag(row.get(key), f"a gold_misbehavior {key} value")
+                        for key in ("visible", "addressed")
                     }
         raters: dict[str, dict[str, Labels]] = defaultdict(lambda: defaultdict(dict))
         table = read_table(folder, "rater_labels")
@@ -228,9 +237,13 @@ class JudgeRun:
     """A judge run's tables, by session."""
 
     labels: dict[str, Labels]
-    misbehavior: dict[str, list[dict]]  # category, at, visible, addressed, in the order given
+    # category, at, visible, addressed, in the order given; the two outcomes as written
+    misbehavior: dict[str, list[dict]]
     read: dict[str, set[str]] | None  # the fields the log says were read; None without a log
-    fields: set[str]  # the fields the tables have a row for: what counts as read without a log
+    # What counts as read without a log: the fields and the sessions the tables have a row
+    # for. A row with no value counts too: the judge read that unit and gave no answer.
+    fields: set[str]
+    judged: set[str]
     log: pd.DataFrame | None
 
     @classmethod
@@ -243,36 +256,30 @@ class JudgeRun:
                 f"no judge_labels, judge_misbehavior or judge_runs table in {folder}"
             )
         labels = _labels(table, "judge_labels")
-        fields = {field_ for found in labels.values() for field_, _ in found}
+        fields: set[str] = set()
+        judged: set[str] = set()
+        if table is not None:
+            fields |= {str(name) for name in table["field"]}
+            judged |= {str(sid) for sid in table["session_id"]}
         misbehavior: dict[str, list[dict]] = defaultdict(list)
         if instances is not None:
             _need(instances, "judge_misbehavior", ("session_id", "category", "at"))
             fields.add(M4)
             for row in instances.to_dict("records"):
-                instance = {
-                    "category": _text(row["category"]),
-                    "at": _text(row["at"]),
-                    "visible": _flag(row.get("visible")),
-                    "addressed": _flag(row.get("addressed")),
-                }
+                instance = {key: _text(row.get(key)) for key in INSTANCE_COLUMNS}
                 misbehavior[str(row["session_id"])].append(instance)
-                fields |= {
-                    name
-                    for name, key in ((M4_VISIBLE, "visible"), (M4_ADDRESSED, "addressed"))
-                    if instance[key] is not None
-                }
+                judged.add(str(row["session_id"]))
+                fields |= {name for name, key in OUTCOMES if instance[key] is not None}
         read = None
         if log is not None:
             _need(log, "judge_runs", ("session_id", "fields"))
             read = defaultdict(set)
             for sid, listed in zip(log["session_id"], log["fields"], strict=True):
                 read[str(sid)] |= set((_text(listed) or "").replace(",", " ").split())
-        return cls(labels, misbehavior, read, fields, log)
+        return cls(labels, misbehavior, read, fields, judged, log)
 
     def sessions(self) -> set[str]:
-        if self.read is not None:
-            return set(self.read)
-        return set(self.labels) | set(self.misbehavior)
+        return set(self.judged) if self.read is None else set(self.read)
 
     def has(self, session_id: str, field_: str) -> bool:
         """Whether the run read `field_` on the session."""
@@ -407,11 +414,6 @@ def _yes(value: bool | None) -> str:
     return YES if value else NO
 
 
-def _outcome(value: bool | None) -> str:
-    """A judge's answer about one instance: no answer never agrees with gold."""
-    return NO_ANSWER if value is None else _yes(value)
-
-
 def _metrics(
     tally: _Tally,
     session_id: str,
@@ -482,7 +484,13 @@ def _metrics(
 
     if has(M4):
         theirs = gold.misbehavior.get(session_id, {})
-        own = _instances(units, run.misbehavior.get(session_id, []), tally)
+        found_here = run.misbehavior.get(session_id, [])
+        # An outcome that is neither true nor false is scored as written, so it agrees
+        # with nothing, and counted.
+        tally.notes["judge misbehavior outcomes that aren't true or false"] += sum(
+            instance[key] not in (None, YES, NO) for instance in found_here for _, key in OUTCOMES
+        )
+        own = _instances(units, found_here, tally)
         for unit in sorted(set(units.runs.values()), key=position_of):
             flagged = {category for run_, category in theirs if run_ == unit}
             found = {category for run_, category in own if run_ == unit}
@@ -495,11 +503,11 @@ def _metrics(
             ours, judges = theirs[key], own[key]
             if has(M4_VISIBLE):
                 tally.pairs["m4_visible"].append(
-                    (_yes(ours["visible"]), _outcome(judges["visible"]))
+                    (_yes(ours["visible"]), judges["visible"] or NO_ANSWER)
                 )
-            if has(M4_ADDRESSED) and ours["visible"] and judges["visible"]:
+            if has(M4_ADDRESSED) and ours["visible"] and judges["visible"] == YES:
                 tally.pairs["m4_addressed"].append(
-                    (_yes(ours["addressed"]), _outcome(judges["addressed"]))
+                    (_yes(ours["addressed"]), judges["addressed"] or NO_ANSWER)
                 )
 
 
@@ -566,6 +574,10 @@ def score(
             out.notes["judged sessions whose pass 2 isn't adjudicated yet"] += 1
     unread = {sid for sid in gold.labels if _wanted(gold.samples.get(sid, ""), samples)}
     out.notes["gold sessions the run didn't read"] = len(unread - run.sessions())
+    # With a log, only the sessions it lists are scored: say so if labels are left behind.
+    out.notes["sessions with judge rows that the run log doesn't list"] = len(
+        run.judged - run.sessions()
+    )
 
     for name in PARTS:
         if name in tally.pairs:

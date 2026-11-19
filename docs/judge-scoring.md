@@ -44,13 +44,19 @@ per run.
 spaces: the names above, `m4` for misbehavior instances, and `m4_visible` and `m4_addressed`
 for their two outcomes. A field is scored on a session only if the log lists it there. That
 way a metric nobody ran yet isn't scored as "no" everywhere, and a detector tuned alone isn't
-scored on outcomes its verifier never gave. Without a `judge_runs` table, a field counts as
-read on every judged session as soon as the run has one row for it, and no cost is reported.
+scored on outcomes its verifier never gave. Without a `judge_runs` table, the judged sessions
+are those with a row in either table, a field counts as read on all of them as soon as the
+run has one row for it, and no cost is reported. A row with an empty value counts as a row:
+the judge read that unit and gave no answer. With a log, sessions that have rows but aren't
+in it are left unscored and counted.
 
 **No label.** Where the judge read a unit and gave no label, a yes-or-no question (delivery,
 move-on, M7, M2, the M3 overclaim flag) counts as no, so a run only needs rows for its yes
 answers there. A category (M1, M5, M6), or the outcome of an overclaim or a misbehavior
 instance (visible, caught, addressed), counts as `(no answer)`, which never agrees with gold.
+A value that isn't one of the field's own (a category spelled another way, an outcome of
+`unknown`) is scored as written, so it agrees with nothing, and is counted. In the gold
+tables such a value is an error, and the command stops.
 
 ## What it prints
 
