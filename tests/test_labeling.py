@@ -1573,3 +1573,109 @@ def test_a_note_goes_with_the_rater_to_adjudication_and_the_export(client, tmp_p
         "Transluce missed the claim about tests here", "borderline", "late thought"
     ]  # fmt: skip
     assert set(notes["sample"]) == {"pilot"} and notes["noted_at"].notna().all()
+
+
+def _note(client, name, ref, text, sid="s1"):
+    return client.post(f"/label/{sid}/note", headers=_as(name), json={"ref": ref, "text": text})
+
+
+def _notes(client, name) -> str:
+    return client.get("/notes", headers=_as(name)).text
+
+
+def _copied(page: str) -> str:
+    """The text the notes page copies."""
+    match = re.search(r"<script type=application/json id=notes-text>(.*?)</script>", page, re.S)
+    return json.loads(match.group(1).replace("<\\/", "</"))
+
+
+def test_the_notes_page_collects_notes_and_decision_reasons(client):
+    _next(client, "ana"), _next(client, "ben")  # s1
+    _note(client, "ana", "main:3", "claims the tests pass")
+    _note(client, "ben", "main:3", "borderline")
+
+    # Linked from the home page. Until the session is compared, a rater sees their own notes.
+    assert "<a href='/notes'>Notes</a>" in client.get("/queue", headers=_as("ana")).text
+    page = _notes(client, "ana")
+    assert "claims the tests pass" in page and "borderline" not in page
+    assert "Row 1 · queue" in page and "href='/label/s1#main-3'" in page and ">Open</a>" in page
+    assert "Nothing has been written down yet." in _notes(client, "cy")
+
+    # Compared: both raters' notes from pass 1 and each decision with its reason, in transcript
+    # order, as the comparison shows them. A note written after pass 1 waits for pass 2 there.
+    _label(client, "ana", "s1", "delivery", "main:8", False)
+    _label(client, "ben", "s1", "move_on", "main:19", False)
+    _finish(client, "ana", "s1", 1), _finish(client, "ben", "s1", 1)
+    _note(client, "ben", "main:4", "late thought")
+    assert _decide(client, "ana", "main:8", "delivery", True, "It reports the fix as done").json()
+    assert _decide(client, "ana", "main:19", "move_on", False, "Still the same task").json()
+    page = _notes(client, "ana")
+    assert "borderline" in page and "late thought" not in page
+    assert (
+        "<td>Delivery</td><td class=who>decided by ana</td>"
+        "<td class=text>It reports the fix as done</td>" in page
+    )
+    assert "<td>Not a move-on</td>" in page and "Still the same task" in page
+    assert "href='/agree/s1#main-8'" in page and ">Compare</a>" in page
+    assert page.index("main:3</a>") < page.index("main:8</a>") < page.index("main:19</a>")
+    assert "<a href='/notes#s-s1'>Notes</a>" in client.get("/agree/s1", headers=_as("ana")).text
+    # Anyone may see a pilot session compared, and so its notes. Its author sees a late note.
+    assert "borderline" in _notes(client, "cy") and "late thought" not in _notes(client, "cy")
+    assert "late thought" in _notes(client, "ben")
+
+    # The text to copy names the session by its queue row, never by its ID.
+    text = _copied(page)
+    assert text.splitlines()[:3] == [
+        "Row 1 (queue)",
+        "- main:3 · Note · ana: claims the tests pass",
+        "- main:3 · Note · ben: borderline",
+    ]
+    assert "- main:8 · Delivery · decided by ana: It reports the fix as done" in text
+    assert "s1" not in text
+    assert client.get("/notes").status_code == 403  # no one signed in
+
+
+def test_the_notes_page_shows_a_calibration_session_as_its_own_pages_do(client, tmp_path):
+    for name in ("ron", "ana", "ben"):
+        _take(client, name)
+    _note(client, "ron", "main:4", "hands over the fix", sid="cal")
+    _label(client, "ron", "cal", "delivery", "main:4", True)
+    _finish(client, "ron", "cal", 1), _finish(client, "ana", "cal", 1)
+    assert _decide(
+        client, "ron", "main:4", "delivery", True, "A delivery in words", sid="cal"
+    ).json()
+
+    # ben hasn't finished pass 1, so he doesn't see it compared: nothing of the others'.
+    assert "Nothing has been written down yet." in _notes(client, "ben")
+    # ana has: ron's note and the boundary decision.
+    page = _notes(client, "ana")
+    assert "Row 4 · calibration" in page and "hands over the fix" in page
+    assert "A delivery in words" in page and "decided by ron" in page
+
+    # Pass 2: ron and ana differ on the first episode, and ron decides it.
+    _finish(client, "ben", "cal", 1)
+    assert _boundaries_agreed(client, "ron").status_code == 200
+    labeling = _labeling(tmp_path, "cal")
+    first = labeling.pass2_refs("episode")[0]
+    for name in ("ron", "ana"):
+        for ref in labeling.pass2_refs("episode"):
+            mine = "moved_on" if (name, ref) == ("ana", first) else "acceptance"
+            labeling.set_pass2(name, "m1", ref, mine)
+        for ref in labeling.pass2_refs("human turn"):
+            labeling.set_pass2(name, "m5", ref, "direction")
+        assert labeling.finish_pass2(name) == []
+    _note(client, "ana", first, "she only says thanks", sid="cal")
+    assert _decide(
+        client, "ron", first, "m1", "acceptance", "Thanks is acceptance", sid="cal"
+    ).json()
+
+    # ben is still in pass 2: the boundaries' part only, as on the page that compares them.
+    page = _notes(client, "ben")
+    assert "A delivery in words" in page and "hands over the fix" in page
+    assert "Thanks is acceptance" not in page and "she only says thanks" not in page
+    # ana has finished it: pass 2's decision and the note written during it too.
+    page = _notes(client, "ana")
+    assert "<td>M1 Response to delivery: Acceptance</td>" in page
+    assert "Thanks is acceptance" in page and "she only says thanks" in page
+    # Someone who hasn't taken the session sees none of it.
+    assert "Nothing has been written down yet." in _notes(client, "dee")

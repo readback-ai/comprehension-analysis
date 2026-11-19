@@ -36,10 +36,14 @@ from comprehension_analysis.rater_tool.codebook import PASS1_FIELDS
 from comprehension_analysis.rater_tool.label_pages import (
     NOT_CONVERTED,
     NOT_STARTED,
+    SessionNotes,
     agree_page,
     label_page,
     message_page,
+    note_authors,
+    notes_page,
     queue_page,
+    rater_names,
     stage_text,
 )
 from comprehension_analysis.rater_tool.labeling import (
@@ -53,7 +57,7 @@ from comprehension_analysis.rater_tool.labeling import (
     LabelError,
     SessionLabeling,
 )
-from comprehension_analysis.rater_tool.labels import Claim, LabelStore
+from comprehension_analysis.rater_tool.labels import AGREED, Claim, LabelStore
 from comprehension_analysis.rater_tool.rating_queue import (
     RatingQueue,
     active_raters,
@@ -390,6 +394,70 @@ def add_labeling_routes(
                 "pass 1 on it see its boundaries compared. Label it from the queue page first.",
             )
         return order
+
+    def sees_compared(session: SessionLabeling, name: str) -> bool:
+        """Whether `name` may see the session compared: `adjudicator`'s rules, as yes or no."""
+        if not session.boundaries_compared():
+            return False
+        try:
+            adjudicator(session, name)
+        except HTTPException:
+            return False
+        return True
+
+    def session_notes(session_id: str, name: str, order: RatingQueue, row: int) -> SessionNotes:
+        """What `name` may see of what has been written down on a session: no more than its
+        own pages show them. Their own notes always. Once they may see it compared, the notes
+        the comparison shows (pass 1's until pass 2 is compared for them, under the names it
+        uses) and the decisions it lists: the boundaries', and pass 2's once that is compared
+        for them. Reads only: unlike the comparison, it settles nothing first."""
+        written = store.notes(session_id)
+        own = tuple((note.ref, name, note.text) for note in written if note.rater == name)
+        decided = [gold for gold in store.gold(session_id).values() if gold.decided_by != AGREED]
+        session = stored(session_id) if written or decided else None
+        if session is None or not sees_compared(session, name):
+            return SessionNotes(row, session_id, False, False, (), own)
+        blind = order.blind(session_id)
+        pass2 = session.boundaries_agreed() and sees_pass2(session, name)
+        pass2 = pass2 and bool(session.pass2_raters())
+        shown = session.all_notes(pass1_only=not pass2)
+        compared = session.pass2_raters() if pass2 else session.pass1_raters()
+        authors = note_authors(
+            session_id,
+            rater_names(session_id, compared, blind),
+            {rater for notes in shown.values() for rater, _ in notes},
+            blind,
+        )
+        notes = [
+            (ref, authors[rater], text) for ref, notes in shown.items() for rater, text in notes
+        ]
+        # Their own later notes too, which the comparison holds back until pass 2 is compared.
+        theirs = {ref for ref, notes in shown.items() for rater, _ in notes if rater == name}
+        notes += [(ref, authors.get(name, name), text) for ref, _, text in own if ref not in theirs]
+        return SessionNotes(
+            row,
+            session_id,
+            session.calibration(),
+            True,
+            tuple(gold for gold in decided if pass2 or gold.field in PASS1_NAMES),
+            tuple(notes),
+        )
+
+    @app.get("/notes", response_class=HTMLResponse)
+    def notes_view(request: Request) -> str:
+        """Everything written down so far, in one place: each session's decision reasons and
+        notes, in the order of the rating queue file."""
+        name = rater(request)
+        order = queue()
+        row_of = {session_id: row for row, session_id in enumerate(order.samples, start=1)}
+        sections = []
+        for session_id in sorted(set(store.sessions()) & set(row_of), key=row_of.__getitem__):
+            if not available(session_id):
+                continue
+            section = session_notes(session_id, name, order, row_of[session_id])
+            if section.decisions or section.notes:
+                sections.append(section)
+        return notes_page(name, sections)
 
     @app.get("/agree/{session_id}", response_class=HTMLResponse)
     def agree_view(

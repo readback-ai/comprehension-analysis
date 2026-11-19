@@ -300,8 +300,18 @@ didn't label it.
 **Storage.** Each label is stored with its session, rater, pass, field, transcript-qualified
 message reference and time, and every change is also kept in a history. Notes are stored
 apart from the labels, by session, rater and message. A rater's pages show only their own
-labels and notes; the adjudication page is the only one with the compared raters' labels and
-notes, and only once they have finished pass 1.
+labels and notes; the adjudication page is the only one with the compared raters' labels, and
+it and the notes page the only ones with their notes, and only once they have finished pass 1.
+
+**Notes in one place** (`/notes`, linked from the rating queue and from each adjudication
+page). What has been written down so far, by session in the order of the rating queue file:
+the one-line reason of every decision, and the notes raters left on messages, in transcript
+order, each linked to its message. A session shows what its own pages show the reader: their
+own notes always; the other raters' notes and the boundary decisions once they may see the
+session compared; pass 2's decisions and the notes written during it once pass 2 is compared
+for them. Full-sample sessions name raters as the adjudication page does. **Copy all as
+text** copies the list with each session named by its row in the rating queue, not its ID,
+for meeting notes or the codebook.
 
 On your own machine the labels are in a SQLite file; the hosted tool keeps them in Aurora
 DSQL (below), and the same code runs on both. Each request that writes reads and writes in

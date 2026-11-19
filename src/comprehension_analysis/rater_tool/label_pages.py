@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from html import escape
 from typing import Any
 
@@ -42,7 +43,7 @@ from comprehension_analysis.rater_tool.labeling import (
     Pass2Disagreement,
     SessionLabeling,
 )
-from comprehension_analysis.rater_tool.labels import AGREED
+from comprehension_analysis.rater_tool.labels import AGREED, Gold
 from comprehension_analysis.rater_tool.pages import document, legend, session_summary, session_view
 from comprehension_analysis.rater_tool.proposal import Proposal
 from comprehension_analysis.rater_tool.transluce_panel import PANEL as TRANSLUCE_PANEL
@@ -182,6 +183,14 @@ details.codebook dd { margin: 0 0 0 14px; color: #444; }
 .queue .when { color: var(--muted); }
 .queue td.go { white-space: nowrap; }
 .queue .next.later button { background: #fff; color: #1f2a44; }
+.queue table.notes td { vertical-align: top; }
+.queue table.notes td.text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.queue table.notes td.who { color: var(--muted); }
+.queue h2 a { font-weight: 400; font-size: 13px; margin-left: 8px; }
+.queue h2 .id { font-family: ui-monospace, monospace; font-weight: 400; font-size: 12px;
+  color: var(--muted); margin-left: 6px; }
+.queue button#copy { font: inherit; font-size: 12px; padding: 2px 10px; border-radius: 5px;
+  border: 1px solid #1f2a44; background: #fff; color: #1f2a44; cursor: pointer; }
 </style>
 """
 
@@ -254,7 +263,8 @@ def queue_page(
         )
     body = (
         "<header><h1>Rating queue</h1><div class=head>Labeling as "
-        f"<strong>{escape(rater)}</strong>. <a href='/'>Shortlist</a></div></header><main>"
+        f"<strong>{escape(rater)}</strong>. <a href='/notes'>Notes</a> · <a href='/'>Shortlist</a>"
+        "</div></header><main>"
         f"{_calibration(calibration)}{'<h2>The queue</h2>' if calibration else ''}"
         f"<div class='next{' later' if to_label else ''}'><form method=post action='/queue/next'>"
         f"<button>Next session</button></form><span class=head>{escape(message or next_)}</span>"
@@ -337,6 +347,106 @@ def message_page(title: str, text: str) -> str:
         f"<header><h1>{escape(title)}</h1></header><main><p>{text}</p>"
         "<p><a href='/queue'>Rating queue</a></p></main>",
     )
+
+
+# Notes in one place
+
+
+@dataclass(frozen=True)
+class SessionNotes:
+    """What has been written down on one session, as far as the reader may see it."""
+
+    row: int  # the session's row in the rating queue file
+    session_id: str
+    calibration: bool
+    compared: bool  # the reader may see the session compared: its links go there
+    decisions: tuple[Gold, ...]  # decided values, each with its one-line reason
+    notes: tuple[tuple[str, str, str], ...]  # message, author as the reader sees them, text
+
+
+def _decided(gold: Gold) -> tuple[str, str]:
+    """A decision in the words of the page where it was made, and the message it sits under."""
+    if is_m4(gold.field):
+        category = dict(M4_CATEGORIES)[gold.field.split(":", 1)[1]]
+        at = gold.value["at"] if isinstance(gold.value, dict) and gold.value.get("at") else gold.ref
+        return f"M4 {category}: {_show(gold.field, gold.value)}", at
+    spec = FIELDS[gold.field]
+    if spec in PASS1_FIELDS:
+        return (spec.label if gold.value else f"Not a {spec.label.lower()}"), gold.ref
+    return f"{spec.metric} {spec.label}: {_show(gold.field, gold.value)}", gold.ref
+
+
+NOTES_SCRIPT = """
+document.getElementById('copy')?.addEventListener('click', async () => {
+  const said = document.getElementById('copied');
+  try {
+    const text = JSON.parse(document.getElementById('notes-text').textContent);
+    await navigator.clipboard.writeText(text);
+    said.textContent = 'Copied.';
+  } catch (error) { said.textContent = 'Could not copy: select the text on the page instead.'; }
+});
+"""
+
+
+def notes_page(rater: str, sections: list[SessionNotes]) -> str:
+    """What has been written down so far, in one place (linked from the queue page): by
+    session, the one-line reason of every decision and the raters' notes on messages, in
+    transcript order. A session shows what its own pages show the reader (label_routes): their
+    own notes always, the other raters' notes and the decisions once they may see the session
+    compared, pass 2's once that is compared for them. The text to copy names a session by
+    its row in the rating queue file, never by its ID, so it can be pasted elsewhere."""
+    blocks, lines = [], []
+    for section in sections:
+        sid = escape(section.session_id)
+        kind = "calibration" if section.calibration else "queue"
+        page = "agree" if section.compared else "label"
+        items = []  # (in main first, position, decisions before notes), message, what, who, text
+        for gold in section.decisions:
+            what, at = _decided(gold)
+            items.append((at, 0, what, f"decided by {gold.decided_by}", gold.reason))
+        for at, author, text in section.notes:
+            items.append((at, 1, "Note", author, text))
+        items.sort(
+            key=lambda item: (
+                not item[0].startswith(f"{MAIN_TRANSCRIPT}:"),
+                position_of(item[0]),
+                item[1],
+            )
+        )
+        rows = "".join(
+            f"<tr><td><a class=ref href='/{page}/{sid}#{escape(at.replace(':', '-'))}'>"
+            f"{escape(at)}</a></td><td>{escape(what)}</td><td class=who>{escape(who)}</td>"
+            f"<td class=text>{escape(text)}</td></tr>"
+            for at, _, what, who, text in items
+        )
+        blocks.append(
+            f"<h2 id='s-{sid}'>Row {section.row} · {kind} <span class=id>{sid}</span>"
+            f"<a href='/{page}/{sid}'>{'Compare' if section.compared else 'Open'}</a></h2>"
+            "<table class=notes><thead><tr><th>Message</th><th>What</th><th>Who</th>"
+            f"<th>Reason or note</th></tr></thead><tbody>{rows}</tbody></table>"
+        )
+        lines.append(f"Row {section.row} ({kind})")
+        lines += [f"- {at} · {what} · {who}: {text}" for at, _, what, who, text in items]
+        lines.append("")
+    text = json.dumps("\n".join(lines).strip()).replace("</", "<\\/")
+    copy = (
+        "<p><button type=button id=copy>Copy all as text</button> <span id=copied class=head>"
+        "</span></p>"
+        if blocks
+        else "<p>Nothing has been written down yet.</p>"
+    )
+    body = (
+        "<header><h1>Notes</h1><div class=head>Signed in as "
+        f"<strong>{escape(rater)}</strong>. <a href='/queue'>Rating queue</a></div></header><main>"
+        "<p class=explain>What has been written down so far, by session: the one-line reason "
+        "of every decision, and the notes raters left on messages. For each session you see "
+        "what its own pages show you: your own notes always, the other raters' notes and the "
+        "decisions once you may see the session compared. The copied text names sessions by "
+        "their row in the rating queue, not by ID.</p>"
+        f"{copy}{''.join(blocks)}</main>"
+        f"<script type=application/json id=notes-text>{text}</script>"
+    )
+    return document("Notes", LABEL_STYLE + f"<div class=queue>{body}</div>", NOTES_SCRIPT)
 
 
 # Labeling page
@@ -1018,6 +1128,7 @@ def agree_page(
         f"<header class=label><div class=titlerow><h1>Adjudicate session <span class=id>"
         f"{escape(sid)}</span></h1><span class=who>Deciding as "
         f"<strong>{escape(adjudicator)}</strong> · {stage_name}{switch} · "
+        f"<a href='/notes#s-{escape(sid)}'>Notes</a> · "
         f"<a href='/queue'>Rating queue</a></span></div>"
         f"<div class=head>{who} {listing} Every decision needs a one-line reason. "
         f"{after}</div><div class='head differ'>Where they differ: {links or 'nowhere'}{also}"
