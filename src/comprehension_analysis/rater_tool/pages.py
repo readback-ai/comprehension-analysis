@@ -88,6 +88,7 @@ pre.lazy:empty::before { content: "Loading…"; color: #888; }
 .role.subagent { background: var(--subagent); color: #fff; }
 .role.tool { background: #e6e9ee; color: #4b5563; }
 .role.system { background: transparent; color: #6b7280; border: 1px solid var(--system); }
+.role.local { background: transparent; color: #6b7280; border: 1px dashed var(--system); }
 .kind { color: var(--muted); }
 .when { color: #9aa1ab; font-variant-numeric: tabular-nums; }
 .ref { font-family: ui-monospace, monospace; color: var(--ink); font-weight: 600; }
@@ -259,6 +260,8 @@ ROLES = (
      "started it"),
     ("tool", "Tool result", "what a tool returned to the agent"),
     ("system", "System", "text the app injected: skill text, notices, summaries"),
+    ("local", "Local command", "a command that only manages the session (/context, /clear, "
+     "/model …): not a human turn, nothing is asked on it"),
 )  # fmt: skip
 
 
@@ -294,7 +297,7 @@ def session_summary(rows: pd.DataFrame) -> str:
 KIND_WORDS = {
     "prompt": "typed",
     "slash_command": "ran a slash command",
-    "local_command": "ran a local command",
+    "local_command": "not a human turn",
     "bash_input": "ran a shell command",
     "queued_prompt": "typed while the agent worked",
     "plan_approval": "approved the plan",
@@ -421,8 +424,10 @@ class _Renderer:
             css = "agent"
             inner = f"<div class=text>{escape(text)}</div>"
         elif row["kind"] == "local_command":
-            # The human ran it, but it gave the agent no work, so it isn't a turn (#98).
-            css = "action"
+            # The human ran it, but it gave the agent no work, so it isn't a turn (#98). It
+            # shows under a tag of its own, set back like the app's own text: under the Human
+            # tag it read as a turn (the PI and raters, Nov 18).
+            css = "injected"
             inner = f"<div class=text>{escape(text)}</div>"
         else:
             css = "injected"
@@ -434,6 +439,8 @@ class _Renderer:
         )
         if row["kind"] == "subagent_prompt":
             role = "agent"
+        elif row["kind"] == "local_command":
+            role = "local"
         label = kind_words(str(row["kind"] or ""))
         if row["role"] == "tool":
             tool = _value(row.get("tool_name")) or "tool"

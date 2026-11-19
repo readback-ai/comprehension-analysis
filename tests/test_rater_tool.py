@@ -128,7 +128,7 @@ def test_session_page(client):
 
     fields = client.get("/session/claude_code_session_fields").text
     assert "permission rejected" in fields
-    assert "ran a local command" in fields  # /exit stays visible (#98)
+    assert ">Local command</span>" in _message(fields, "main:7")  # /exit stays visible (#98)
 
     subagents = client.get("/session/claude_code_subagents").text
     # Folded under the call that started it, a nested run inside its parent's run.
@@ -203,15 +203,21 @@ def test_human_input_in_a_tool_result_shows_as_a_human_turn():
     assert '<a class=ref href="#main-2">main:2</a> Declined: use snake_case</li>' in view
 
 
-def test_a_local_command_shows_as_the_humans_but_is_not_a_turn():
-    # /exit ran in Claude Code and gave the agent no work (#98).
+def test_a_local_command_shows_under_its_own_tag_not_as_the_humans():
+    # /exit ran in Claude Code and gave the agent no work (#98): it isn't a turn, and it doesn't
+    # show under the Human tag, where raters read it as one.
     rows = _rows("claude_code_session_fields")
 
-    message = _message(session_view("s", rows, propose(rows)), "main:7")
-    assert message.startswith('<div class="msg action"')
-    assert ">Human</span>" in message and "ran a local command" in message
-    assert "/exit" in message
-    assert "human turn" not in message and "proposed move-on" not in message
+    view = session_view("s", rows, propose(rows))
+    message = _message(view, "main:7")
+    assert message.startswith('<div class="msg injected"')
+    assert '<span class="role local">Local command</span>' in message
+    assert ">Human</span>" not in message and "not a human turn" in message
+    assert "/exit" in message and "proposed move-on" not in message
+    assert 'href="#main-7"' not in view  # not in the outline of human turns
+    # The legend says what the tag means.
+    legend = view.split("<div class=legend>")[1].split("</div>")[0]
+    assert '<span class="role local">Local command</span> a command that only manages' in legend
 
 
 def test_human_actions_are_flagged_but_are_not_turns():

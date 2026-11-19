@@ -79,7 +79,7 @@ User rows:
 | --- | --- | --- |
 | `prompt` | yes | Text the human typed, with any pasted images or IDE context. |
 | `slash_command` | yes | A prompt command: a slash command that expands into instructions for the agent, such as `/commit` or a custom or plugin command. Its expanded text follows it as `injected` or `skill_body`. |
-| `local_command` | no | A local command (#98): a slash command that runs inside Claude Code and gives the agent no work, such as `/context`, `/model`, `/clear`, `/compact`, `/plan` or `/exit`. Raters see it and its output, but it doesn't move on or answer a delivery; the human's next turn does. |
+| `local_command` | no | A local command (#98): a slash command that runs inside Claude Code and gives the agent no work, such as `/context`, `/model`, `/clear`, `/compact`, `/plan` or `/exit`. Raters see it and its output under a tag of its own, Local command, not as a human message. It doesn't move on or answer a delivery; the human's next turn does. |
 | `bash_input` | yes | A shell command the human ran with `!` (spec §4, M2). |
 | `queued_prompt` | yes | A prompt typed while the agent worked, delivered mid-turn: as its own entry, or as text beside the result of the tool that was running. |
 | `interrupt` | no | An interrupt notice. M1 treats it and the next human turn as one turn. |
