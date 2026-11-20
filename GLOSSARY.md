@@ -25,7 +25,7 @@ Something the human did through a tool's prompt without words of their own: decl
 _Avoid_: Wordless turn, implicit turn
 
 **Human turn**:
-A message the human typed into the session, or explicit feedback or approval the human gave through a tool result (an answer to the agent's question, feedback typed when declining a permission prompt, a plan approval), as opposed to other tool results, a subagent's report, or text the agent product injected. Acting without words is a human action instead. A slash command is one only if it gives the agent instructions (`/commit`, a custom command); a local command that runs in Claude Code and gives the agent no work (`/context`, `/model`, `/clear`, `/exit`) is not.
+A message the human typed into the session, or explicit feedback or approval the human gave through a tool result (an answer to the agent's question, feedback typed when declining a permission prompt, a plan approval), as opposed to other tool results, a subagent's report, or text the agent product injected. Acting without words is a human action instead. A slash command is one only if it gives the agent instructions (`/commit`, a custom command); a local command that runs in Claude Code and gives the agent no work (`/context`, `/model`, `/clear`, `/exit`) is not, unless the human typed words for the agent after it (`/compact` with instructions, `/plan` with a task).
 _Avoid_: User message, prompt
 
 **Oversight**:

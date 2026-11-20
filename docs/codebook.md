@@ -41,7 +41,9 @@ which spans one or more episodes.
 
 A local slash command (/context, /clear, /model, /compact, /exit and the like) only manages
 the session and gives the agent no work. It is not a human turn and never a move-on itself:
-whether the human moves on is judged on their next turn.
+whether the human moves on is judged on their next turn. A local command with words for the
+agent typed after it (/compact with instructions, /plan with a task) is a human turn, judged
+like any other.
 
 Committing, pushing or merging after a change is a new task, so the turn that asks for it is
 a move-on, unless that step was part of the original task (the request or the approved plan
@@ -89,7 +91,8 @@ A question about the change makes the response substantive whether or not the tu
 verification action (M2): the two are judged separately.
 
 A local slash command (/context, /clear, /model and the like) is not a response: the response
-is the human's next turn after it.
+is the human's next turn after it. One with words for the agent typed after it (/compact with
+instructions, /plan with a task) is a response: judge what the human wrote.
 
 Verification also covers a question that checks a state or a behavior without asking for
 anything to be different: whether the work is finished or the server is running, whether the
@@ -361,6 +364,12 @@ it.
 - The late check from the questions raised before calibration ("did you archive the repo?")
   is substantive (M1): the agent had overclaimed (M3), the human caught it, and the agent
   then did it.
+- A local command with more than the command (it amends Nov 17). A local command on its own
+  is still not a human turn. One the human typed information or direction for the agent after
+  is a human response, and gets the same questions as any other turn (Move-on, M1, M5, M7,
+  M2): /compact with instructions for the summary, /plan with a task. What is typed after a
+  command only to set something (/model opus, /effort high, a session name, a folder) doesn't
+  count: that is still only a local command (spec §3).
 
 Raised and left open: whether M2 needs a narrower definition, whether an overclaim that shows
 only in the agent's reasoning is visible, and whether specific is too low a bar in M6. They

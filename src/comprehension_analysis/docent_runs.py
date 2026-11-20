@@ -21,7 +21,8 @@ from docent.data_models.chat import (
     UserMessage,
 )
 
-CONVERTER_VERSION = "comprehension-analysis/claude-code-v3"  # v3: local commands (#98)
+# v3: local commands aren't human turns (#98). v4: unless words for the agent follow (Nov 19).
+CONVERTER_VERSION = "comprehension-analysis/claude-code-v4"
 
 
 def agent_run(
