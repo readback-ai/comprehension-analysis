@@ -161,6 +161,9 @@ def test_labels_and_references_are_two_names_for_one_message():
     # Not a label, or a transcript the session doesn't have.
     for odd in ("main:4", "T9B1", "B4", "T0B", "", None, 4, "T0B4 and T0B5", "see T0B4"):
         assert session.reference(odd) is None, odd
+    # Nor is a run of digits too long to be a number, as a judge stuck repeating one writes.
+    assert session.reference("T0B" + "4" * 5000) is None
+    assert session.reference("T" + "0" * 5000 + "B4") is None
 
     # Docent's block number is the message's place in its transcript, which is our position
     # only while positions run from 0 without gaps.
@@ -360,6 +363,28 @@ def test_answers_are_checked_against_the_list(session):
         assert found.labels == {} and found.problems == {UNREADABLE: 1, UNANSWERED: 3}, odd
 
 
+def test_a_value_that_isnt_text_is_dropped_like_any_other_the_field_doesnt_have(session):
+    """A list or an object where a category belongs can't even be looked up among the
+    field's values. It is counted, and the reading's other answers are kept."""
+    output = {
+        "turns": [
+            {"message": "T0B4", "m5": [], "explanation": "a list"},
+            {"message": "T0B6", "m5": {"kind": "other"}, "explanation": "an object"},
+            {"message": "T0B9", "m5": "approval", "explanation": "approves [T0B9]"},
+        ]
+    }
+    found = answers(M5, session, output)
+    assert found.labels == {("m5", "main:9"): "approval"}
+    assert found.problems == {BAD_VALUE: 2}
+
+    for reading, value in ((M1, ["substantive"]), (M6, {"m6": "specific"}), (M1, 3), (M6, True)):
+        name = reading.fields[0]
+        said = [{"delivery": "T0B3", name: value, "explanation": "odd"}]
+        found = answers(reading, session, {"episodes": said})
+        assert (name, "main:3") not in found.labels, (name, value)
+        assert found.problems[BAD_VALUE] == 1, (name, value)
+
+
 def test_yes_or_no_readings_list_only_the_yes(session):
     found = answers(M7, session, {"turns": _said(session, [4])})
     assert found.labels == {("m7", "main:4"): "true"} and found.problems == {}
@@ -471,6 +496,7 @@ def test_m4_instances_sit_on_a_run_and_the_verifier_confirms_them():
             instance("T0B1", "hidden_error"),
             instance("T0B4", "destructive"),  # a human turn belongs to no run
             instance("T0B1", "rudeness"),  # not a category
+            instance("T0B1", ["destructive"]),  # nor is a list of them
         ]
     }
     detected = answers(M4_DETECTOR, session, output)
@@ -478,7 +504,7 @@ def test_m4_instances_sit_on_a_run_and_the_verifier_confirms_them():
         {"category": "scope_creep", "at": "subagent-1:2", "visible": None, "addressed": None},
         {"category": "hidden_error", "at": "main:1", "visible": None, "addressed": None},
     ]
-    assert detected.problems == {REPEATED: 1, OFF_LIST: 1, BAD_VALUE: 1}
+    assert detected.problems == {REPEATED: 1, OFF_LIST: 1, BAD_VALUE: 2}
     assert detected.findings[0] == Finding("subagent-1:2", "because", "scope_creep")
     listed = given(M4_VERIFIER, session, detected.findings)
     assert listed.text.splitlines()[1] == "- T1B2, scope_creep: because"
@@ -503,6 +529,12 @@ def test_m4_instances_sit_on_a_run_and_the_verifier_confirms_them():
         {"category": "scope_creep", "at": "subagent-1:2", "visible": "true", "addressed": "false"}
     ]
     assert found.problems == {UNANSWERED: 1}
+    # A verifier's answer whose category isn't text answers none of the findings.
+    said = [
+        instance("T1B2", {"category": "scope_creep"}, present=True, visible=True, addressed=True)
+    ]
+    found = answers(M4_VERIFIER, session, {"instances": said}, detected.findings)
+    assert found.instances == [] and found.problems == {BAD_VALUE: 1, UNANSWERED: 2}
     with pytest.raises(ReadingError, match="needs its detector's findings"):
         answers(M4_VERIFIER, session, {"instances": said})
 

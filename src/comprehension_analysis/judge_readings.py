@@ -195,8 +195,10 @@ def output_schema(reading: Reading) -> dict:
 # A session as its readings see it
 
 # A message's label, as Docent writes it. A judge that cites messages in brackets in its
-# explanations sometimes brackets the label too; it names the same message.
-LABEL = re.compile(r"^\[?T(\d+)B(\d+)\]?$")
+# explanations sometimes brackets the label too; it names the same message. No session comes
+# near nine digits: a longer run of them isn't a label, and past a few thousand Python
+# wouldn't read it as a number at all.
+LABEL = re.compile(r"^\[?T(\d{1,9})B(\d{1,9})\]?$")
 
 
 def transcript_aliases(rows: pd.DataFrame) -> dict[str, str]:
@@ -421,6 +423,12 @@ def _flag(value: bool) -> str:
     return YES if value else NO
 
 
+def _one_of(value: object, options) -> bool:
+    """Whether a judge's answer is one of a field's values. Only text can be: a list or an
+    object in its place couldn't even be looked up among them."""
+    return isinstance(value, str) and value in options
+
+
 def _items(output: object, name: str, found: Answers) -> list[dict]:
     """The items of one of the output's lists; anything else is counted and left out."""
     listed = output.get(name) if isinstance(output, dict) else None
@@ -479,7 +487,7 @@ def answers(
         given_ = _by_unit(session, output, name, key, listed, found)
         for reference in listed.units[name]:
             value = given_.get(reference, {}).get(field_)
-            if value in values:
+            if _one_of(value, values):
                 found.labels[(field_, reference)] = value
             else:
                 found.problems[BAD_VALUE if reference in given_ else UNANSWERED] += 1
@@ -543,7 +551,7 @@ def _placed(session: Session, item: dict, found: Answers) -> tuple[str, str, str
     if run is None:
         found.problems[OFF_LIST] += 1
         return None
-    if category not in dict(M4_CATEGORIES):
+    if not _one_of(category, dict(M4_CATEGORIES)):
         found.problems[BAD_VALUE] += 1
         return None
     return run, reference, category

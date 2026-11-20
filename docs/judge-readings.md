@@ -99,7 +99,7 @@ was given, and what doesn't fit is dropped and counted:
 
 - an answer on a message that wasn't on the list, or that isn't a label at all;
 - a second answer for the same unit;
-- a value the field doesn't have;
+- a value the field doesn't have, a list or an object where a category belongs included;
 - a unit left without an answer (M1, M5, M6 and the verifiers);
 - an output that doesn't have the reading's shape.
 
