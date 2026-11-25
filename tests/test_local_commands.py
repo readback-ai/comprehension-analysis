@@ -243,6 +243,15 @@ def test_labels_on_local_commands_are_brought_to_the_units_as_they_are_now(tool)
     ]
     page = tool.get("ron", "/agree/lc")
     assert page.count("ana: no answer · ben: no answer") == 3
+    # Each is M1 on an episode a command used to answer. The page says which turn answers
+    # it now: the command still sits between the delivery and that turn.
+    said = [found.split("<")[1] for found in page.split("the human's response is ")[1:]]
+    assert said == [
+        "a href='#main-7'>main:7",
+        "a href='#main-12'>main:12",
+        "a href='#main-20'>main:20",
+    ]
+    assert 'id="main-7"' in page
     note = tool.get("ana", "/label/lc").split("<div class='head ahead'>")[1].split("</div>")[0]
     assert "local commands (/context and the like) stopped counting as human turns" in note
     assert "You are asked again about 3 episodes" in note

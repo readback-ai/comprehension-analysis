@@ -18,6 +18,7 @@ from typing import Any
 from comprehension_analysis.claude_code import MAIN_TRANSCRIPT
 from comprehension_analysis.rater_tool.codebook import (
     DELIVERY_FIELD,
+    EPISODE,
     FIELDS,
     M4_CATEGORIES,
     MOVE_ON_FIELD,
@@ -842,11 +843,6 @@ def _pass2_controls(
             )
         if in_main and position in anchors:
             episode = anchors[position]
-            response = (
-                f"<a href='#main-{episode.response}'>main:{episode.response}</a>"
-                if episode.response is not None
-                else "the session ends"
-            )
             other = (
                 " (agreed otherwise than in your pass 1)" if position in boundaries.changed else ""
             )
@@ -855,7 +851,7 @@ def _pass2_controls(
                 other += " (asked again: a local command was the response before)"
             out.append(
                 f"<div class=unit><span class=tag>Episode</span> the human's response is "
-                f"{response}{other}</div>"
+                f"{_response(episode)}{other}</div>"
                 + _options(m1, r, value(m1, r), closed)
                 + _when(m1, r, "substantive", _options(m6, r, value(m6, r), closed))
             )
@@ -1353,6 +1349,13 @@ def _said(names: dict[str, str], values: dict, show) -> str:
     return " · ".join(f"{escape(names[r])}: {escape(show(values[r]))}" for r in names)
 
 
+def _response(episode) -> str:
+    """Where an episode's response is, as a link to it: M1 and M6 are judged on that turn."""
+    if episode.response is None:
+        return "none (the session ends)"
+    return f"<a href='#main-{episode.response}'>main:{episode.response}</a>"
+
+
 def _decision(
     field: str,
     ref: str,
@@ -1466,6 +1469,7 @@ def _pass2_decisions(
     for units in by_at.values():  # a message's questions in the codebook's order, M4 last
         units.sort(key=lambda d: order.index(d.field) if d.field in order else len(order))
     deliveries, move_ons = set(labeling.gold_deliveries()), set(labeling.gold_move_ons())
+    episodes = {episode.anchor: episode for episode in labeling.episodes()}
     categories = dict(M4_CATEGORIES)
 
     def controls(row: dict[str, Any]) -> str:
@@ -1478,6 +1482,13 @@ def _pass2_decisions(
                 tags.append("<span class=gold>delivery</span>")
             if position in move_ons:
                 tags.append("<span class=gold>move-on</span>")
+            # M1 and M6 are about the human's response, which isn't always the next message:
+            # say which it is, as the labeling page does.
+            asked = any(
+                not is_m4(d.field) and FIELDS[d.field].unit == EPISODE for d in by_at.get(r, [])
+            )
+            if asked and position in episodes:
+                tags.append(f" the human's response is {_response(episodes[position])}")
             if tags:
                 out.append(f"<div class=unit>{''.join(tags)}</div>")
         for d in by_at.get(r, []):
