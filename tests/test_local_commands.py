@@ -527,6 +527,11 @@ def test_a_finished_rater_is_asked_the_response_after_a_command_again(tool):
     for name in ("ana", "ben"):
         tool.label(name, "m1", "main:3", "substantive", "cal")
         tool.label(name, "m1", "main:8", "none", "cal")
+    # Both give the same answers, but neither has finished again: nothing is agreed on an
+    # answer that can still change (#132 review).
+    tool.get("ana", "/label/cal")  # opening the page settles the gold values
+    assert not [key for key in tool.store.gold("cal") if key[0] == "m1"]
+    assert ("m1", "main:3") in {(d.field, d.ref) for d in tool.labeling("cal").pass2_undecided()}
     res = tool.post("ana", "/label/cal/finish", **{"pass": 2})
     assert [item["text"] for item in res.json()["missing"]] == [
         "M6 Expressed understanding on main:3"

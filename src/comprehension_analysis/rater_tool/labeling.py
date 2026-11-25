@@ -783,6 +783,21 @@ class SessionLabeling:
             return []
         return raters if self.calibration() else raters[:2]
 
+    def compared_values(self, rater: str) -> dict[tuple[str, str], object]:
+        """A rater's pass 2 answers as they are compared with the others': those of the pass
+        as they finished it. On an episode they are asked about again (`asked_again`) they
+        have none until they finish again, since what they give there can still change:
+        nothing is agreed on it, and no one sees it, before that (#132 review)."""
+        values = self.pass2_values(rater)
+        again = set(self.asked_again(rater))
+        if not again:
+            return values
+        return {
+            (field, ref): value
+            for (field, ref), value in values.items()
+            if not (ref in again and not is_m4(field) and FIELDS[field].unit == EPISODE)
+        }
+
     def _gold_values(self) -> dict[tuple[str, str], object]:
         return {key: gold.value for key, gold in self.store.gold(self.session_id).items()}
 
@@ -822,7 +837,7 @@ class SessionLabeling:
         raters = self.pass2_raters()
         if not raters:
             return []
-        values = {rater: self.pass2_values(rater) for rater in raters}
+        values = {rater: self.compared_values(rater) for rater in raters}
         out = []
         for field, ref in self._pass2_units(self._gold_values(), values):
             by_rater = {rater: values[rater].get((field, ref)) for rater in raters}
@@ -855,7 +870,7 @@ class SessionLabeling:
         raters = self.pass2_raters()
         if not raters:
             return []
-        values = {rater: self.pass2_values(rater) for rater in raters}
+        values = {rater: self.compared_values(rater) for rater in raters}
         stored = self.store.gold(self.session_id)
         asked = set(self._pass2_units({key: kept.value for key, kept in stored.items()}, values))
         out = []
@@ -894,7 +909,7 @@ class SessionLabeling:
         raters = self.pass2_raters()
         if not raters:
             return 0
-        values = {rater: self.pass2_values(rater) for rater in raters}
+        values = {rater: self.compared_values(rater) for rater in raters}
         stored = self.store.gold(self.session_id)
         gold = {key: kept.value for key, kept in stored.items()}
         # Agreed values a later rater may still contradict: a calibration session's only.
@@ -951,7 +966,7 @@ class SessionLabeling:
         raters = self.pass2_raters()
         if not raters:
             raise LabelError("pass 2 is decided once two raters have finished it")
-        values = {rater: self.pass2_values(rater) for rater in raters}
+        values = {rater: self.compared_values(rater) for rater in raters}
         if is_m4(field):
             marks = [mark for mark in (values[rater].get((field, ref)) for rater in raters) if mark]
             kept = self.store.gold(self.session_id).get((field, ref))
@@ -1002,5 +1017,5 @@ class SessionLabeling:
         if not raters:
             return False
         gold = self._gold_values()
-        values = {rater: self.pass2_values(rater) for rater in raters}
+        values = {rater: self.compared_values(rater) for rater in raters}
         return all(key in gold for key in self._pass2_units(gold, values))
