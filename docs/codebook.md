@@ -85,16 +85,17 @@ interrupt is a response only if the agent output just before it is a delivery.
 Acceptance takes an explicit statement ("looks good", "yes, continue"). A human who gives the
 next task without one has moved on, also when that task is related to the delivery.
 
-A question about the change makes the response substantive whether or not the turn is a
-verification action (M2): the two are judged separately.
+A question makes the response substantive when it goes into the change itself: why the agent
+made it, whether it is right or enough, what it should do instead. That holds whether or not
+the turn is a verification action (M2): the two are judged separately.
+
+A question that only checks is verification: what was changed, whether the work is finished
+or the server is running, whether the change shows up somewhere else too, why something in
+the build or the environment did not happen. It asks the agent to confirm a state or a
+behavior, and for nothing to be different.
 
 A local slash command (/context, /clear, /model and the like) is not a response: the response
 is the human's next turn after it.
-
-Verification also covers a question that checks a state or a behavior without asking for
-anything to be different: whether the work is finished or the server is running, whether the
-change shows up somewhere else too, what was changed, why something in the build or the
-environment did not happen. Asking why the agent made the change is substantive.
 
 A demonstration is something run or made for the purpose, such as a visualization, an
 analysis or a custom script, and asking for one is substantive. Running the program or the
@@ -330,7 +331,8 @@ From the PI's notes on the Nov 18 calibration meeting.
   the agent did. A question about a plan, or about what a plan leaves out, isn't a
   verification action.
 - A question about the change is substantive (M1) whether or not it is a verification action
-  (M2).
+  (M2). Scoped on Nov 19: a question that only checks what was done or how it behaves is
+  verification.
 - A turn that both directs and asks is a direction (M5), also when it ends in "right?".
 - A request worded as a question is judged from context (M5): it is a question when it is
   open whether the thing can or should be done.
@@ -343,7 +345,8 @@ it.
 - Verification is wider than asking for a check (M1). A question that checks a state or a
   behavior is verification: whether the work is finished or running, whether the change shows
   on the server too, what was changed, why something in the build or the environment did not
-  happen. Why the agent made the change is substantive.
+  happen. This scopes the Nov 18 line on questions about the change: one is substantive when
+  it goes into the change itself, such as why the agent made it or whether it is enough.
 - A question about behavior is not a verification action (M2) unless it asks for a specific
   check. M1's verification and M2's verification action are judged separately, and the two
   names confused raters: see the open questions.
