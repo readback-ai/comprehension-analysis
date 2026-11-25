@@ -565,6 +565,34 @@ def test_a_finished_rater_is_asked_the_response_after_a_command_again(tool):
     ]
 
 
+def test_a_queue_rater_asked_again_doesnt_see_the_others_new_answer_first(tool):
+    """On a queue session both raters have finished pass 2, so both are asked again. Once
+    one has answered and finished again, their answer is compared: the other, who hasn't
+    answered yet, doesn't see pass 2 compared until they have too."""
+    _both_label_the_old_session(tool)
+    tool.convert(old=False)
+    apply(tool.store, "lc", tool.rows(), LATER)
+    labeling = tool.labeling()
+    assert labeling.asked_again("ana") == labeling.asked_again("ben") != []
+    for ref in labeling.asked_again("ana"):
+        tool.label("ana", "m1", ref, "acceptance")
+    tool.finish("ana", 2)
+
+    labeling = tool.labeling()
+    assert labeling.stage("ana", True) == ADJUDICATE and labeling.stage("ben", True) == IN_PASS2
+    assert ("m1", "main:3") in {(d.field, d.ref) for d in labeling.pass2_undecided()}
+    assert "Response to delivery" not in tool.get("ben", "/agree/lc")
+    # Whoever isn't asked again sees it: the rater who has finished again, and the PI.
+    for name in ("ana", "ron"):
+        assert "ana: Acceptance" in tool.get(name, "/agree/lc")
+
+    for ref in labeling.asked_again("ben"):
+        tool.label("ben", "m1", ref, "acceptance")
+    tool.finish("ben", 2)
+    assert "Response to delivery" in tool.get("ben", "/agree/lc")  # pass 2 compared again
+    assert tool.store.gold("lc")[("m1", "main:3")].value == "acceptance"
+
+
 def test_a_boundary_changed_after_pass_2_still_isnt_asked_again(tool):
     """Where no local command changed the episode, a calibration session's finished raters
     aren't asked again (the PI, Nov 17): it is decided where pass 2 is compared."""

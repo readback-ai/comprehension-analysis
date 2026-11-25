@@ -561,13 +561,18 @@ class SessionLabeling:
             for key, label in self.store.labels(self.session_id, rater, PASS2).items()
         }
 
+    def _has_commands(self) -> bool:
+        """Whether the session has a local command at all: read off its rows alone."""
+        rows = self.rows
+        return "kind" in rows.columns and bool((rows["kind"] == "local_command").any())
+
     def command_episodes(self) -> list[str]:
         """The gold episodes that aren't as they were while local commands were human turns
         (#98), by their anchor's reference: a command was the response then, or ended the
         episode before a delivery that is part of it now."""
-        rows = self.rows
-        if "kind" not in rows.columns or not (rows["kind"] == "local_command").any():
+        if not self._has_commands():
             return []
+        rows = self.rows
         now = self.boundaries()
         was = set(episodes(as_before(rows), set(now.deliveries)))
         return [main_ref(episode.anchor) for episode in now.episodes if episode not in was]
@@ -582,6 +587,8 @@ class SessionLabeling:
 
         Nothing records why an answer is missing, so on these episodes a finished rater is
         also asked again after a calibration session's boundary was changed there."""
+        if not self._has_commands():
+            return []  # most sessions: nothing to look up
         finished_at = self.store.finish_times(self.session_id, PASS2).get(rater)
         if finished_at is None:
             return []

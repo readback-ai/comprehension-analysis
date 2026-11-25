@@ -455,9 +455,10 @@ to the hosted tool:
    again, on the response as it is now. That includes a rater who had finished pass 2 (the
    PI, Nov 25; before, they weren't, so nobody was ever asked M1 on such an episode): the
    session is back at pass 2 in their queue, its page says which episodes they are asked
-   about, only those questions are open, and they finish pass 2 again. Until they have, a
-   calibration session's rater doesn't see its pass 2 compared, and the page that compares
-   it names who is still asked. The tool works this out from the session and the labels
+   about, only those questions are open, and they finish pass 2 again. Until they have,
+   they don't see the session's pass 2 compared, on a queue session either: the other
+   rater may have answered and finished again already. The page that compares it names
+   who is still asked. The tool works this out from the session and the labels
    whenever it is opened, so it also holds where the labels were brought over before this
    was so. A misbehavior flag in a run that a command used to start moves
    to the run it is part of now, and what was agreed or decided about that kind in either run

@@ -148,12 +148,14 @@ def add_labeling_routes(
         return session.stage(name, has_active_claim(session.session_id, name))
 
     def sees_pass2(session: SessionLabeling, name: str) -> bool:
-        """Whether `name` may see the session's pass 2 compared. Every rater labels a
-        calibration session, at any time, so only once they have finished its pass 2, and
-        not while they are asked questions again (labeling.asked_again)."""
-        if not session.calibration():
-            return True
-        return store.finished(session.session_id, name, PASS2) and not session.asked_again(name)
+        """Whether `name` may see the session's pass 2 compared. Not while they are asked
+        questions again (labeling.asked_again), on any session: another rater who has
+        finished again has an answer there that they haven't given yet. Every rater labels
+        a calibration session, at any time, so there only once they have finished its
+        pass 2."""
+        if session.asked_again(name):
+            return False
+        return not session.calibration() or store.finished(session.session_id, name, PASS2)
 
     def refuse_stage(session: SessionLabeling, session_stage: str) -> HTTPException:
         text = stage_text(session_stage, session.calibration())
