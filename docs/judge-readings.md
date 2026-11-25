@@ -3,8 +3,8 @@
 What a judge is asked for each session and what it sends back (spec section 10, Judge output
 schemas; #111). `comprehension_analysis.judge_readings` holds this as code. Nothing in it
 calls a model: it gives a runner what to send and turns what comes back into the tables
-[`score-judge`](judge-scoring.md) reads. The part of the runner that makes the calls through
-Docent waits for the Docent check (#109).
+[`score-judge`](judge-scoring.md) reads. [`run-judge`](judge-runner.md) is the runner: it
+makes the calls through Docent.
 
 ## The ten readings
 
@@ -130,10 +130,11 @@ A verifier's answers replace its detector's, in whichever order the two are adde
 about the call (candidate, prompt version, Docent's reading ID, model, provider, reasoning
 effort, tokens and cost), and counts what was dropped from the answers.
 
-## Left for the runner
+## The runner's part
 
-Sending the calls: the session first (so a provider can reuse it between readings), then the
-prompt version's instructions, then `given(...).text`; the reading's schema; the candidate's
-effort; and recording tokens and cost. That part waits for the Docent check (#109), which
-also confirms that a Docent reading can return a list. The prompts themselves are #115 to
-#118.
+[`run-judge`](judge-runner.md) sends the calls: the session first (so a provider can reuse
+it between readings), then the prompt version's instructions, then `given(...).text`, with
+the reading's schema and the candidate's effort, and records tokens and cost. It hasn't
+been run against Docent yet: the Docent check (#109) is its first real call, and also
+confirms that a Docent reading can return a list. The prompts are versions under
+`judge-prompts/` (#115 to #118).
