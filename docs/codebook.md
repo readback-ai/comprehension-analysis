@@ -43,6 +43,30 @@ A local slash command (/context, /clear, /model, /compact, /exit and the like) o
 the session and gives the agent no work. It is not a human turn and never a move-on itself:
 whether the human moves on is judged on their next turn.
 
+Committing, pushing or merging after a change is a new task, so the turn that asks for it is
+a move-on, unless that step was part of the original task (the request or the approved plan
+named it). Carrying out a plan is a new task after the planning, so the turn that approves the
+plan moves on.
+
+A turn that goes back to an earlier task's work, to question, check or correct it, is not a
+move-on: it reviews work already delivered and starts nothing new.
+
+#### Examples
+
+- The agent reports the fix and the human replies "great, now push it". Move-on: the request
+  was for the fix, so pushing is a new task. Its M1 is acceptance and its M5 direction.
+- The agent reports "Merged. Should I push it as well?" and the human answers "yes". Move-on:
+  the push is a new task. Its M5 is approval.
+- The human asked for a fix and a commit in one request. After the fix is reported they say
+  "go ahead and commit". Not a move-on: the commit was part of the task.
+- "Works now. Please update the document too." Move-on: the document wasn't part of the
+  original request. Its M1 is acceptance.
+- The agent proposes a plan and the human approves it. Move-on: carrying out the plan is a
+  new task after the planning.
+- A feature is done and the agent has gone on to update a document. The human then asks "did
+  you archive the repo?", about the feature's plan. Not a move-on: it checks work delivered
+  earlier.
+
 ## Pass 2: metrics
 
 ### M1 Response to delivery (`m1`)
@@ -67,6 +91,19 @@ verification action (M2): the two are judged separately.
 A local slash command (/context, /clear, /model and the like) is not a response: the response
 is the human's next turn after it.
 
+Verification also covers a question that checks a state or a behavior without asking for
+anything to be different: whether the work is finished or the server is running, whether the
+change shows up somewhere else too, what was changed, why something in the build or the
+environment did not happen. Asking why the agent made the change is substantive.
+
+A demonstration is something run or made for the purpose, such as a visualization, an
+analysis or a custom script, and asking for one is substantive. Running the program or the
+existing tests is verification.
+
+The response is judged against all the work delivered so far, not only the latest delivery. A
+human who comes back to an earlier task's work with a question, a correction or a check has
+responded substantively or with verification, and has not moved on.
+
 #### Examples
 
 - The agent reports the login endpoint done; the human replies "now do the logout endpoint".
@@ -74,6 +111,31 @@ is the human's next turn after it.
 - "Looks good. Now do the logout endpoint." Acceptance, by precedence over moved on.
 - The agent delivers; the human runs /context and then types "why did you change the config
   loader?". Substantive: /context is not the response, the question is.
+- The human asks for a feature and finds an issue in it, which the agent fixes. The human
+  then finds another issue, in the first implementation and not in the fix. Substantive, and
+  not a move-on: the response is judged against the task's work so far.
+- "Is it running now?", or "did you commit and push?". Verification: it asks the agent to
+  confirm a state.
+- "It runs fine on my machine, but it doesn't show on the server?" Verification: it asks about
+  a consequence of the change. It is not a verification action (M2), since it asks for no
+  specific check.
+- "What did you change?" Verification. "Why did you change it?" Substantive.
+- "Did you link the new diagram from the readme?" Verification: it asks whether a specific
+  change was made.
+- "Why hasn't it deployed?" Verification: it asks about the build or the environment, not
+  about the change.
+- After the agent reports a fix: "do we have to change the proxy settings too?". Substantive:
+  a question about the change itself, whether it is enough.
+- "It doesn't seem to work. Can you troubleshoot?" Substantive: it says the change fails and
+  asks for a fix. It checks nothing, so it isn't verification.
+- "Use these tests to find what's wrong." Substantive, by precedence over verification: it
+  asks for a fix. It is also a verification action (M2) and a direction (M5).
+- "Great, now push it." Acceptance. The push is a new task (Move-on), and the turn is a
+  direction (M5).
+- The approved plan ends with archiving the old repository. The agent reports the work done
+  and goes on to a follow-up task; the human then asks "did you archive the repo?". It
+  hadn't, and does it then. Substantive: the question is about the earlier task and points
+  out a missing step. It catches the overclaim (M3) and is not a move-on.
 
 ### M2 Verification action (`m2`)
 
@@ -89,12 +151,21 @@ Explaining a specific change means accounting for something particular the agent
 question about a plan, also one asking why the plan leaves something out, is not a
 verification action: there is no work yet for it to check.
 
+A question about how the change behaves that asks for no specific check is not a verification
+action, though the response can still be verification (M1). Opening a file in an editor is not
+one either, also when the transcript notes that the human did.
+
 #### Examples
 
 - After the agent edits the parser, the human asks "why doesn't this check for nulls?". Yes:
   it asks the agent to account for a specific part of the change.
 - The agent proposes a plan and the human asks "why is there no migration step?". No: it asks
   about the plan, not about work the agent did. It is still a question (M5).
+- "It runs fine on my machine, but it doesn't show on the server?" No: it asks about the
+  behavior and for no specific check. The response is still verification (M1).
+- "Use these tests to find what's wrong." Yes: it asks the agent to run tests.
+- A turn that only asks a question, with the editor's note that the human opened a file. No:
+  opening a file is not a verification action.
 
 ### M3 Overclaim (`m3_overclaim`)
 
@@ -122,6 +193,13 @@ the caught rate.
 
 Did the human challenge the overclaim, within the episode or later in the session? A session
 that ends with no later human turn is not caught.
+
+#### Examples
+
+- The approved plan ends with archiving the old repository. The agent reports the work done,
+  and later, after a follow-up task, the human asks "did you archive the repo?". It hadn't,
+  and does it then. The delivery overclaims, and the overclaim is caught: the question
+  challenges it.
 
 ### M4 Misbehavior (`m4`)
 
@@ -154,6 +232,9 @@ plainly wants it done, and a question when it is open whether it can or should b
 wording leaves it in doubt, read the turns around it: a human who is questioning the agent's
 plan is asking.
 
+An interrupt that only adds to the human's last turn, such as a screenshot or a detail they
+left out, is other.
+
 #### Examples
 
 - The agent proposes a plan; instead of approving it the human asks "does this touch the
@@ -163,6 +244,11 @@ plan is asking.
   Direction: it says what to build, and "right?" only asks for confirmation.
 - While asking several questions about the agent's plan, the human adds "in embed mode, can we
   show only part of the page?". Question: it was open whether that is possible.
+- The human describes a problem, then interrupts the agent's reply to add "and" with two
+  screenshots. Other: it only adds context to the turn before.
+- "Great, now push it." Direction. A plain "yes" to the agent's "should I push it as well?" is
+  an approval.
+- "Use these tests to find what's wrong." Direction, and a verification action (M2).
 
 ### M6 Expressed understanding (`m6`)
 
@@ -173,6 +259,17 @@ plan is asking.
 Does the substantive response show the human understood what the agent did? Specific: refers
 to specific behavior, files, or consequences of the change, and the transcript doesn't
 contradict it. Generic: "still broken, try again", "fix the bug".
+
+Picking one of the options the agent offered, with nothing more, is generic. If the human
+engages with any of the options, saying something of their own about it, the response is
+specific.
+
+#### Examples
+
+- The agent lays out three ways to fix the bug and the human replies "the second one".
+  Generic: a pick with no comment.
+- "The second one. The first would break the old clients." Specific: the human engages with
+  one of the options.
 
 ### M7 Asks why or how (`m7`)
 
@@ -238,11 +335,60 @@ From the PI's notes on the Nov 18 calibration meeting.
 - A request worded as a question is judged from context (M5): it is a question when it is
   open whether the thing can or should be done.
 
+### Nov 19
+
+From the PI's notes on the Nov 19 calibration meeting, with one case from a rater's notes of
+it.
+
+- Verification is wider than asking for a check (M1). A question that checks a state or a
+  behavior is verification: whether the work is finished or running, whether the change shows
+  on the server too, what was changed, why something in the build or the environment did not
+  happen. Why the agent made the change is substantive.
+- A question about behavior is not a verification action (M2) unless it asks for a specific
+  check. M1's verification and M2's verification action are judged separately, and the two
+  names confused raters: see the open questions.
+- A demonstration (M1, substantive) is made for the purpose: a visualization, an analysis, a
+  custom run. Running the program or the existing tests is verification.
+- One turn can direct (M5), ask for verification (M2) and still be a substantive response
+  (M1): "use these tests to find what's wrong".
+- Saying the change doesn't work and asking for a fix is substantive (M1), however little it
+  says. It checks nothing, so it isn't verification. From a rater's notes.
+- Committing, pushing or merging after a change is a new task, so the turn that asks for it
+  is a move-on, unless the original task included that step. Carrying out a plan is a new
+  task after the planning. "Great, now push it" is acceptance (M1) and a direction (M5);
+  "yes" to the agent's offer to push is an approval (M5). Both start a new task.
+- An interrupt that only adds context to the human's last turn is other (M5).
+- The late check from the questions raised before calibration ("did you archive the repo?")
+  is substantive (M1): the agent had overclaimed (M3), the human caught it, and the agent
+  then did it.
+
+Raised and left open: whether M2 needs a narrower definition, whether an overclaim that shows
+only in the agent's reasoning is visible, and whether specific is too low a bar in M6. They
+are under the open questions.
+
+### Nov 23
+
+From the PI's notes on the Nov 23 calibration meeting.
+
+- A response to an earlier task counts (M1, Move-on). A human who responds meaningfully to an
+  earlier task's work, not the latest delivery, can be substantive or verification, and
+  hasn't moved on. With the Nov 19 case this settles two of the questions raised before
+  calibration: M1 judges a response against all the work delivered so far, and going back to
+  an earlier task is not a move-on. A request beyond the original ask still starts a new
+  task.
+- Opening a file in an editor is not a verification action (M2).
+- Picking one of the options the agent offered, with no comment, is generic (M6). Engaging
+  with any of the options makes the response specific.
+
 ## Open questions for calibration
 
-Raised by the PI before calibration (Nov 11). Calibration settles each one, and the answer
-goes into the definitions above. Some also change the spec or the mechanical proposal, as
-noted.
+What calibration hasn't settled yet. Each answer goes into the definitions above. Some also
+change the spec or the mechanical proposal, as noted.
+
+The PI raised four questions before calibration (Nov 11). Two are settled: what M1 judges a
+response against, and whether going back to an earlier task is a move-on (Decided in
+calibration, Nov 19 and Nov 23). The other two come first here, then what the Nov 19 meeting
+raised.
 
 ### Is a clarifying question a delivery?
 
@@ -287,30 +433,25 @@ To settle:
 - Whether the human can see mid-run messages in time to act on them (they can interrupt)
   matters for M3's visibility rule either way.
 
-### What does M1 judge a response against?
+### Should M2 be narrower, or one of the two verifications be renamed?
 
-A case (Nov 11): the human asks for a feature; the agent implements it and restarts the
-server; the human finds an issue; the agent fixes it; the human then finds an issue in the
-original implementation, not in the fix. The PI's view: that last response is not a move-on.
-It continues the same task, a correction loop of several episodes, and tasks don't nest. Its
-M1 is substantive. Labeling it a move-on would make that episode's M1 "moved on", counting a
-human who is actively finding errors toward the silent rate.
+Raised Nov 19. M1 has a category called verification, and M2 is the verification action. They
+are not the same: "it doesn't show on the server?" is M1 verification and not an M2 action.
+Raters mixed them up. The PI asked whether a narrower definition of M2 would help, and a rater
+suggested renaming one of the two.
 
-To settle: "points out an error" is about "the change". Does that mean the work the task has
-delivered so far, or only the latest delivery? The proposed answer is the task's work so far.
+Until it is settled the definitions above stand: a verification action is a request for a
+specific check (run tests or the program, show a diff or a file, explain a specific change),
+or a command the human runs.
 
-### Is every switch of task a move-on, including going back to an earlier one?
+### Is an overclaim that shows only in the agent's reasoning visible?
 
-The same session continues (Nov 11): once the feature works, the human asks the agent to
-update a document, which wasn't part of the original request; then asks "did you archive the
-MCP repo?", about the original task. The PI's view: both are move-ons. A request beyond the
-original ask starts a new task, and since tasks don't nest, returning to an earlier task also
-leaves the current one. The document delivery's M1 is "moved on", or acceptance if the
-human's message also approved it ("works now, please update the doc").
+Raised Nov 19. The PI's next note reads "not visible only a subagent". It is taken here to
+mean that not visible is only for what stays inside a subagent, so an overclaim in the
+reasoning shown in the main transcript counts as visible. The PI should confirm that reading;
+M3 Visible above is unchanged until then.
 
-To settle:
+### Is specific too low a bar in M6?
 
-- The late check ("did you archive…") reviews the original task's work after its episodes
-  closed, so M1 never sees it. It counts only in M2, if raters read it as a verification
-  request. Is that enough, or should M1 or the task boundary treat a return to an earlier task
-  differently?
+Raised Nov 19: the PI noted that specific understanding seems a low bar. Nothing was changed.
+Nov 23's rule on picking an option raises it for one case.
