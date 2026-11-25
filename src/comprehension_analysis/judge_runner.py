@@ -585,10 +585,9 @@ class DocentBackend:
         runs = [agent_run(session_id, sessions[session_id], revision) for session_id in missing]
         if runs:
             self.client.add_agent_runs(self.collection_id, runs)
-            there = {
-                **dict(zip(missing, (run.id for run in runs), strict=True)),
-                **self._runs_there(),
-            }
+            # What the first lookup found stays, whatever the second one returns.
+            uploaded = dict(zip(missing, (run.id for run in runs), strict=True))
+            there = {**there, **uploaded, **self._runs_there()}
         self.run_ids = {session_id: there[session_id] for session_id in sessions}
         return len(runs)
 

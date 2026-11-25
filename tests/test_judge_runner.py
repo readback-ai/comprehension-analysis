@@ -396,6 +396,10 @@ class Client:
         return self.results(self.reads[-1]) if self.results else []
 
 
+def fail_from_now(client) -> None:
+    client.dql_fails = True
+
+
 def test_sessions_are_uploaded_unless_this_converters_run_is_there():
     rows = _full(_rows())
     client = Client(there=[("run-a", "a", CONVERTER_VERSION), ("run-b", "b", "an-older-converter")])
@@ -411,6 +415,13 @@ def test_sessions_are_uploaded_unless_this_converters_run_is_there():
     backend = DocentBackend(client, "collection-1", SOL, "v0")
     assert backend.upload({"a": rows}, "revision") == 1
     assert backend.run_ids == {"a": client.uploaded[0].id}
+
+    # Nor does one that fails after the upload lose the runs the first one found.
+    client = Client(there=[("run-a", "a", CONVERTER_VERSION)])
+    client.add_agent_runs = lambda cid, runs: (client.uploaded.extend(runs), fail_from_now(client))
+    backend = DocentBackend(client, "collection-1", SOL, "v0")
+    assert backend.upload({"a": rows, "b": rows}, "revision") == 1
+    assert backend.run_ids == {"a": "run-a", "b": client.uploaded[0].id}
 
 
 def test_a_reading_goes_to_docent_as_one_scripted_reading_with_a_request_per_session():
