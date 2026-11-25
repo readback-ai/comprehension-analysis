@@ -66,7 +66,7 @@ MOVE_ON_FIELD = Field(
     "Pass 1",
     "Move-on",
     HUMAN_TURN,
-    question="Does the human move on here (a new task, without reacting to the last delivery)?",
+    question="Does the human move on here (start a new task, not go on with the last one)?",
 )
 PASS1_FIELDS = (DELIVERY_FIELD, MOVE_ON_FIELD)
 
