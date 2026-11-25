@@ -96,6 +96,16 @@ def episodes(rows: pd.DataFrame, deliveries: set[int]) -> list[Episode]:
     return out
 
 
+def as_before(rows: pd.DataFrame) -> pd.DataFrame:
+    """A session's rows as converter v2 gave them: each local command a human turn (#98).
+    The conversion changed nothing else, so the units a session had then can be worked out
+    from its rows as they are now."""
+    before = rows.copy()
+    local = (before["kind"] == "local_command") & (before["transcript"] == MAIN_TRANSCRIPT)
+    before.loc[local, "is_human_turn"] = True
+    return before
+
+
 def _runs(rows: pd.DataFrame) -> dict[str, str]:
     """Agent messages, by reference, mapped to their agent-action run in main."""
     runs: dict[str, str] = {}

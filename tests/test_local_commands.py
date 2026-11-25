@@ -50,6 +50,12 @@ FLAGS = (
     ("ana", "m4:hidden_error", "main:17", "main:18"),
 )
 LATER = datetime.now(UTC) + timedelta(hours=1)  # after every label these tests make
+SESSIONS = {
+    "lc": "claude_code_local_commands",
+    "s1": "claude_code_session",
+    "cal": "claude_code_command_then_question",
+    "plain": "claude_code_calibration",
+}
 
 
 def _rows(name: str = "claude_code_local_commands") -> pd.DataFrame:
@@ -65,8 +71,9 @@ def _v2(rows: pd.DataFrame) -> pd.DataFrame:
 
 
 class Tool:
-    """The rater tool on one queue session, `lc`, and one more, `s1`, whose only local
-    command comes before the agent's first message."""
+    """The rater tool on one queue session, `lc`, one more, `s1`, whose only local command
+    comes before the agent's first message, and two calibration sessions: `cal`, and `plain`,
+    which has no local command."""
 
     def __init__(self, root: Path):
         self.root = root
@@ -75,16 +82,19 @@ class Tool:
         sampling = root / "sampling"
         sampling.mkdir()
         self.queue = sampling / "rating_queue.csv"
-        pd.DataFrame({"session_id": ["lc", "s1"], "calibration": [False, False]}).to_csv(
-            self.queue, index=False
-        )
+        pd.DataFrame(
+            {
+                "session_id": ["lc", "s1", "cal", "plain"],
+                "calibration": [False, False, True, True],
+            }
+        ).to_csv(self.queue, index=False)
         self.shortlist = sampling / "calibration_shortlist.csv"
         self.db = root / "labels" / "labels.sqlite"
         self.convert(old=True)
 
     def convert(self, *, old: bool) -> None:
         """Write the sessions as converted before #98 (`old`) or now, and start the tool."""
-        for sid, name in (("lc", "claude_code_local_commands"), ("s1", "claude_code_session")):
+        for sid, name in SESSIONS.items():
             rows = _rows(name)
             (_v2(rows) if old else rows).to_parquet(self.messages / f"{sid}.parquet", index=False)
         app = create_app(
@@ -118,12 +128,12 @@ class Tool:
             res = self.client.post("/queue/next", headers={"x-rater": name}, follow_redirects=False)
             assert res.headers["location"] == "/label/lc"
 
-    def label(self, name: str, field: str, ref: str, value) -> None:
-        res = self.post(name, "/label/lc", field=field, ref=ref, value=value)
+    def label(self, name: str, field: str, ref: str, value, sid: str = "lc") -> None:
+        res = self.post(name, f"/label/{sid}", field=field, ref=ref, value=value)
         assert res.status_code == 200, res.text
 
-    def finish(self, name: str, pass_: int) -> None:
-        res = self.post(name, "/label/lc/finish", **{"pass": pass_})
+    def finish(self, name: str, pass_: int, sid: str = "lc") -> None:
+        res = self.post(name, f"/label/{sid}/finish", **{"pass": pass_})
         assert res.status_code == 200 and res.json().get("missing", []) == [], res.text
 
     def decide(self, name: str, field: str, ref: str, value, reason: str = "Decided") -> None:
@@ -216,8 +226,9 @@ def test_labels_on_local_commands_are_brought_to_the_units_as_they_are_now(tool)
         assert not [key for key in labels if key[0] == "m1"]
         assert labels[("m4:scope_creep", "main:13")].value["at"] in ("main:17", "main:19")
         assert ("m4:scope_creep", "main:17") not in labels
-        # Finished raters stay finished, and what was dropped is decided with pass 2.
-        assert labeling.stage(name, True) == ADJUDICATE
+        # What was dropped on an episode, a rater who had finished is asked again.
+        assert labeling.stage(name, True) == IN_PASS2
+        assert labeling.asked_again(name) == ["main:3", "main:8", "main:19"]
     assert set(store.labels("lc", "ana")) >= {("m4:hidden_error", "main:13")}
     assert ("m4:hidden_error", "main:17") not in store.labels("lc", "ana")
     gold = store.gold("lc")
@@ -233,8 +244,9 @@ def test_labels_on_local_commands_are_brought_to_the_units_as_they_are_now(tool)
     page = tool.get("ron", "/agree/lc")
     assert page.count("ana: no answer · ben: no answer") == 3
     note = tool.get("ana", "/label/lc").split("<div class='head ahead'>")[1].split("</div>")[0]
-    assert "its local commands (/context and the like) stopped counting as human turns" in note
-    assert "3 questions on what that changed have no answer of yours" in note
+    assert "local commands (/context and the like) stopped counting as human turns" in note
+    assert "You are asked again about 3 episodes" in note
+    assert "<strong>Asked again: ana and ben.</strong>" in page
     assert "local commands stopped counting as human turns" in page
     # History keeps what was dropped.
     history = store._run(
@@ -331,7 +343,7 @@ def test_the_command_reports_by_queue_row_and_writes_only_when_told(tool, capsys
     assert "- drops 32 answers on a local command, of 2 raters" in out
     assert (
         "- drops 8 answers on an episode a local command changed, of 2 raters, 8 of them from "
-        "a finished pass 2 (decided where pass 2 is compared)" in out
+        "a finished pass 2 (the rater is asked again)" in out
     )
     assert "- drops 1 misbehavior flag of a kind the run already has, of 1 rater" in out
     assert "- moves 2 misbehavior flags to the run they are part of now" in out
@@ -438,3 +450,140 @@ def test_a_page_from_before_the_conversion_is_told_to_reload(tool):
     assert ("m1", "main:3") not in other.store.labels("lc", "ana")
     res = other.post("ana", "/label/lc", basis=other.labeling().boundaries("ana").token, **answer)
     assert res.status_code == 200 and ("m1", "main:3") in other.store.labels("lc", "ana")
+
+
+def _both_label_the_old_calibration_session(tool: Tool) -> None:
+    """ana and ben label `cal` through both passes as it was converted before #98, shaped like
+    the calibration session the bug was found on:
+
+        main:3   the agent delivers        main:5   /context
+        main:7   the human asks why        main:8   the agent answers
+        main:10  /context, and the session ends
+
+    Each /context was a human turn then, and the response to the delivery before it."""
+    for name in ("ana", "ben"):
+        res = tool.client.post("/calibration/cal", headers={"x-rater": name})
+        assert res.status_code == 200, res.text
+    tool.finish("ana", 1, "cal"), tool.finish("ben", 1, "cal")
+    assert tool.post("ana", "/agree/cal/boundaries").status_code == 200
+    assert tool.labeling("cal").episodes() == [Episode(3, (3,), 5), Episode(8, (8,), 10)]
+    for name in ("ana", "ben"):
+        for ref in ("main:3", "main:8"):
+            tool.label(name, "m1", ref, "moved_on", "cal")
+        for ref in ("main:5", "main:10"):
+            tool.label(name, "m5", ref, "other", "cal")
+        tool.label(name, "m5", "main:7", "question", "cal")
+        tool.label(name, "m7", "main:7", True, "cal")
+        tool.finish(name, 2, "cal")
+
+
+def test_a_finished_rater_is_asked_the_response_after_a_command_again(tool):
+    """The PI, Nov 25. The delivery at main:3 is followed by /context and then the human's
+    question, which is the response to it now. Both raters had finished pass 2 with /context
+    as the response; that answer is dropped, and they were never asked M1 on the episode as it
+    is. They are asked again, M6 too when the response is substantive, and for the delivery
+    that only /context and the end of the session follow."""
+    _both_label_the_old_calibration_session(tool)
+    tool.convert(old=False)
+    went_live = datetime.now(UTC)
+    store, rows = tool.store, tool.rows("cal")
+    apply(store, "cal", rows, went_live)
+    labeling = tool.labeling("cal")
+    assert labeling.episodes() == [Episode(3, (3,), 7), Episode(8, (8,), None)]
+    # What is left of their pass 2 is what the export of the session showed.
+    assert sorted(store.labels("cal", "ana", 2)) == [
+        ("m2", "main:7"),
+        ("m3_overclaim", "main:3"),
+        ("m3_overclaim", "main:8"),
+        ("m5", "main:7"),
+        ("m7", "main:7"),
+    ]
+
+    assert labeling.asked_again("ana") == ["main:3", "main:8"]
+    assert labeling.stage("ana", True) == labeling.stage("ben", True) == IN_PASS2
+    page = tool.get("ana", "/label/cal")
+    assert "Finish pass 2" in page and "asked again" in page
+    token = labeling.boundaries("ana").token
+    res = tool.post("ana", "/label/cal/finish", **{"pass": 2}, basis=token)
+    assert [item["text"] for item in res.json()["missing"]] == [
+        "M1 Response to delivery on main:3",
+        "M1 Response to delivery on main:8",
+    ]
+    # Only those questions are open: the rest of a finished pass 2 stays as it was given.
+    res = tool.post("ana", "/label/cal", field="m5", ref="main:7", value="direction")
+    assert res.status_code == 422 and "finished pass 2" in res.json()["detail"]
+    res = tool.post(
+        "ana",
+        "/label/cal",
+        field="m4:scope_creep",
+        ref="main:1",
+        value={"at": "main:1", "visible": False},
+    )
+    assert res.status_code == 422 and "finished pass 2" in res.json()["detail"]
+    assert store.labels("cal", "ana")[("m5", "main:7")].value == "question"
+    # Until they have answered, they don't see pass 2 compared, with the others' new answers.
+    assert "Response to delivery" not in tool.get("ana", "/agree/cal")
+
+    for name in ("ana", "ben"):
+        tool.label(name, "m1", "main:3", "substantive", "cal")
+        tool.label(name, "m1", "main:8", "none", "cal")
+    res = tool.post("ana", "/label/cal/finish", **{"pass": 2})
+    assert [item["text"] for item in res.json()["missing"]] == [
+        "M6 Expressed understanding on main:3"
+    ]
+    tool.label("ana", "m6", "main:3", "specific", "cal")
+    tool.label("ana", "m1", "main:8", "moved_on", "cal")  # an answer given again can be changed
+    tool.label("ana", "m1", "main:8", "none", "cal")
+    tool.finish("ana", 2, "cal")
+    labeling = tool.labeling("cal")
+    assert labeling.asked_again("ana") == [] and labeling.stage("ana", True) != IN_PASS2
+    res = tool.post("ana", "/label/cal", field="m1", ref="main:8", value="moved_on")
+    assert res.status_code == 409  # finished again
+    assert labeling.stage("ben", True) == IN_PASS2
+    tool.label("ben", "m6", "main:3", "generic", "cal")
+    tool.finish("ben", 2, "cal")
+
+    labeling = tool.labeling("cal")
+    assert labeling.stage("ana", True) == labeling.stage("ben", True) == ADJUDICATE
+    assert [(d.field, d.ref) for d in labeling.pass2_undecided()] == [("m6", "main:3")]
+    gold = store.gold("cal")
+    assert gold[("m1", "main:3")].value == "substantive" and gold[("m1", "main:8")].value == "none"
+    assert plan(store, "cal", rows, went_live).changes == 0  # the new answers stay
+    tables = export_tables(store, load_queue(tool.queue), lambda sid: tool.rows(sid))
+    answers = tables["rater_labels"]
+    answers = answers[(answers["session_id"] == "cal") & (answers["field"] == "m1")]
+    assert sorted(zip(answers["rater"], answers["ref"], answers["value"], strict=True)) == [
+        ("ana", "main:3", "substantive"),
+        ("ana", "main:8", "none"),
+        ("ben", "main:3", "substantive"),
+        ("ben", "main:8", "none"),
+    ]
+
+
+def test_a_boundary_changed_after_pass_2_still_isnt_asked_again(tool):
+    """Where no local command changed the episode, a calibration session's finished raters
+    aren't asked again (the PI, Nov 17): it is decided where pass 2 is compared."""
+    tool.convert(old=False)
+    for name in ("ana", "ben"):
+        res = tool.client.post("/calibration/plain", headers={"x-rater": name})
+        assert res.status_code == 200, res.text
+    tool.finish("ana", 1, "plain"), tool.finish("ben", 1, "plain")
+    assert tool.post("ana", "/agree/plain/boundaries").status_code == 200
+    assert tool.labeling("plain").episodes() == [Episode(1, (1,), 2), Episode(6, (6,), 7)]
+    for name in ("ana", "ben"):
+        for ref in ("main:1", "main:6"):
+            tool.label(name, "m1", ref, "acceptance", "plain")
+        for ref in ("main:2", "main:3", "main:7"):
+            tool.label(name, "m5", ref, "direction", "plain")
+        tool.finish(name, 2, "plain")
+    res = tool.post(
+        "ana", "/agree/plain", field="delivery", ref="main:4", value=True, reason="Hands it back"
+    )
+    assert res.status_code == 200, res.text
+    labeling = tool.labeling("plain")
+    assert labeling.episodes()[1] == Episode(6, (4, 6), 7)
+    assert [item["ref"] for item in labeling.missing("ana")] == ["main:6"]
+    assert labeling.asked_again("ana") == [] and labeling.stage("ana", True) == ADJUDICATE
+    res = tool.post("ana", "/label/plain", field="m1", ref="main:6", value="acceptance")
+    assert res.status_code == 409
+    assert "A boundary was changed after you finished pass 2." in tool.get("ana", "/label/plain")
