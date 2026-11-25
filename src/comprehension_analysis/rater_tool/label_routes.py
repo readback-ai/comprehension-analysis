@@ -47,7 +47,6 @@ from comprehension_analysis.rater_tool.label_pages import (
     stage_text,
 )
 from comprehension_analysis.rater_tool.labeling import (
-    DONE,
     IN_PASS1,
     IN_PASS2,
     PASS1,
@@ -284,7 +283,8 @@ def add_labeling_routes(
                 )
             return message_page("Claim released", text)
         transluce = findings(session_id, session.rows) if findings else None
-        return label_page(session, name, session_stage, transluce)
+        blind = queue().blind(session_id)
+        return label_page(session, name, session_stage, transluce, blind=blind)
 
     @app.post("/label/{session_id}")
     def save_label(session_id: str, body: LabelRequest, request: Request) -> dict:
@@ -316,14 +316,15 @@ def add_labeling_routes(
 
     @app.post("/label/{session_id}/note")
     def note(session_id: str, body: NoteRequest, request: Request) -> dict:
-        """A rater's note on a message: free text beside the labels, kept until the session
-        is done. Empty text removes it."""
+        """A rater's note on a message: free text beside the labels. It can be written or
+        changed at any stage, also once the session is done (Nov 24: raters write down what
+        they find later). Empty text removes it."""
         name = rater(request)
 
         def save() -> dict:
             session = stored(session_id)
             session_stage = stage(session, name)
-            if session_stage in (UNCLAIMED, RELEASED, DONE):
+            if session_stage in (UNCLAIMED, RELEASED):
                 raise refuse_stage(session, session_stage)
             try:
                 session.set_note(name, body.ref, body.text)
@@ -468,7 +469,9 @@ def add_labeling_routes(
     ) -> str:
         """The session compared: its pass 2 once that is compared, else its boundaries;
         `?pass=1` shows the boundaries again after that, and `&all=1` every boundary of a
-        calibration session whose boundaries are agreed, to change any of them."""
+        calibration session whose boundaries are agreed, to change any of them. On pass 2,
+        `?all=1` lists every question, to change an answer the raters all gave or add
+        misbehavior none of them marked."""
         name = rater(request)
         session = labeling(session_id)
         if not session.boundaries_compared():
@@ -487,8 +490,17 @@ def add_labeling_routes(
             transluce=findings(session_id, session.rows) if findings else None,
         )
 
+    def listed(session: SessionLabeling) -> set[tuple[str, str]]:
+        """The pass 2 decisions the comparing page lists whatever its view: where the raters
+        differ, and what was decided though they don't."""
+        units = [*session.pass2_disagreements(), *session.pass2_corrections()]
+        return {(unit.field, unit.ref) for unit in units}
+
     @app.post("/agree/{session_id}")
     def decide(session_id: str, body: DecideRequest, request: Request) -> dict:
+        """Decide a boundary or a pass 2 unit, with a reason. Pass 2: any unit once it is
+        compared, also one the raters don't differ on, and misbehavior none of them marked
+        (labeling.decide_pass2)."""
         name = rater(request)
         labeling(session_id)  # settled before the decision's transaction, not inside it
 
@@ -511,9 +523,9 @@ def add_labeling_routes(
                         403, "Finish pass 2 on this calibration session before deciding it."
                     )
                 check_basis(session, None, body.basis)
-                before = {(d.field, d.ref) for d in session.pass2_disagreements()}
+                before = listed(session)
                 session.decide_pass2(body.field, body.ref, body.value, body.reason, name)
-                after = {(d.field, d.ref) for d in session.pass2_disagreements()}
+                after = listed(session)
             except LabelError as error:
                 raise HTTPException(422, str(error)) from error
             return {"undecided": len(session.pass2_undecided()), "reload": before != after}

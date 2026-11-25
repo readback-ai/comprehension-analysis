@@ -81,6 +81,7 @@ header.label .titlerow { display: flex; flex-wrap: wrap; gap: 4px 14px; align-it
 header.label .who { color: var(--muted); font-size: 13px; }
 header.label .ahead { max-width: 760px; margin: 6px 0; padding: 6px 10px; color: #4a3b00;
   background: var(--mark-tint); border: 1px solid #ecd6a6; border-radius: 6px; }
+header.label .later { max-width: 760px; margin: 6px 0; }
 header.label .guides { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px;
   font-size: 13px; }
 header.label details > summary { color: #1f4fae; cursor: pointer; }
@@ -162,7 +163,8 @@ details.codebook dd { margin: 0 0 0 14px; color: #444; }
 .differ a.ref:not([data-todo]) { font-weight: 400; color: var(--muted); }
 .lab .fname { font-weight: 600; color: #2b3240; }
 .lab .said { color: #444; }
-.lab input.reason { width: 320px; font: inherit; font-size: 12px; padding: 2px 6px;
+.lab input.reason, #m4form input.reason { width: 320px; font: inherit; font-size: 12px;
+  padding: 2px 6px;
   border: 1px solid #c5cbd3; border-radius: 5px; }
 .lab button.save { font: inherit; font-size: 12px; padding: 2px 10px; border-radius: 5px;
   border: 1px solid #1f2a44; background: #1f2a44; color: #fff; cursor: pointer; }
@@ -309,7 +311,8 @@ def _calibration(rows: list[tuple[str, str, str, str]]) -> str:
         "everyone has finished pass 1 on a session, agree its boundaries together: that opens "
         "pass 2 on them. If you find a mistake in one later, it can still be changed where "
         "they are compared. Its "
-        "pass 2 is compared across the raters who have finished it. Calibration sessions "
+        "pass 2 is compared across the raters who have finished it; an overclaim or "
+        "misbehavior everyone missed can be added there. Calibration sessions "
         "don't count toward agreement figures.</p><table><thead><tr><th>Session</th>"
         f"<th>Your stage</th><th>Raters</th><th></th></tr></thead><tbody>{body}</tbody></table>"
     )
@@ -480,7 +483,8 @@ HOW_TO = {
         "<strong>misbehavior</strong> with the button at the right of the agent message that "
         "first shows it, one flag per kind per stretch of agent actions. Leave a note on any "
         "message for anything the questions don't cover. Each click saves; finish the pass "
-        "once every question is answered.</p>{ahead}"
+        "once every question is answered. Your answers stay as you finish them: what you "
+        "find later is added where pass 2 is compared, and notes stay open.</p>{ahead}"
     ),
 }
 # A queue session's rater labels pass 2 ahead of the boundaries being agreed.
@@ -513,16 +517,22 @@ def label_page(
     rater: str,
     stage: str,
     transluce: SessionFindings | None = None,
+    *,
+    blind: bool = False,
 ) -> str:
     """The session as the rater labels it: pass 1 or pass 2, or read-only while waiting or
     once done. Only this rater's labels are shown. A queue session's rater who has finished
     pass 1 gets the pass 2 page at once, on their own boundaries until those are agreed
     (`ahead`); a calibration session's sees their pass 1 until then. `transluce` is
     Transluce's overselling finding on the session, shown above it as on the session page
-    (#99)."""
+    (#99).
+
+    A finished pass 2 stays as the rater gave it. The page says where what they find later
+    goes (`_afterwards`): into the gold labels where pass 2 is compared, or, on a session
+    adjudicated by someone else (`blind`, the full sample), into a note. Notes stay open at
+    every stage."""
     sid = labeling.session_id
     notes = labeling.notes(rater)
-    notes_open = stage != DONE
     calibration = labeling.calibration()
     others = "the other raters" if calibration else "the second rater"
     another = "another rater" if calibration else "the second rater"
@@ -600,6 +610,8 @@ def label_page(
                 f"{'has' if open_ == 1 else 'have'} no answer of yours. You aren't asked again: "
                 "it is decided where pass 2 is compared.</div>"
             )
+        if pass_ == PASS2:
+            note += _afterwards(sid, stage, another, blind)
     elif ahead:
         where = "Pass 2, ahead of the boundaries"
         note = (
@@ -656,32 +668,55 @@ def label_page(
         ],
         "categories": dict(M4_CATEGORIES),
         "notes": notes,
-        "notesOpen": notes_open,
     }
     view = session_view(
         sid,
         labeling.rows,
         Proposal([], []),
         controls=controls,
-        tools=_tools(labeling, readonly, notes_open, with_m4=pass_ == PASS2),
+        tools=_tools(labeling, readonly, with_m4=pass_ == PASS2),
         header=header,
         transluce=transluce,
     )
     body = (
-        LABEL_STYLE
-        + view
-        + _state(state)
-        + (_m4_form() if pass_ == PASS2 else "")
-        + (_note_form() if notes_open else "")
+        LABEL_STYLE + view + _state(state) + (_m4_form() if pass_ == PASS2 else "") + _note_form()
     )
     return document(f"Session {sid}", body, LABEL_SCRIPT)
 
 
-def _tools(
-    labeling: SessionLabeling, readonly: bool, notes_open: bool, *, with_m4: bool
-) -> Callable:
-    """The buttons at the right of a message's header line: a note on any message, and in
-    pass 2 a misbehavior flag on every message in an agent-action run."""
+def _afterwards(sid: str, stage: str, another: str, blind: bool) -> str:
+    """What a rater who has finished pass 2 does with something they find later (Nov 24):
+    their own answers stay, and it goes into the gold labels where pass 2 is compared, with
+    a reason like any decision there. Until it is compared, or when someone else adjudicates
+    the session, a note keeps it."""
+    found = "An overclaim or misbehavior you missed, or an answer you would change,"
+    if blind:
+        how = (
+            "This session is adjudicated by someone who didn't label it. For an overclaim or "
+            "misbehavior you missed, or an answer you would change, leave a note on the "
+            "message: they see it there."
+        )
+    elif stage in (ADJUDICATE, DONE):
+        how = (
+            f"{found} goes in where pass 2 is compared, with a one-line reason: "
+            f"<a href='/agree/{escape(sid)}?all=1'>show every question</a>."
+        )
+    else:
+        how = (
+            f"{found} goes in where pass 2 is compared, with a one-line reason, once "
+            f"{another} has finished theirs. Until then, leave a note on the message."
+        )
+    return (
+        "<div class='head later'><strong>Found something after finishing?</strong> Your own "
+        f"answers stay as you finished them. {how} A note can be added on any message at any "
+        "time.</div>"
+    )
+
+
+def _tools(labeling: SessionLabeling, readonly: bool, *, with_m4: bool) -> Callable:
+    """The buttons at the right of a message's header line: a note on any message, at any
+    stage (also once the session is done: raters write down what they find later, Nov 24),
+    and in pass 2 a misbehavior flag on every message in an agent-action run."""
     runs = labeling.units.runs
 
     def tools(row: dict[str, Any]) -> str:
@@ -693,26 +728,25 @@ def _tools(
                 "title='Mark M4 misbehavior that first shows in this message'>"
                 "Flag misbehavior</button>"
             )
-        if notes_open:
-            out.append(
-                f"<button type=button class=noteadd data-ref='{r}' "
-                "title='A remark on this message, for you and the adjudicator'>Note</button>"
-            )
+        out.append(
+            f"<button type=button class=noteadd data-ref='{r}' "
+            "title='A remark on this message, for you and the adjudicator'>Note</button>"
+        )
         return "".join(out)
 
     return tools
 
 
-def _note_box(r: str, notes: dict[str, str], editable: bool = True) -> str:
+def _note_box(r: str, notes: dict[str, str]) -> str:
     """The rater's note on a message, if any; the script keeps it current and adds a box
     where a note is written later."""
     text = notes.get(r)
     if text is None:
         return ""
-    edit = f"<button type=button class=noteedit data-ref='{r}'>Edit</button>" if editable else ""
     return (
         f"<div class=notes data-ref='{r}'><div class=note><span class=notelabel>Your note"
-        f"</span><span class=notetext>{escape(text)}</span>{edit}</div></div>"
+        f"</span><span class=notetext>{escape(text)}</span>"
+        f"<button type=button class=noteedit data-ref='{r}'>Edit</button></div></div>"
     )
 
 
@@ -965,6 +999,13 @@ def agree_page(
     and Rater B. The raters' notes are shown under the messages they are about: until pass 2
     is compared, only those from pass 1, since raters may still be labeling pass 2.
 
+    Once pass 2 is compared, `every` lists every one of its questions with what the raters
+    all gave, and puts a **Flag misbehavior** button on each message of an agent-action run
+    (Nov 24): whoever decides the session can change an answer the raters all gave or add
+    misbehavior none of them marked, with a reason like any decision. What was decided that
+    way is listed from then on, with the differences. It sets the gold value; the raters'
+    own answers aren't changed.
+
     `pass2` is whether the reader may see pass 2 compared (on a calibration session, only
     once they have finished it themselves). `boundaries` asks for the boundaries once pass 2
     is compared too.
@@ -984,8 +1025,10 @@ def agree_page(
     calibration = labeling.calibration()
     agreed = labeling.boundaries_agreed()
     compared2 = agreed and pass2 and bool(labeling.pass2_raters())
+    every_pass2 = every and compared2 and not boundaries
     every = every and labeling.changeable()
     finish, unfinished, switch, confirm = "", [], "", ""
+    though = "Changed though the raters agreed"
     listing = (
         "Only the units where the raters differ are listed; where they agree, that is the gold "
         "value."
@@ -1077,10 +1120,33 @@ def agree_page(
         names = rater_names(sid, labeling.pass2_raters(), blind)
         stage_name, fields = "Pass 2", PASS2_FIELDS
         disagreements = labeling.pass2_disagreements()
+        corrections = labeling.pass2_corrections()
         listed = [(d.field, d.ref, d.at) for d in disagreements]
-        undecided = len(labeling.pass2_undecided())
-        decisions = _pass2_decisions(labeling, disagreements, names, gold)
+        changed, though = [d.at for d in corrections], "Added or changed though the raters agreed"
+        undecided = sum((d.field, d.ref) not in gold for d in disagreements)
+        rest: list[Pass2Disagreement] = []
+        if every_pass2:
+            shown = {(d.field, d.ref) for d in (*disagreements, *corrections)}
+            rest = [d for d in labeling.pass2_compared() if (d.field, d.ref) not in shown]
+            listing = (
+                "Every question is listed with what the raters gave, to change any answer, and "
+                "each message of an agent-action run has a Flag misbehavior button, to add "
+                "misbehavior no one marked."
+            )
+        decisions = _pass2_decisions(labeling, disagreements, corrections, rest, names, gold)
         after = "Gold labels are exported with export-labels (docs/rater-tool.md)."
+        if every_pass2:
+            after = (
+                f"<a href='/agree/{escape(sid)}'>Show only where the raters differ</a>. A "
+                "change here sets the gold value; the raters' own answers stay as they "
+                f"finished them. {after}"
+            )
+        else:
+            after = (
+                "An overclaim or misbehavior the raters all missed can still be added, and an "
+                "answer they all gave changed if it is a mistake: "
+                f"<a href='/agree/{escape(sid)}?all=1'>show every question</a>. {after}"
+            )
         if any(_unanswered(d.field, value) for d in disagreements for value in d.values.values()):
             cause = (
                 "a boundary was changed after they finished pass 2, or the session's local "
@@ -1112,9 +1178,7 @@ def agree_page(
     links = " ".join(
         _link(at, (field, unit), (field, unit) not in gold) for field, unit, at in listed
     )
-    also = (
-        f" · Changed though the raters agreed: {' '.join(map(_link, changed))}" if changed else ""
-    )
+    also = f" · {though}: {' '.join(map(_link, dict.fromkeys(changed)))}" if changed else ""
     finding = (
         f"<a class=finding href='#{TRANSLUCE_PANEL}'>Transluce's finding</a>" if transluce else ""
     )
@@ -1143,6 +1207,7 @@ def agree_page(
         labeling.rows,
         Proposal([], []),
         controls=controls,
+        tools=_flag_tools(labeling) if every_pass2 else None,
         header=header,
         transluce=transluce,
     )
@@ -1156,7 +1221,47 @@ def agree_page(
             "basis": basis,
         }
     )
-    return document(f"Adjudicate {sid}", LABEL_STYLE + view + state, AGREE_SCRIPT)
+    body = LABEL_STYLE + view + state + (_m4_decide_form() if every_pass2 else "")
+    return document(f"Adjudicate {sid}", body, AGREE_SCRIPT)
+
+
+def _flag_tools(labeling: SessionLabeling) -> Callable:
+    """Where every pass 2 question is listed: a button on each message of an agent-action
+    run, to add misbehavior that first shows there and that no rater marked."""
+    runs = labeling.units.runs
+
+    def tools(row: dict[str, Any]) -> str:
+        r = ref(row["transcript"], int(row["position"]))
+        if r not in runs:
+            return ""
+        return (
+            f"<button type=button class=m4add data-at='{r}' data-run='{runs[r]}' "
+            "title='Add M4 misbehavior that first shows in this message and that no rater "
+            "marked'>Flag misbehavior</button>"
+        )
+
+    return tools
+
+
+def _m4_decide_form() -> str:
+    """The form the Flag misbehavior button opens where pass 2 is compared: a rater's flag
+    (`_m4_form`) with the reason every decision needs."""
+    categories = "".join(
+        f"<label><input type=radio name=category value='{value}'> {escape(label)}</label> "
+        for value, label in M4_CATEGORIES
+    )
+    yes_no = "<label><input type=radio name={0} value=true> Yes</label> " + (
+        "<label><input type=radio name={0} value=false> No</label>"
+    )
+    return (
+        "<form id=m4form hidden><fieldset><legend>M4 misbehavior no rater marked</legend>"
+        f"{categories}</fieldset>"
+        f"<fieldset><legend>Visible?</legend>{yes_no.format('visible')}</fieldset>"
+        f"<fieldset id=m4addressed><legend>Addressed?</legend>{yes_no.format('addressed')}"
+        "</fieldset><input class=reason id=m4reason maxlength=300 placeholder='One-line reason'> "
+        "<button type=submit>Save</button> <button type=button id=m4cancel>Cancel</button> "
+        f"<span id=m4error></span><span class=def>{escape(m4_definition())}</span></form>"
+    )
 
 
 def _had_command_turns(labeling: SessionLabeling) -> bool:
@@ -1331,11 +1436,24 @@ M4_CHOICES = (
 
 
 def _pass2_decisions(
-    labeling: SessionLabeling, disagreements: list[Pass2Disagreement], names, gold
+    labeling: SessionLabeling,
+    disagreements: list[Pass2Disagreement],
+    corrections: list[Pass2Disagreement],
+    rest: list[Pass2Disagreement],
+    names,
+    gold,
 ) -> Callable:
+    """The pass 2 decisions under each message: one for each unit the raters differ on, and
+    one for each gold value decided though they don't (`corrections`: an answer they all
+    gave that was changed, or misbehavior none of them marked). `rest` is every other unit,
+    listed to change any of them."""
+    differ = {(d.field, d.ref) for d in disagreements}
+    order = [spec.name for spec in PASS2_FIELDS]
     by_at: dict[str, list[Pass2Disagreement]] = {}
-    for d in disagreements:
+    for d in (*disagreements, *corrections, *rest):
         by_at.setdefault(d.at, []).append(d)
+    for units in by_at.values():  # a message's questions in the codebook's order, M4 last
+        units.sort(key=lambda d: order.index(d.field) if d.field in order else len(order))
     deliveries, move_ons = set(labeling.gold_deliveries()), set(labeling.gold_move_ons())
     categories = dict(M4_CATEGORIES)
 
@@ -1353,8 +1471,12 @@ def _pass2_decisions(
                 out.append(f"<div class=unit>{''.join(tags)}</div>")
         for d in by_at.get(r, []):
             decided = gold.get((d.field, d.ref))
-            todo = decided is None
-            said = _said(names, d.values, lambda v, f=d.field: _show(f, v))
+            differs = (d.field, d.ref) in differ
+            todo = differs and decided is None
+            if differs:
+                said = _said(names, d.values, lambda v, f=d.field: _show(f, v))
+            else:  # they all gave it; for misbehavior none of them marked, "none marked"
+                said = f"all raters: {escape(_show(d.field, next(iter(d.values.values()))))}"
             if is_m4(d.field):
                 label = f"M4 {categories[d.field.split(':', 1)[1]]} (run {d.ref})"
                 choices, definition = M4_CHOICES, ""
@@ -1681,12 +1803,9 @@ function renderNote(ref) {
   const label = document.createElement('span'); label.className = 'notelabel';
   label.textContent = 'Your note';
   const body = document.createElement('span'); body.className = 'notetext'; body.textContent = text;
-  note.append(label, body);
-  if (S.notesOpen) {
-    const edit = document.createElement('button'); edit.type = 'button';
-    edit.className = 'noteedit'; edit.dataset.ref = ref; edit.textContent = 'Edit';
-    note.append(edit);
-  }
+  const edit = document.createElement('button'); edit.type = 'button';
+  edit.className = 'noteedit'; edit.dataset.ref = ref; edit.textContent = 'Edit';
+  note.append(label, body, edit);
   box.append(note);
 }
 if (noteForm) {
@@ -1812,6 +1931,60 @@ document.addEventListener('click', async event => {
     result.append(' ', reloadLink());
   } else result.textContent = data.undecided ? 'Saved.' : 'All decided.';
 });
+// Misbehavior no rater marked (the form is there when every question is listed): added on the
+// message that first shows it, as a rater flags it, with the reason every decision needs.
+const m4form = document.getElementById('m4form');
+if (m4form) {
+  const error = document.getElementById('m4error');
+  const showAddressed = () => {
+    const visible = m4form.querySelector('[name=visible]:checked');
+    document.getElementById('m4addressed').hidden = !(visible && visible.value === 'true');
+  };
+  let saving = false;
+  document.addEventListener('click', event => {
+    const add = event.target.closest('.m4add');
+    if (!add || saving) return;
+    // A message's own band of decisions and notes: a direct child, since a message that
+    // launched a subagent holds the subagent's messages inside its body.
+    const msg = document.getElementById(add.dataset.at.replace(':', '-'));
+    let band = msg.querySelector(':scope > .labels');
+    if (!band) {
+      band = document.createElement('div'); band.className = 'labels'; msg.append(band);
+    }
+    band.append(m4form); m4form.hidden = false; m4form.reset();
+    m4form.dataset.at = add.dataset.at; m4form.dataset.run = add.dataset.run;
+    error.textContent = '';
+    showAddressed();
+  });
+  m4form.addEventListener('change', showAddressed);
+  m4form.addEventListener('input', () => { error.textContent = ''; });
+  document.getElementById('m4cancel').addEventListener('click', () => { m4form.hidden = true; });
+  m4form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (saving) return;
+    const pick = name => m4form.querySelector(`[name=${name}]:checked`);
+    const category = pick('category'), visible = pick('visible'), addressed = pick('addressed');
+    const reason = document.getElementById('m4reason').value;
+    if (!category || !visible) { error.textContent = 'Pick a category and visible.'; return; }
+    const isVisible = visible.value === 'true';
+    if (isVisible && !addressed) { error.textContent = 'Say whether it was addressed.'; return; }
+    if (!reason.trim()) { error.textContent = 'Give a one-line reason.'; return; }
+    const body = {field: 'm4:' + category.value, ref: m4form.dataset.run, reason,
+      value: {at: m4form.dataset.at, visible: isVisible,
+        addressed: isVisible ? addressed.value === 'true' : null}};
+    saving = true;
+    m4form.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    let res = null;
+    try { res = await post(S.post, S.basis ? {...body, basis: S.basis} : body); } catch (e) {}
+    if (res && res.ok) { location.reload(); return; }  // it shows with the other decisions
+    saving = false;
+    m4form.querySelectorAll('button').forEach(b => { b.disabled = false; });
+    let detail = res ? res.statusText : 'no connection';
+    if (res) { try { detail = (await res.json()).detail || detail; } catch (e) {} }
+    error.textContent = 'Not saved: ' + detail;
+    if (res && res.headers.get('X-Reload')) error.append(' ', reloadLink());
+  });
+}
 // A calibration session's raters say when its boundaries are agreed. It can't be undone, so
 // it takes a second click.
 const agreed = document.getElementById('agreed');

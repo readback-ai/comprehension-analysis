@@ -3,8 +3,9 @@
 Every label is stored with its session, rater, pass, field, transcript-qualified message
 reference and the time it was given; every change is also appended to a history. Labels are
 blind per rater: the labeling pages read one rater's labels, and only adjudication reads the
-compared raters' labels side by side. Gold labels carry who decided and, where the raters
-disagreed, a reason; a gold misbehavior value of null means the adjudicator found none. Claims
+compared raters' labels side by side. Gold labels carry who decided and, where it wasn't
+simply what the raters all gave, a reason; a gold misbehavior value of null means the
+adjudicator found none. Claims
 record which rater took which session: from the rating queue, where a claim may be for pass 2
 only (a rater replacing one whose pass 2 stalled), or a calibration session, which every rater
 takes. A session's pass 2 opening time starts that pass's week. Notes are a rater's free-text

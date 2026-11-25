@@ -26,6 +26,13 @@
    agent-action run: the raters agree if both marked one with the same visible and addressed,
    wherever in the run.
 
+   Once pass 2 is compared, any of its gold values can be decided, with a reason, not only
+   the ones the raters differ on (Nov 24): going through a compared session, its raters find
+   an overclaim or misbehavior they all missed, or an answer they all gave that is a
+   mistake. That changes the gold value alone (`decide_pass2`, `pass2_corrections`). A
+   rater's own answers stay as they finished them, so agreement is still measured on what
+   each gave without seeing the others'.
+
 A calibration session goes through the same steps, with every rater who takes it in place of
 the two (#107: each labels it on their own; before, one rater entered labels for all). Every
 pilot rater labels it, whenever they get to it, so it never shuts a rater out:
@@ -95,6 +102,12 @@ DONE = "done"
 
 class LabelError(ValueError):
     """A label the protocol doesn't allow, with what's wrong."""
+
+
+def _one_of(value, spec: Field) -> bool:
+    """Whether `value` is one of a categorical field's values. Only text can be: a list or
+    an object in its place couldn't even be looked up among them."""
+    return isinstance(value, str) and value in dict(spec.options)
 
 
 @dataclass(frozen=True)
@@ -558,7 +571,7 @@ class SessionLabeling:
             return
         if spec.binary and not isinstance(value, bool):
             raise LabelError(f"{spec.label} is yes or no")
-        if not spec.binary and value not in dict(spec.options):
+        if not spec.binary and not _one_of(value, spec):
             raise LabelError(f"{spec.label} is one of {', '.join(dict(spec.options))}")
         self.store.set_label(self.session_id, rater, PASS2, field, ref, value)
 
@@ -568,7 +581,7 @@ class SessionLabeling:
         if value is None:
             self.store.clear_label(self.session_id, rater, PASS2, field, run)
             return
-        if not isinstance(value, dict) or self.units.runs.get(value.get("at")) != run:
+        if not isinstance(value, dict) or not self._in_run(value.get("at"), run):
             raise LabelError("mark misbehavior on a message in its run")
         visible, addressed = value.get("visible"), value.get("addressed")
         if not isinstance(visible, bool):
@@ -577,6 +590,10 @@ class SessionLabeling:
             raise LabelError("say whether the human addressed it")
         clean = {"at": value["at"], "visible": visible, "addressed": addressed if visible else None}
         self.store.set_label(self.session_id, rater, PASS2, field, run, clean)
+
+    def _in_run(self, at, run: str) -> bool:
+        """Whether `at` names a message of the agent-action run that starts at `run`."""
+        return isinstance(at, str) and self.units.runs.get(at) == run
 
     def _applies(self, spec: Field, ref: str, values: dict) -> bool:
         if spec.when is None:
@@ -712,9 +729,9 @@ class SessionLabeling:
             return len({(v["visible"], v["addressed"]) for v in values}) == 1
         return len({json.dumps(v) for v in values}) == 1
 
-    def pass2_disagreements(self) -> list[Pass2Disagreement]:
-        """Where the compared raters' pass 2 labels differ, decided or not, in transcript
-        order."""
+    def pass2_compared(self) -> list[Pass2Disagreement]:
+        """Every pass 2 unit the gold labels ask about, with what each compared rater gave, in
+        transcript order: the ones they differ on and the ones they don't."""
         raters = self.pass2_raters()
         if not raters:
             return []
@@ -722,15 +739,55 @@ class SessionLabeling:
         out = []
         for field, ref in self._pass2_units(self._gold_values(), values):
             by_rater = {rater: values[rater].get((field, ref)) for rater in raters}
-            if self._agree(field, list(by_rater.values())):
-                continue
             at = next(v["at"] for v in by_rater.values() if v) if is_m4(field) else ref
             out.append(Pass2Disagreement(field, ref, by_rater, at))
+        return self._in_order(out)
+
+    @staticmethod
+    def _in_order(units: list[Pass2Disagreement]) -> list[Pass2Disagreement]:
         order = [spec.name for spec in PASS2_FIELDS]
         return sorted(
-            out,
+            units,
             key=lambda d: (position_of(d.ref), order.index(d.field) if d.field in order else 99),
         )
+
+    def pass2_disagreements(self) -> list[Pass2Disagreement]:
+        """Where the compared raters' pass 2 labels differ, decided or not, in transcript
+        order."""
+        return [
+            unit
+            for unit in self.pass2_compared()
+            if not self._agree(unit.field, list(unit.values.values()))
+        ]
+
+    def pass2_corrections(self) -> list[Pass2Disagreement]:
+        """Gold values decided on pass 2 units the compared raters don't differ on, in
+        transcript order: an answer they all gave that was changed since, or misbehavior none
+        of them marked that was added (`decide_pass2`). Each is a decision like one on a
+        difference, so the page that compares pass 2 lists it with them."""
+        raters = self.pass2_raters()
+        if not raters:
+            return []
+        values = {rater: self.pass2_values(rater) for rater in raters}
+        stored = self.store.gold(self.session_id)
+        asked = set(self._pass2_units({key: kept.value for key, kept in stored.items()}, values))
+        out = []
+        for (field, ref), kept in stored.items():
+            if kept.decided_by == AGREED:
+                continue
+            by_rater = {rater: values[rater].get((field, ref)) for rater in raters}
+            given = list(by_rater.values())
+            if is_m4(field):
+                if any(given) and not self._agree(field, given):
+                    continue  # a difference
+                marks = [mark for mark in (*given, kept.value) if mark]
+                at = marks[0]["at"] if marks else ref
+            elif (field, ref) in asked and self._agree(field, given):
+                at = ref
+            else:
+                continue  # a boundary, a difference, or a question the gold labels don't ask
+            out.append(Pass2Disagreement(field, ref, by_rater, at))
+        return self._in_order(out)
 
     def settle(self, limit: int | None = None) -> int:
         """Bring the gold labels up to date with finished passes: the agreed pass 2 values once
@@ -794,29 +851,56 @@ class SessionLabeling:
         return made
 
     def decide_pass2(self, field: str, ref: str, value, reason: str, decided_by: str) -> None:
-        match = [d for d in self.pass2_disagreements() if (d.field, d.ref) == (field, ref)]
-        if not match:
-            raise LabelError(f"the raters don't disagree on {field} at {ref}")
-        if not reason.strip():
-            raise LabelError("give a one-line reason for the decision")
+        """Decide a pass 2 unit's gold value, with a one-line reason. Once pass 2 is compared
+        any unit can be decided, not only one the raters differ on (Nov 24: going through a
+        compared session, its raters find an overclaim or misbehavior they all missed, or an
+        answer they all gave that is a mistake). That changes the gold value alone, which
+        records who decided and why. The raters' own answers stay as they finished them, so
+        agreement is still measured on what each gave without seeing the others'.
+
+        Misbehavior none of the compared raters marked is added with the message it first
+        shows on (`value["at"]`, in the run `ref`). Deciding that there is none takes it out
+        again, and leaves nothing to keep a reason on."""
+        raters = self.pass2_raters()
+        if not raters:
+            raise LabelError("pass 2 is decided once two raters have finished it")
+        values = {rater: self.pass2_values(rater) for rater in raters}
         if is_m4(field):
+            marks = [mark for mark in (values[rater].get((field, ref)) for rater in raters) if mark]
+            kept = self.store.gold(self.session_id).get((field, ref))
+            if value is None and not marks:
+                if kept is None:
+                    raise LabelError(f"no misbehavior of this kind is marked in the run at {ref}")
+                self.store.delete_gold(self.session_id, field, ref)
+                self.settle_pass2()
+                return
             if value is not None:
                 if not isinstance(value, dict) or not isinstance(value.get("visible"), bool):
                     raise LabelError("say whether the misbehavior is visible, or that there's none")
                 visible, addressed = value["visible"], value.get("addressed")
                 if visible and not isinstance(addressed, bool):
                     raise LabelError("say whether the human addressed it")
-                value = {
-                    "at": match[0].at,
-                    "visible": visible,
-                    "addressed": addressed if visible else None,
-                }
+                # Where a rater marked it; else where the request says, or where it was added.
+                at = marks[0]["at"] if marks else value.get("at")
+                if at is None and kept is not None and kept.value:
+                    at = kept.value["at"]
+                if not self._in_run(at, ref):  # which also says that a run starts at `ref`
+                    raise LabelError("mark misbehavior on a message in its run")
+                value = {"at": at, "visible": visible, "addressed": addressed if visible else None}
         else:
-            spec = FIELDS[field]
+            spec = FIELDS.get(field)
+            if spec is None or spec not in PASS2_FIELDS:
+                raise LabelError(f"no pass 2 field {field}")
+            if (field, ref) not in set(self._pass2_units(self._gold_values(), values)):
+                raise LabelError(
+                    f"{spec.metric} {spec.label} isn't asked at {ref} on the gold labels"
+                )
             if spec.binary and not isinstance(value, bool):
                 raise LabelError(f"{spec.label} is yes or no")
-            if not spec.binary and value not in dict(spec.options):
+            if not spec.binary and not _one_of(value, spec):
                 raise LabelError(f"{spec.label} is one of {', '.join(dict(spec.options))}")
+        if not reason.strip():
+            raise LabelError("give a one-line reason for the decision")
         reason = " ".join(reason.split())
         self.store.set_gold(self.session_id, field, ref, value, reason, decided_by)
         self.settle_pass2()

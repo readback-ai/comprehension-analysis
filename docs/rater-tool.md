@@ -199,7 +199,8 @@ who hasn't may still label it.
 - Its pass 2 is compared once two raters have finished it, across everyone who has. A unit is
   listed unless all of them gave the same value. A rater who finishes later joins: a value
   the earlier raters agreed on that the later one didn't give becomes a difference to decide,
-  and a decision already made stands.
+  and a decision already made stands. What they all gave can be changed too, and misbehavior
+  none of them marked added (Adding or changing what the raters agree on, below).
 
 A calibration session is never compared while fewer than two raters have finished the pass.
 
@@ -213,8 +214,9 @@ box for a remark the questions don't cover (a doubt, a reason, an overclaim Tran
 missed); it is yours alone until adjudication, where both raters' notes show under the
 message, and the export carries it. The boundaries comparison shows only the notes a rater
 wrote before finishing pass 1: a later one can say what they labeled in pass 2, which the
-other rater may still be labeling, so it shows once pass 2 is compared. Notes stay open until
-the session is done.
+other rater may still be labeling, so it shows once pass 2 is compared. Notes stay open at
+every stage, also once the session is done: write one, or change it, whenever you find
+something.
 
 **Pass 1**. The tool's guess starts filled in: the proposed deliveries and move-ons are at
 Yes, every other agent message at No. Change what is wrong; rows you change are marked and
@@ -252,6 +254,12 @@ starts, and it won't start if a field's definition is missing. The bar counts th
 still unanswered and jumps to the next one. **Finish pass 2** lists anything still
 unanswered, with links.
 
+A finished pass 2 stays as you gave it. What you find afterwards (an overclaim or misbehavior
+you missed, an answer you would change) goes into the gold labels where pass 2 is compared,
+with a reason (Adding or changing what the raters agree on, below). The finished page says so
+and links there. Until pass 2 is compared, or on a full-sample session, which its raters
+don't adjudicate, leave a note on the message.
+
 **Pass 2 ahead of the boundaries.** On a queue session you don't wait for the second rater.
 When you finish pass 1 the page goes on to pass 2, and the queue page offers **label pass
 2**. You label it on your own boundaries, each replaced by the gold one as soon as it has
@@ -283,6 +291,28 @@ listed once the gold value of the field it depends on makes it apply, so a decis
 one in; the page reloads to show it. If a later decision means it no longer applies, its gold
 value is dropped. Every decision is a click plus a one-line reason. **Boundaries**, at the top,
 shows the pass 1 comparison again (`/agree/<session_id>?pass=1`), and **Pass 2** goes back.
+
+**Adding or changing what the raters agree on** (**show every question**,
+`/agree/<session_id>?all=1`). Going through a compared session, its raters find things they
+all missed: an overclaim on a delivery none of them flagged, misbehavior none of them marked,
+or an answer they all gave that is a mistake (Nov 24). Once pass 2 is compared, whoever may
+decide the session can put that right:
+
+- **Show every question** lists every pass 2 question under its message with what the raters
+  gave ("all raters: no"). Pick the value, give a one-line reason and save, as for a
+  difference. Setting an overclaim to yes brings in its visible and caught questions, which
+  are then decided like any difference.
+- In that view every message of an agent-action run has **Flag misbehavior**, as on the
+  labeling page: a category, visible, addressed, and a reason. It adds misbehavior no rater
+  marked, on that message. Deciding **None** on it later takes it out again.
+- What was decided this way is listed from then on in both views, with the differences, and
+  named at the top ("Added or changed though the raters agreed"). It can be decided again.
+
+This sets the gold value alone, with who decided and why. Each rater's own answers stay as
+they finished them, so agreement is still measured on what each gave without seeing the
+others'. A full-sample session is changed only by whoever adjudicates it, like its
+differences. On a calibration session a rater who hasn't finished pass 2 doesn't see any of
+it, and a value decided this way stands when their labels join.
 
 The bar counts what is undecided and **Next undecided** shows the next one, opening a
 subagent's folded transcript if a misbehavior flag was put on one of its messages. Raters
@@ -348,12 +378,14 @@ to run without the queue file, or if a labeled session isn't in it.
 | `rater_labels` | rater and unit, every field but M4, from passes the rater finished | rater, pass, metric, field, ref, value, proposed (pass 1: what the proposal said), labeled_at |
 | `rater_misbehavior` | M4 instance a rater marked | rater, run, category, at (the message it was marked on), visible, addressed, labeled_at |
 | `gold_labels` | unit with a gold value, once that stage is adjudicated | pass, metric, field, ref, value, resolution (`agreed`: every compared rater gave it; or `decided`), reason, decided_by, decided_at |
-| `gold_misbehavior` | M4 instance a compared rater marked | run, category, present, at, visible, addressed, resolution, reason, decided_by, decided_at |
+| `gold_misbehavior` | M4 instance a compared rater marked, or that was added where pass 2 is compared | run, category, present, at, visible, addressed, resolution, reason, decided_by, decided_at |
 | `rater_notes` | note a rater left on a message, in any session with a claim | rater, ref, text, noted_at |
 
 Values are strings: `true` and `false` for yes-or-no fields, the category otherwise. A
-`decided` gold value always has a reason. `rater_tool/export.py` holds the column types, and
-a test pins them.
+`decided` gold value always has a reason. It is a difference the raters had, or a value they
+agreed on that was changed since, or misbehavior none of them marked: `rater_labels` and
+`rater_misbehavior` say which, since they keep what each rater gave. `rater_tool/export.py`
+holds the column types, and a test pins them.
 
 ## Hosting
 

@@ -13,9 +13,10 @@ tool. Run it with `uv run export-labels`; it writes each table as Parquet and CS
 - `gold_labels`: one row per unit with a gold value, once that stage of the session is
   adjudicated (boundaries once all are decided; pass 2 likewise). `resolution` says how the
   value was reached: `agreed` (every compared rater gave it: a session's two, or all of a
-  calibration session's) or `decided` (with a reason).
+  calibration session's) or `decided` (with a reason): a difference, or a value the raters
+  agreed on that was changed where pass 2 is compared (labeling.decide_pass2).
 - `gold_misbehavior`: one row per M4 instance a compared rater marked, with whether gold has
-  it.
+  it, and one per instance none of them marked that was added where pass 2 is compared.
 - `rater_notes`: one row per note a rater left on a message, in any session with a claim;
   free text beside the labels, for reading, not statistics.
 

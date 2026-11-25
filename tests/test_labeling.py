@@ -1554,7 +1554,7 @@ def test_a_note_goes_with_the_rater_to_adjudication_and_the_export(client, tmp_p
     assert "ana's note" in agree and "Transluce missed the claim" in agree
     assert "ben's note" in agree and "borderline" in agree
 
-    # Notes stay open until the session is done, then the export carries them. One written
+    # Notes stay open at every stage, and the export carries them. One written
     # after pass 1 can say what its author labeled in pass 2, which the other rater may still
     # be labeling: the boundaries comparison leaves it out.
     _finish(client, "ana", "s1", 1)

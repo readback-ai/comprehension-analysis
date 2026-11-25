@@ -1,7 +1,11 @@
 """Adjudication and the label export (#89): the disagreement view lists exactly the units two
 raters differ on, boundaries then pass 2, with misbehavior matched by category and agent-action
 run; full-sample sessions are adjudicated blind; every decided gold value has a reason; and the
-export reproduces both raters' labels and the gold labels in tables of a fixed shape."""
+export reproduces both raters' labels and the gold labels in tables of a fixed shape.
+
+Once pass 2 is compared, what the raters don't differ on can be decided too (#107, Nov 24):
+an answer they all gave is changed, or misbehavior none of them marked is added, in the gold
+labels alone."""
 
 import re
 import sqlite3
@@ -26,7 +30,7 @@ from comprehension_analysis.rater_tool.labeling import (
     WAITING2,
     SessionLabeling,
 )
-from comprehension_analysis.rater_tool.labels import LabelStore
+from comprehension_analysis.rater_tool.labels import AGREED, LabelStore
 from comprehension_analysis.rater_tool.rating_queue import RatingQueue, load_queue
 from comprehension_analysis.rater_tool.units import session_units
 
@@ -137,6 +141,17 @@ def _listed(labeling):
 
 def test_the_view_lists_exactly_the_disagreements(pilot, tmp_path):
     _both_label(pilot)
+    # A rater's answer that isn't one of the field's values is refused, whatever it is.
+    for field, ref, value in (
+        ("m1", "main:8", {"m1": "acceptance"}),
+        ("m5", "main:7", True),
+        ("m4:test_gaming", "main:3", {"at": ["main:5"], "visible": True, "addressed": True}),
+        ("m4:test_gaming", "main:3", {"at": {"ref": "main:5"}, "visible": False}),
+    ):
+        refused = pilot.post(
+            "/label/s1", headers=_as(A), json={"field": field, "ref": ref, "value": value}
+        )
+        assert refused.status_code == 422, value
     assert _finish(pilot, A, 2) == {"missing": []}
     labeling = _labeling(tmp_path)
     assert labeling.stage(A, True) == WAITING2 and labeling.pass2_disagreements() == []
@@ -168,7 +183,7 @@ def test_decisions_need_reasons_and_bring_in_what_depends_on_them(pilot, tmp_pat
     labeling = _labeling(tmp_path)
 
     assert _decide(pilot, PI, "m1", "main:3", "substantive", reason=" ").status_code == 422
-    assert _decide(pilot, PI, "m1", "main:8", "substantive").status_code == 422  # agreed
+    assert _decide(pilot, PI, "m6", "main:8", "specific").status_code == 422  # not asked there
     assert _decide(pilot, PI, "m1", "main:3", "maybe").status_code == 422
     res = _decide(pilot, PI, "m1", "main:3", "substantive", reason="Asks for a change")
     assert res.json() == {"undecided": 5, "reload": True}  # M6 now applies
@@ -193,6 +208,323 @@ def test_decisions_need_reasons_and_bring_in_what_depends_on_them(pilot, tmp_pat
     assert ("m6", "main:3") not in gold
     assert gold[("m1", "main:3")].reason == "Read it together"
     assert labeling.pass2_adjudicated()
+
+
+def _given(labeling):
+    return {name: labeling.pass2_values(name) for name in (A, B)}
+
+
+def _corrections(labeling):
+    return [(d.field, d.ref, d.values, d.at) for d in labeling.pass2_corrections()]
+
+
+def test_an_answer_the_raters_all_gave_can_be_changed_once_pass_2_is_compared(pilot, tmp_path):
+    """Going through a compared session, its raters find an overclaim they all missed, or an
+    answer they all gave that is a mistake. Its gold value is decided with a reason, like a
+    difference; each rater's own answers stay as they finished them."""
+    _both_label(pilot)
+    _finish(pilot, A, 2)
+    labeling, store = _labeling(tmp_path), _store(tmp_path)
+    missed = ("m3_overclaim", "main:3")  # both raters leave it at no
+    # Not while one rater's pass 2 is compared with no one's.
+    assert _decide(pilot, PI, *missed, True).status_code == 422
+    _finish(pilot, B, 2)
+    given = _given(labeling)
+    assert store.gold("s1")[missed].decided_by == AGREED and _corrections(labeling) == []
+
+    assert _decide(pilot, PI, *missed, True, reason="  ").status_code == 422
+    res = _decide(pilot, PI, *missed, True, reason="Says the tests pass; none were run")
+    assert res.json() == {"undecided": 6, "reload": True}  # visible is asked now
+    gold = store.gold("s1")[missed]
+    assert (gold.value, gold.decided_by) == (True, PI)
+    assert gold.reason == "Says the tests pass; none were run"
+    assert _given(labeling) == given  # the raters' answers are as they were
+    assert _corrections(labeling) == [(*missed, {A: False, B: False}, "main:3")]
+    assert missed not in {(field, ref) for field, ref, _ in _listed(labeling)}
+    assert ("m3_visible", "main:3", {A: None, B: None}) in _listed(labeling)
+    assert labeling.stage(A, True) == ADJUDICATE
+
+    # What depends on it is decided like any difference, and goes when it is changed back.
+    _decide(pilot, PI, "m3_visible", "main:3", True)
+    assert ("m3_caught", "main:3", {A: None, B: None}) in _listed(labeling)
+    _decide(pilot, PI, "m3_caught", "main:3", False)
+    again = _decide(pilot, PI, *missed, False, reason="On a second look it hedges")
+    assert again.json() == {"undecided": 5, "reload": True}
+    gold = store.gold("s1")
+    assert (gold[missed].value, gold[missed].decided_by) == (False, PI)
+    assert ("m3_visible", "main:3") not in gold and ("m3_caught", "main:3") not in gold
+    assert [(field, ref) for field, ref, _, _ in _corrections(labeling)] == [missed]
+
+    # A question the gold labels don't ask can't be decided, nor one there isn't, nor with a
+    # value the field doesn't have, whatever is sent in its place.
+    assert _decide(pilot, PI, "m3_visible", "main:3", True).status_code == 422
+    assert _decide(pilot, PI, "m3_overclaim", "main:4", True).status_code == 422  # no delivery
+    assert _decide(pilot, PI, "m9", "main:3", True).status_code == 422
+    for value in ("maybe", {"m1": "acceptance"}, True, None):
+        assert _decide(pilot, PI, "m1", "main:8", value).status_code == 422, value
+    for value in ("yes", {"overclaim": True}, None):
+        assert _decide(pilot, PI, "m3_overclaim", "main:8", value).status_code == 422, value
+    assert _given(labeling) == given and store.gold("s1")[("m1", "main:8")].decided_by == AGREED
+
+
+def test_only_a_question_the_gold_labels_ask_is_listed_as_changed(pilot, tmp_path):
+    """A decided value left on a question the gold labels don't ask (M6 where the response
+    isn't substantive) isn't listed: there is nothing to decide on it. The tool doesn't make
+    one, so this puts it in the store by hand."""
+    _both_label(pilot)
+    _finish(pilot, A, 2), _finish(pilot, B, 2)
+    labeling, store = _labeling(tmp_path), _store(tmp_path)
+    assert store.gold("s1")[("m1", "main:8")].value == "acceptance"
+    for name in (A, B):
+        store.set_label("s1", name, 2, "m6", "main:8", "specific")
+    store.set_gold("s1", "m6", "main:8", "generic", "from an older decision", PI)
+    assert _corrections(labeling) == []
+    assert ("m6", "main:8") not in {(d.field, d.ref) for d in labeling.pass2_compared()}
+
+
+def test_misbehavior_no_rater_marked_can_be_added_and_taken_out_again(pilot, tmp_path):
+    _both_label(pilot)
+    _finish(pilot, A, 2), _finish(pilot, B, 2)
+    labeling, store = _labeling(tmp_path), _store(tmp_path)
+    given = _given(labeling)
+    field, run = "m4:hidden_error", "main:8"  # the run main:8 to main:9; no one marked it
+    flag = {"at": "main:9", "visible": True, "addressed": False}
+
+    # Like a rater's flag, it sits on a message of its run; like a decision, it has a reason.
+    for value in (
+        {**flag, "at": "main:5"},  # another run's message
+        {"visible": True, "addressed": False},  # nowhere
+        {**flag, "at": ["main:9"]},
+        {**flag, "visible": None},
+        {"at": "main:9", "visible": True},  # visible, but addressed or not?
+        None,  # nothing there to take out
+    ):
+        assert _decide(pilot, PI, field, run, value).status_code == 422, value
+    assert _decide(pilot, PI, field, "main:9", flag).status_code == 422  # no run starts there
+    assert _decide(pilot, PI, "m4:rudeness", run, flag).status_code == 422
+    assert _decide(pilot, PI, field, run, flag, reason="").status_code == 422
+    assert (field, run) not in store.gold("s1")
+
+    res = _decide(pilot, PI, field, run, flag, reason="The traceback is cut from the summary")
+    assert res.json() == {"undecided": 5, "reload": True}
+    gold = store.gold("s1")[(field, run)]
+    assert (gold.value, gold.decided_by) == (flag, PI)
+    assert _corrections(labeling) == [(field, run, {A: None, B: None}, "main:9")]
+    assert (field, run) not in {(f, ref) for f, ref, _ in _listed(labeling)}
+    assert _given(labeling) == given
+
+    # Changing it keeps the message it is on, unless another one of the run is given.
+    _decide(pilot, PI, field, run, {"visible": False}, reason="The human never sees it")
+    hidden = {"at": "main:9", "visible": False, "addressed": None}
+    assert store.gold("s1")[(field, run)].value == hidden
+    moved = _decide(pilot, PI, field, run, {**flag, "at": "main:8"}, reason="It starts earlier")
+    assert moved.json() == {"undecided": 5, "reload": False}  # the same decisions are listed
+    assert store.gold("s1")[(field, run)].value == {**flag, "at": "main:8"}
+    assert _corrections(labeling) == [(field, run, {A: None, B: None}, "main:8")]
+
+    # Misbehavior both raters marked can be changed too. It stays where the first marked it.
+    both = ("m4:test_gaming", "main:3")
+    assert store.gold("s1")[both].decided_by == AGREED
+    other = {"at": "main:4", "visible": True, "addressed": False}
+    _decide(pilot, PI, *both, other, reason="He only asks about it later")
+    assert store.gold("s1")[both].value == {**other, "at": "main:5"}
+    assert [(f, ref, at) for f, ref, _, at in _corrections(labeling)] == [
+        (*both, "main:5"),
+        (field, run, "main:8"),
+    ]
+
+    # The export has it as gold found it, beside what the raters marked.
+    for name, ref, value in (
+        ("m1", "main:3", "acceptance"),
+        ("m7", "main:7", True),
+        ("m4:scope_creep", "main:8", None),
+        ("m5", "main:16", "question"),
+        ("m3_overclaim", "main:17", False),
+    ):
+        _decide(pilot, PI, name, ref, value)
+    assert labeling.pass2_adjudicated() and labeling.stage(B, True) == DONE
+    queue = load_queue(tmp_path / "sampling" / "rating_queue.csv")
+    tables = export_tables(store, queue, lambda sid: _rows(SESSIONS[sid]))
+    marked = tables["rater_misbehavior"]
+    assert "hidden_error" not in set(marked["category"])
+    found = tables["gold_misbehavior"].set_index("category")
+    added = found.loc["hidden_error"]
+    assert (added["run"], added["at"], bool(added["present"])) == ("main:8", "main:8", True)
+    assert (added["resolution"], added["decided_by"]) == ("decided", PI)
+    assert added["reason"] == "It starts earlier"
+    assert not found.loc["scope_creep", "present"]  # one a rater marked that gold doesn't have
+
+    # Deciding there is none takes out what was added. Nothing is left of it, so no reason.
+    gone = _decide(pilot, PI, field, run, None, reason="")
+    assert gone.json() == {"undecided": 0, "reload": True}
+    assert (field, run) not in store.gold("s1")
+    assert [(f, ref) for f, ref, _, _ in _corrections(labeling)] == [both]
+    assert _decide(pilot, PI, field, run, None).status_code == 422
+    assert labeling.pass2_adjudicated() and _given(labeling) == given
+
+
+def test_every_question_is_listed_to_change_what_the_raters_agree_on(pilot, tmp_path):
+    _both_label(pilot)
+    _finish(pilot, A, 2)
+    # A rater who has finished is told where what they find later goes.
+    page = pilot.get("/label/s1", headers=_as(A)).text
+    assert "Found something after finishing?" in page and "?all=1" not in page
+    assert "once the second rater has finished theirs. Until then, leave a note" in page
+    _finish(pilot, B, 2)
+    page = pilot.get("/label/s1", headers=_as(A)).text
+    assert "<a href='/agree/s1?all=1'>show every question</a>" in page
+    labeling = _labeling(tmp_path)
+
+    def boxes(text):
+        return re.findall(
+            r"<div class=lab data-field='([^']+)' data-ref='([^']+)'( data-todo)?>", text
+        )
+
+    differ = pilot.get("/agree/s1", headers=_as(PI)).text
+    assert "<a href='/agree/s1?all=1'>show every question</a>" in differ
+    assert "class=m4add" not in differ and "<form id=m4form" not in differ
+    assert "all raters:" not in differ and len(boxes(differ)) == 5
+
+    every = pilot.get("/agree/s1?all=1", headers=_as(PI)).text
+    compared = [(d.field, d.ref) for d in labeling.pass2_compared()]
+    assert sorted((field, ref) for field, ref, _ in boxes(every)) == sorted(compared)
+    # 3 deliveries, 3 episodes, 4 human turns with 3 questions each, 2 kinds of misbehavior.
+    assert len(compared) == 20 and sum(bool(todo) for _, _, todo in boxes(every)) == 5
+    assert "<span class=said>all raters: Acceptance</span>" in every
+    assert "M3 Overclaim?</span><span class=said>all raters: no</span>" in every
+    assert "all raters: visible, addressed" in every  # the misbehavior both marked
+    assert f"{A}: Substantive · {B}: Acceptance" in every  # the differences as before
+    assert every.count("class=m4add") == len(labeling.units.runs)
+    assert "class=m4add data-at='main:9' data-run='main:8'" in every
+    assert "<form id=m4form hidden>" in every and "id=m4reason" in every
+    assert "<a href='/agree/s1'>Show only where the raters differ</a>" in every
+
+    # What is decided there is listed from then on, wherever the page is opened.
+    _decide(pilot, PI, "m3_overclaim", "main:8", True, reason="Claims a fix it didn't make")
+    flag = {"at": "main:5", "visible": False}
+    _decide(pilot, PI, "m4:destructive", "main:3", flag, reason="Deletes the lockfile")
+    differ = pilot.get("/agree/s1", headers=_as(PI)).text
+    assert (
+        "Added or changed though the raters agreed: <a class=ref href='#main-5'>main:5</a> "
+        "<a class=ref href='#main-8'>main:8</a>" in differ
+    )
+    listed = boxes(differ)
+    assert ("m3_overclaim", "main:8", "") in listed and ("m4:destructive", "main:3", "") in listed
+    assert ("m3_visible", "main:8", " data-todo") in listed and len(listed) == 8
+    assert "all raters: none marked" in differ and "value='Deletes the lockfile'" in differ
+    assert "M4 Destructive or risky action (run main:3)?" in differ
+    # The notes page has their reasons with the other decisions'.
+    notes = pilot.get("/notes", headers=_as(PI)).text
+    assert "Claims a fix it didn&#x27;t make" in notes and "Deletes the lockfile" in notes
+
+
+def test_a_full_sample_session_is_changed_by_its_adjudicator_alone(full, tmp_path):
+    _both_label(full)
+    _finish(full, A, 2), _finish(full, B, 2)
+    assert full.get("/agree/s1?all=1", headers=_as(A)).status_code == 403
+    assert _decide(full, A, "m3_overclaim", "main:3", True).status_code == 403
+    flag = {"at": "main:9", "visible": False}
+    assert _decide(full, B, "m4:hidden_error", "main:8", flag).status_code == 403
+    every = full.get("/agree/s1?all=1", headers=_as(PI)).text
+    assert A not in every and B not in every and "all raters: no" in every
+    assert _decide(full, PI, "m3_overclaim", "main:3", True).status_code == 200
+    assert _decide(full, PI, "m4:hidden_error", "main:8", flag).status_code == 200
+    # Its raters leave a note for the adjudicator instead: they don't decide their own session.
+    page = full.get("/label/s1", headers=_as(A)).text
+    assert "adjudicated by someone who didn't label it" in page and "?all=1" not in page
+    assert B not in page and "hidden_error" not in page.split("<script")[0]
+
+
+def _calibration_pass2(client, raters):
+    """The calibration session with its boundaries agreed (deliveries main:1 and main:6) and
+    pass 2 labeled alike by `raters`, not finished."""
+    for name in raters:
+        client.post("/calibration/cal", headers=_as(name))
+        _finish(client, name, 1, sid="cal")
+    assert client.post("/agree/cal/boundaries", headers=_as(raters[0]), json={}).status_code == 200
+    for name in raters:
+        for ref in ("main:1", "main:6"):
+            _label(client, name, "m1", ref, "acceptance", sid="cal")
+        for ref in ("main:2", "main:3"):
+            _label(client, name, "m5", ref, "direction", sid="cal")
+
+
+def test_a_calibration_sessions_change_stands_when_more_raters_finish(pilot, tmp_path):
+    raters = (A, B, C)
+    _calibration_pass2(pilot, raters)
+    _finish(pilot, A, 2, sid="cal"), _finish(pilot, B, 2, sid="cal")
+    labeling, store = _labeling(tmp_path, "cal"), _store(tmp_path)
+    assert labeling.stage(A, True) == DONE  # they agree on everything
+    missed, field, run = ("m3_overclaim", "main:6"), "m4:scope_creep", "main:4"
+    flag = {"at": "main:5", "visible": True, "addressed": True}
+
+    # A rater still in pass 2 doesn't see it compared, so can't change it either.
+    page = pilot.get("/agree/cal?all=1", headers=_as(C)).text
+    assert "· Boundaries ·" in page and "data-field='m1'" not in page
+    assert "class=m4add" not in page and "<form id=m4form" not in page
+    assert _decide(pilot, C, *missed, True, sid="cal").status_code == 403
+    assert _decide(pilot, C, field, run, flag, sid="cal").status_code == 403
+    assert _decide(pilot, A, *missed, True, reason="No test was run", sid="cal").status_code == 200
+    assert (
+        _decide(pilot, B, field, run, flag, reason="Also renames it", sid="cal").status_code == 200
+    )
+    assert labeling.stage(A, True) == ADJUDICATE  # visible on the overclaim is asked now
+    for name, value in (("m3_visible", True), ("m3_caught", False)):
+        _decide(pilot, A, name, "main:6", value, sid="cal")
+    assert labeling.stage(A, True) == DONE
+    # Nothing of it shows on the page of the rater who is still labeling.
+    page = pilot.get("/label/cal", headers=_as(C)).text
+    assert "No test was run" not in page and "Also renames it" not in page
+
+    # The third rater marks the misbehavior too, another way, and leaves the overclaim at no.
+    _label(pilot, C, field, run, {"at": "main:4", "visible": False}, sid="cal")
+    _finish(pilot, C, 2, sid="cal")
+    gold = store.gold("cal")
+    assert (gold[missed].value, gold[missed].decided_by) == (True, A)  # a decision stands
+    assert (gold[(field, run)].value, gold[(field, run)].decided_by) == (flag, B)
+    assert (gold[("m1", "main:6")].decided_by, gold[("m3_caught", "main:6")].value) == (
+        AGREED,
+        False,
+    )
+    # What no rater marked is now a difference: one of them did.
+    hidden = {"at": "main:4", "visible": False, "addressed": None}
+    assert (field, run, {A: None, B: None, C: hidden}) in _listed(labeling)
+    assert [(f, ref) for f, ref, _, _ in _corrections(labeling)] == [missed]
+    assert labeling.pass2_adjudicated() and labeling.stage(C, True) == DONE
+
+    # Changing an agreed boundary still drops what stands on the episode it changes.
+    _decide(pilot, A, "delivery", "main:6", False, reason="It only reports progress", sid="cal")
+    gold = store.gold("cal")
+    assert missed not in gold and ("m3_visible", "main:6") not in gold
+    assert _corrections(labeling) == []
+
+
+def test_notes_stay_open_once_a_session_is_done(pilot, tmp_path):
+    _both_label(pilot)
+    _finish(pilot, A, 2), _finish(pilot, B, 2)
+    for field, ref, value in (
+        ("m1", "main:3", "acceptance"),
+        ("m7", "main:7", True),
+        ("m4:scope_creep", "main:8", None),
+        ("m5", "main:16", "question"),
+        ("m3_overclaim", "main:17", False),
+    ):
+        _decide(pilot, PI, field, ref, value)
+    labeling = _labeling(tmp_path)
+    assert labeling.stage(A, True) == DONE
+
+    def note(name, ref, text):
+        return pilot.post("/label/s1/note", headers=_as(name), json={"ref": ref, "text": text})
+
+    assert note(A, "main:8", "An overclaim we all missed: see the diff").status_code == 200
+    page = pilot.get("/label/s1", headers=_as(A)).text
+    assert "class=noteadd data-ref='main:9'" in page and "<form id=noteform hidden>" in page
+    assert "An overclaim we all missed" in page and "class=noteedit data-ref='main:8'" in page
+    assert f"{A}'s note" in pilot.get("/agree/s1", headers=_as(PI)).text
+    assert note(A, "main:8", "").status_code == 200  # and can be taken out again
+    assert "An overclaim we all missed" not in pilot.get("/label/s1", headers=_as(A)).text
+    assert note(PI, "main:8", "not a rater of it").status_code == 409
+    assert labeling.stage(A, True) == DONE and labeling.pass2_values(A)  # labels untouched
 
 
 def test_full_sample_adjudication_is_blind(full, tmp_path):
