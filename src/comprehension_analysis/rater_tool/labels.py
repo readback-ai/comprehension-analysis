@@ -270,13 +270,14 @@ class LabelStore:
 
     # Passes
 
-    def finish(self, session_id: str, rater: str, pass_: int) -> None:
-        """Record a finished pass, once. It changes which claims count as active, so it takes
-        the session's guard like a claim."""
+    def finish(self, session_id: str, rater: str, pass_: int, *, again: bool = False) -> None:
+        """Record a finished pass, once: finishing it `again` (a rater asked questions again
+        after finishing, labeling.asked_again) moves the time to now. It changes which claims
+        count as active, so it takes the session's guard like a claim."""
 
         def write(tx: _Transaction) -> None:
             tx.touch(session_id)
-            tx.add_missing(
+            (tx.put if again else tx.add_missing)(
                 "passes",
                 {"session_id": session_id, "rater": rater, "pass": pass_},
                 {"finished_at": self._stamp()},

@@ -539,6 +539,7 @@ def label_page(
     ahead = stage in (WAITING, AGREE) and labeling.labels_ahead(rater)
     explicit: list[str] = []
     basis, note = None, ""
+    again: list[str] = []  # the episodes a rater who finished pass 2 is asked about again
     if stage in (IN_PASS1, WAITING, AGREE) and not ahead:
         readonly = stage != IN_PASS1
         values = {
@@ -567,7 +568,10 @@ def label_page(
         boundaries = labeling.boundaries(rater)
         explicit = [f"{OVERCLAIM.name}|{r}" for r in sorted(boundaries.unmarked, key=position_of)]
         basis = boundaries.token
-        controls = _pass2_controls(labeling, rater, readonly, notes, boundaries)
+        again = labeling.asked_again(rater) if stage == IN_PASS2 else []
+        controls = _pass2_controls(
+            labeling, rater, readonly, notes, boundaries, only=set(again) if again else None
+        )
         pass_, fields = PASS2, PASS2_FIELDS
         pass_text = "Pass 2 of 2: metrics"
         if ahead:
@@ -591,27 +595,31 @@ def label_page(
     if readonly:
         finish = ""
         # An episode changed after this rater finished pass 2: a calibration session's
-        # boundary was changed, or the session's local commands stopped being human turns
-        # (local_commands.py). They aren't asked again, since they may have seen the others'
-        # answers by now.
+        # boundary was changed. They aren't asked again, since they may have seen the others'
+        # answers by now. (Where a local command changed it they are: `again`, below.)
         open_ = len(labeling.missing(rater)) if pass_ == PASS2 else 0
         if open_:
-            cause, where = "A boundary was changed after you finished pass 2.", "the episode it"
-            if _had_command_turns(labeling):
-                cause = (
-                    "This session's episodes changed after you finished pass 2: a boundary was "
-                    "changed, or its local commands (/context and the like) stopped counting "
-                    "as human turns."
-                )
-                where = "what that"
             note = (
-                f"<div class='head ahead'><strong>{cause}</strong> {open_} "
-                f"question{'' if open_ == 1 else 's'} on {where} changed "
-                f"{'has' if open_ == 1 else 'have'} no answer of yours. You aren't asked again: "
-                "it is decided where pass 2 is compared.</div>"
+                "<div class='head ahead'><strong>A boundary was changed after you finished "
+                f"pass 2.</strong> {open_} question{'' if open_ == 1 else 's'} on the episode "
+                f"it changed {'has' if open_ == 1 else 'have'} no answer of yours. You aren't "
+                "asked again: it is decided where pass 2 is compared.</div>"
             )
         if pass_ == PASS2:
             note += _afterwards(sid, stage, another, blind)
+    elif again:
+        links = ", ".join(f"<a href='#main-{position_of(r)}'>{r}</a>" for r in again)
+        note = (
+            "<div class='head ahead'><strong>You are asked again about "
+            f"{'one episode' if len(again) == 1 else f'{len(again)} episodes'}.</strong> This "
+            "session's local commands (/context and the like) stopped counting as human "
+            "turns after you finished pass 2. Where a command was the response to a delivery, "
+            "your answer was about the command and was dropped: the response is the human's "
+            "next turn now, or there is none when the session ends (None). Answer the "
+            f"response questions on {links}, then finish pass 2 again. Your other answers "
+            "stay as you finished them.</div>"
+        )
+        finish = "<button type=button class=finish id=finish>Finish pass 2 again</button>"
     elif ahead:
         where = "Pass 2, ahead of the boundaries"
         note = (
@@ -674,7 +682,7 @@ def label_page(
         labeling.rows,
         Proposal([], []),
         controls=controls,
-        tools=_tools(labeling, readonly, with_m4=pass_ == PASS2),
+        tools=_tools(labeling, readonly or bool(again), with_m4=pass_ == PASS2),
         header=header,
         transluce=transluce,
     )
@@ -791,11 +799,15 @@ def _pass2_controls(
     readonly: bool,
     notes: dict[str, str],
     boundaries: Boundaries,
+    only: set[str] | None = None,
 ) -> Callable:
     """The pass 2 questions under each message, on the boundaries the rater labels on: the
     gold ones, or ahead of those, their own. Where a boundary was agreed otherwise than in
     their pass 1, the unit says so, and the overclaim question on a delivery they hadn't
-    marked has no default."""
+    marked has no default. `only` is for a rater asked again after finishing: the episodes
+    whose questions are open, by reference; every other answer is shown as they gave it."""
+    asked = readonly  # the episode questions; `readonly` the rest
+    readonly = readonly or only is not None
     values = labeling.pass2_values(rater)
     deliveries, move_ons = set(boundaries.deliveries), set(boundaries.move_ons)
     anchors = {episode.anchor: episode for episode in boundaries.episodes}
@@ -838,11 +850,14 @@ def _pass2_controls(
             other = (
                 " (agreed otherwise than in your pass 1)" if position in boundaries.changed else ""
             )
+            closed = readonly if only is None or r not in only else asked
+            if only is not None and not closed:
+                other += " (asked again: a local command was the response before)"
             out.append(
                 f"<div class=unit><span class=tag>Episode</span> the human's response is "
                 f"{response}{other}</div>"
-                + _options(m1, r, value(m1, r), readonly)
-                + _when(m1, r, "substantive", _options(m6, r, value(m6, r), readonly))
+                + _options(m1, r, value(m1, r), closed)
+                + _when(m1, r, "substantive", _options(m6, r, value(m6, r), closed))
             )
         if in_main and position in later:
             badge = (
@@ -1148,15 +1163,18 @@ def agree_page(
                 f"<a href='/agree/{escape(sid)}?all=1'>show every question</a>. {after}"
             )
         if any(_unanswered(d.field, value) for d in disagreements for value in d.values.values()):
-            cause = (
-                "a boundary was changed after they finished pass 2, or the session's local "
-                "commands stopped counting as human turns"
-                if _had_command_turns(labeling)
-                else "a boundary was changed after they finished pass 2"
-            )
             after = (
-                f"Where a rater has no answer, {cause}: they aren't asked again, and it is "
-                f"decided here. {after}"
+                "Where a rater has no answer, a boundary was changed after they finished pass "
+                f"2: they aren't asked again, and it is decided here. {after}"
+            )
+        asked = sorted(name for name in labeling.pass2_raters() if labeling.asked_again(name))
+        if asked:
+            after = (
+                f"<strong>Asked again: {escape(_listed(names[name] for name in asked))}."
+                "</strong> This session's local commands stopped counting as human turns "
+                "after they finished pass 2, so the response to a delivery is another one, and "
+                "they answer its questions again. Leave those until they have. "
+                f"{after}"
             )
         still = sorted(labeling.claimed_by() - set(names)) if calibration else []
         if still:
@@ -1262,13 +1280,6 @@ def _m4_decide_form() -> str:
         "<button type=submit>Save</button> <button type=button id=m4cancel>Cancel</button> "
         f"<span id=m4error></span><span class=def>{escape(m4_definition())}</span></form>"
     )
-
-
-def _had_command_turns(labeling: SessionLabeling) -> bool:
-    """Whether the session has local commands that were human turns before #98, so that
-    labels made then lost units when it was converted again (local_commands.py)."""
-    rows = labeling.rows
-    return bool(((rows["kind"] == "local_command") & (rows["transcript"] == MAIN_TRANSCRIPT)).any())
 
 
 def _link(at: str, unit: tuple[str, str] | None = None, todo: bool = False) -> str:

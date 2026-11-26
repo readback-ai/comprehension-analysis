@@ -49,6 +49,11 @@ pilot rater labels it, whenever they get to it, so it never shuts a rater out:
   that is gone (`_voided`): a rater still in pass 2 is asked again; one who has finished
   isn't, since by then they may have seen the others' answers, so it has no answer of theirs
   and its value is decided when pass 2 is adjudicated. Gold values on it are dropped too.
+- The exception is an episode whose response used to be a local command (/context and the
+  like, a human turn until converter v3, #98). What a rater answered there was about the
+  command, and is dropped (local_commands.py). Any rater, also one who has finished pass 2,
+  is asked it again on the response as it is now (`asked_again`; the PI, Nov 25): otherwise
+  nobody is ever asked M1 on that episode. This holds for queue sessions too.
 - Its pass 2 is compared across the raters who have finished it, once two have, and more may
   finish and join. A value they all gave is gold; when a rater who finishes later gave
   another, it becomes a difference to decide like any other (`settle_pass2`). A decision
@@ -81,6 +86,7 @@ from comprehension_analysis.rater_tool.labels import AGREED, LabelStore
 from comprehension_analysis.rater_tool.units import (
     Episode,
     SessionUnits,
+    as_before,
     episodes,
     main_ref,
     position_of,
@@ -209,7 +215,7 @@ class SessionLabeling:
                 return WAITING
             if not self.boundaries_agreed():
                 return AGREE
-        if not self.store.finished(self.session_id, rater, PASS2):
+        if not self.store.finished(self.session_id, rater, PASS2) or self.asked_again(rater):
             return IN_PASS2
         if not self.pass2_raters():
             return WAITING2
@@ -555,13 +561,69 @@ class SessionLabeling:
             for key, label in self.store.labels(self.session_id, rater, PASS2).items()
         }
 
+    def command_episodes(self) -> list[str]:
+        """The gold episodes that aren't as they were while local commands were human turns
+        (#98), by their anchor's reference: a command was the response then, or ended the
+        episode before a delivery that is part of it now."""
+        rows = self.rows
+        if "kind" not in rows.columns or not (rows["kind"] == "local_command").any():
+            return []
+        now = self.boundaries()
+        was = set(episodes(as_before(rows), set(now.deliveries)))
+        return [main_ref(episode.anchor) for episode in now.episodes if episode not in was]
+
+    def asked_again(self, rater: str) -> list[str]:
+        """The episodes a rater who has finished pass 2 is asked about again, by their
+        anchor's reference: those a local command changed (`command_episodes`) on which a
+        question has no answer of theirs, since the one they gave was about the command and
+        was dropped (local_commands.py). Their pass 2 is open again for these episodes'
+        questions alone, until they finish it again: an answer given since they last finished
+        keeps its episode open, so it can still be changed.
+
+        Nothing records why an answer is missing, so on these episodes a finished rater is
+        also asked again after a calibration session's boundary was changed there."""
+        finished_at = self.store.finish_times(self.session_id, PASS2).get(rater)
+        if finished_at is None:
+            return []
+        changed = self.command_episodes()
+        if not changed:
+            return []
+        labels = self.store.labels(self.session_id, rater, PASS2)
+        values = {key: label.value for key, label in labels.items()}
+        out = []
+        for ref in changed:
+            for spec in PASS2_FIELDS:
+                if spec.unit != EPISODE:
+                    continue
+                label = labels.get((spec.name, ref))
+                if label is not None:
+                    open_ = label.labeled_at > finished_at
+                else:
+                    open_ = not spec.no_by_default and self._applies(spec, ref, values)
+                if open_:
+                    out.append(ref)
+                    break
+        return out
+
+    def _check_open(self, rater: str, unit: str | None, ref: str) -> None:
+        """A finished pass 2 stays as the rater gave it, but for what they are asked again."""
+        if not self.store.finished(self.session_id, rater, PASS2):
+            return
+        if unit == EPISODE and ref in self.asked_again(rater):
+            return
+        raise LabelError(
+            "you have finished pass 2: only the questions you are asked again can be answered"
+        )
+
     def set_pass2(self, rater: str, field: str, ref: str, value) -> None:
         if is_m4(field):
+            self._check_open(rater, None, ref)
             self._set_m4(rater, field, ref, value)
             return
         spec = FIELDS.get(field)
         if spec is None or spec not in PASS2_FIELDS:
             raise LabelError(f"no pass 2 field {field}")
+        self._check_open(rater, spec.unit, ref)
         if ref not in self.pass2_refs(spec.unit, rater):
             ahead = self.labels_ahead(rater)
             whose = "your boundaries so far" if ahead else "this session's gold episodes"
@@ -609,6 +671,9 @@ class SessionLabeling:
         A yes-or-no question that counts as "no" when unset isn't one of them, except the
         overclaim question on a delivery the rater's own pass 1 didn't mark: unset, that "no"
         would stand for a message they may never have looked at as a delivery."""
+        return [{"text": text, "ref": ref} for _, ref, text in self._missing(rater)]
+
+    def _missing(self, rater: str) -> list[tuple[Field, str, str]]:
         values = self.pass2_values(rater)
         boundaries = self.boundaries(rater)
         out = []
@@ -621,18 +686,39 @@ class SessionLabeling:
                     if not (spec.unit == DELIVERY and ref in boundaries.unmarked):
                         continue
                     text += " (a delivery you hadn't marked: yes or no)"
-                out.append({"text": text, "ref": ref})
-        return sorted(out, key=lambda item: position_of(item["ref"]))
+                out.append((spec, ref, text))
+        return sorted(out, key=lambda item: position_of(item[1]))
+
+    def to_answer(self, rater: str) -> list[dict[str, str]]:
+        """What the rater has to answer before they can finish pass 2: everything missing,
+        or, once they have finished it, what they are asked again (`asked_again`). Anything
+        else a finished rater has no answer to is decided where pass 2 is compared."""
+        again = self.asked_again(rater)
+        finished = self.store.finished(self.session_id, rater, PASS2)
+        return [
+            {"text": text, "ref": ref}
+            for spec, ref, text in self._missing(rater)
+            if not finished or (spec.unit == EPISODE and ref in again)
+        ]
 
     def pass2_tidying(self, rater: str) -> list[tuple[str, str, bool]]:
         """What finishing pass 2 changes in the rater's answers, as (field, ref, keep): a "no"
         for each binary field left unset (keep), and each answer to a question that no longer
         applies dropped. That includes answers on a unit the gold episodes don't have: given
         ahead of the boundaries, or before one was changed. None while questions are
-        unanswered."""
-        if self.missing(rater):
+        unanswered. For a rater asked again after finishing (`asked_again`), only answers on
+        those episodes that no longer apply are dropped: the rest stays as they finished it."""
+        if self.to_answer(rater):
             return []
         values = self.pass2_values(rater)
+        if self.store.finished(self.session_id, rater, PASS2):
+            return [
+                (spec.name, ref, False)
+                for spec in PASS2_FIELDS
+                if spec.unit == EPISODE
+                for ref in self.asked_again(rater)
+                if (spec.name, ref) in values and not self._applies(spec, ref, values)
+            ]
         boundaries = self.boundaries(rater)
         out, units = [], set()
         for spec in PASS2_FIELDS:
@@ -669,11 +755,12 @@ class SessionLabeling:
         here, the rest when the caller settles again (`settle`)."""
         if self.labels_ahead(rater):
             raise LabelError("pass 2 is finished once the session's boundaries are agreed")
-        missing = self.missing(rater)
+        missing = self.to_answer(rater)
         if missing:
             return missing
+        again = bool(self.asked_again(rater))
         self.tidy_pass2(rater)  # nothing left, after the finish route's own transactions
-        self.store.finish(self.session_id, rater, PASS2)
+        self.store.finish(self.session_id, rater, PASS2, again=again)
         self.settle_pass2(limit)
         return []
 
@@ -695,6 +782,21 @@ class SessionLabeling:
         if len(raters) < 2:
             return []
         return raters if self.calibration() else raters[:2]
+
+    def compared_values(self, rater: str) -> dict[tuple[str, str], object]:
+        """A rater's pass 2 answers as they are compared with the others': those of the pass
+        as they finished it. On an episode they are asked about again (`asked_again`) they
+        have none until they finish again, since what they give there can still change:
+        nothing is agreed on it, and no one sees it, before that (#132 review)."""
+        values = self.pass2_values(rater)
+        again = set(self.asked_again(rater))
+        if not again:
+            return values
+        return {
+            (field, ref): value
+            for (field, ref), value in values.items()
+            if not (ref in again and not is_m4(field) and FIELDS[field].unit == EPISODE)
+        }
 
     def _gold_values(self) -> dict[tuple[str, str], object]:
         return {key: gold.value for key, gold in self.store.gold(self.session_id).items()}
@@ -735,7 +837,7 @@ class SessionLabeling:
         raters = self.pass2_raters()
         if not raters:
             return []
-        values = {rater: self.pass2_values(rater) for rater in raters}
+        values = {rater: self.compared_values(rater) for rater in raters}
         out = []
         for field, ref in self._pass2_units(self._gold_values(), values):
             by_rater = {rater: values[rater].get((field, ref)) for rater in raters}
@@ -768,7 +870,7 @@ class SessionLabeling:
         raters = self.pass2_raters()
         if not raters:
             return []
-        values = {rater: self.pass2_values(rater) for rater in raters}
+        values = {rater: self.compared_values(rater) for rater in raters}
         stored = self.store.gold(self.session_id)
         asked = set(self._pass2_units({key: kept.value for key, kept in stored.items()}, values))
         out = []
@@ -807,7 +909,7 @@ class SessionLabeling:
         raters = self.pass2_raters()
         if not raters:
             return 0
-        values = {rater: self.pass2_values(rater) for rater in raters}
+        values = {rater: self.compared_values(rater) for rater in raters}
         stored = self.store.gold(self.session_id)
         gold = {key: kept.value for key, kept in stored.items()}
         # Agreed values a later rater may still contradict: a calibration session's only.
@@ -864,7 +966,7 @@ class SessionLabeling:
         raters = self.pass2_raters()
         if not raters:
             raise LabelError("pass 2 is decided once two raters have finished it")
-        values = {rater: self.pass2_values(rater) for rater in raters}
+        values = {rater: self.compared_values(rater) for rater in raters}
         if is_m4(field):
             marks = [mark for mark in (values[rater].get((field, ref)) for rater in raters) if mark]
             kept = self.store.gold(self.session_id).get((field, ref))
@@ -915,5 +1017,5 @@ class SessionLabeling:
         if not raters:
             return False
         gold = self._gold_values()
-        values = {rater: self.pass2_values(rater) for rater in raters}
+        values = {rater: self.compared_values(rater) for rater in raters}
         return all(key in gold for key in self._pass2_units(gold, values))

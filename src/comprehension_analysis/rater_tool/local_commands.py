@@ -9,9 +9,10 @@ are now, session by session:
 - the answers on a command itself (move-on, M5, M7, M2) are dropped, with their gold values;
 - an episode a command used to answer is now answered by the human's next turn, or runs on
   into the next episode. Its answers (M1, M6) were given on another response, so they are
-  dropped, with their gold values. A rater still in pass 2 is asked again. One who has
-  finished stays finished, and the episode is decided where pass 2 is compared, as after a
-  boundary is changed (labeling.decide);
+  dropped, with their gold values, and the rater is asked again, on the response as it is
+  now: one still in pass 2 like any open question, and one who has finished it too (the PI,
+  Nov 25: until then they weren't, so nobody was ever asked M1 on such an episode). Their
+  pass 2 opens again for those questions alone (labeling.asked_again);
 - a misbehavior flag in a run that a command used to start now belongs to the run before it.
   It moves there, unless the rater flagged the same kind in that run already (one per kind
   per run): then the one in the earlier run stays and this one is dropped. What was agreed
@@ -41,14 +42,18 @@ from pathlib import Path
 
 import pandas as pd
 
-from comprehension_analysis.claude_code import MAIN_TRANSCRIPT
 from comprehension_analysis.config import load_settings
 from comprehension_analysis.rater_tool.codebook import FIELDS, HUMAN_TURN, is_m4
 from comprehension_analysis.rater_tool.labeling import PASS2, SessionLabeling
 from comprehension_analysis.rater_tool.labels import LabelStore
 from comprehension_analysis.rater_tool.pilot_load import before_local_commands
 from comprehension_analysis.rater_tool.rating_queue import QUEUE_FILE
-from comprehension_analysis.rater_tool.units import main_ref, position_of, session_units
+from comprehension_analysis.rater_tool.units import (
+    as_before,
+    main_ref,
+    position_of,
+    session_units,
+)
 
 # Why a label or gold value goes.
 COMMAND = "on a local command"
@@ -68,7 +73,7 @@ class Drop:
     field: str
     ref: str
     why: str
-    finished: bool  # the rater had finished the pass: they aren't asked again
+    finished: bool  # the rater had finished the pass: an episode's answers are asked again
 
 
 @dataclass(frozen=True)
@@ -94,14 +99,6 @@ class Plan:
     @property
     def changes(self) -> int:
         return len(self.drops) + 2 * len(self.moves) + len(self.gold)
-
-
-def as_before(rows: pd.DataFrame) -> pd.DataFrame:
-    """A session's rows as converter v2 gave them: each local command a human turn."""
-    before = rows.copy()
-    local = (before["kind"] == "local_command") & (before["transcript"] == MAIN_TRANSCRIPT)
-    before.loc[local, "is_human_turn"] = True
-    return before
 
 
 def plan(store: LabelStore, session_id: str, rows: pd.DataFrame, before: datetime) -> Plan:
@@ -233,7 +230,7 @@ def report(number: int, calibration: bool, changes: Plan) -> list[str]:
             continue
         done = sum(drop.finished and drop.pass_ == PASS2 for drop in drops)
         note = (
-            f", {done} of them from a finished pass 2 (decided where pass 2 is compared)"
+            f", {done} of them from a finished pass 2 (the rater is asked again)"
             if done and why == EPISODE
             else ""
         )
