@@ -6,10 +6,15 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Proprietary. All rights reserved; see LICENSE." }
 dependencies = [
+    "aurora-dsql-python-connector>=0.2.7",
+    "authlib>=1.3",
+    "boto3>=1.35",
     "docent>=0.1.88",
     "fastapi>=0.115",
     "huggingface-hub>=0.34",
+    "itsdangerous>=2.1",
     "pandas>=2.3",
+    "psycopg[binary,pool]>=3.2",
     "pyarrow>=17",
     "python-dotenv>=1.2",
     "uvicorn>=0.30",
@@ -24,11 +29,19 @@ export-transluce = "comprehension_analysis.transluce_export:main"
 cluster-split = "comprehension_analysis.cluster_split:main"
 calibration-shortlist = "comprehension_analysis.calibration_shortlist:main"
 pilot-draw = "comprehension_analysis.pilot_draw:main"
+seed-queue = "comprehension_analysis.rater_tool.rating_queue:main"
+load-pilot = "comprehension_analysis.rater_tool.pilot_load:main"
+rater-tool-server = "comprehension_analysis.rater_tool.server:main"
+rater-tool-check-db = "comprehension_analysis.rater_tool.db_check:main"
+rater-tool-db-setup = "comprehension_analysis.rater_tool.db_setup:main"
+drop-local-command-labels = "comprehension_analysis.rater_tool.local_commands:main"
 score-judge = "comprehension_analysis.judge_scoring:main"
 
 [dependency-groups]
 dev = [
     "httpx>=0.27",
+    # A local PostgreSQL for the label store's tests; it has wheels only for these.
+    "pgserver>=0.1.4; python_version < '3.13' and (sys_platform == 'darwin' or (sys_platform == 'linux' and platform_machine == 'x86_64'))",
     "pytest>=8.3",
     "ruff>=0.13",
 ]

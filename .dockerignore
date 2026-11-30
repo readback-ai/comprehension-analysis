@@ -1,0 +1,9 @@
+# The rater tool's image (deploy/Dockerfile) gets only these: never .env, data or git history.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+src/**/__pycache__
+!docs/codebook.md
+!sampling/rating_queue.csv

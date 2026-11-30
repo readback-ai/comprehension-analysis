@@ -73,7 +73,7 @@ Reviewing is as much part of the job as writing. Pick any open PR you didn't wri
 All contributors are raters. Each session in the pilot and the full sample is labeled by two raters, blind to each other and to the judges' output. Spec section 6 has the protocol.
 
 - **Codebook.** Label against the codebook (the metric definitions turned into rater instructions with worked examples). Read it before your first session.
-- **Calibration.** The pilot starts with 5 calibration sessions that all raters label together, revising the codebook as they go. Those sessions don't count toward agreement figures.
+- **Calibration.** The pilot starts with 5 calibration sessions that every rater labels, each on their own in the rater tool. The raters then settle their differences together, revising the codebook as they go. Those sessions don't count toward agreement figures.
 - **The rating queue.** Raters aren't assigned fixed pairs. When you're ready to rate, take the next session from the queue. It hands you the next session, in a fixed random order, that has fewer than two raters and that you haven't labeled, so nobody picks sessions by length or content. A claim not labeled within a week is released.
 - **Effort.** Budget roughly 45–60 minutes per session.
 - **Disagreements.** In the pilot, a session's two raters resolve their disagreements together, and the PI decides when they can't agree. In the full sample, disagreements are adjudicated blind.

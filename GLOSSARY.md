@@ -56,7 +56,7 @@ The random division of user clusters, paired by size, into a pilot side and a fu
 _Avoid_: Holdout, train/test split
 
 **Calibration session**:
-One of the 5 pilot sessions all pilot raters label together to revise the codebook; chosen to cover the metrics, and excluded from agreement figures.
+One of the 5 pilot sessions every pilot rater labels, each on their own, before they settle their differences together and revise the codebook; chosen to cover the metrics, and excluded from agreement figures.
 _Avoid_: Training session, practice session
 
 **Pilot sample**:

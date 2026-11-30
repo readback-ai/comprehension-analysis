@@ -5,13 +5,19 @@ tool. Run it with `uv run export-labels`; it writes each table as Parquet and CS
 
 - `rater_labels`: one row per rater and unit for every field but M4, from passes the rater
   finished. Pass 1 rows carry what the proposal said (`proposed`), for the anchoring rate.
+  A rater has no pass 2 row on an episode that changed after they finished pass 2, when
+  a calibration session's boundary was changed (labeling.py): its gold value is then a
+  decided one. Where the session's local commands stopped being human turns
+  (local_commands.py) they are asked again, and have no row until they have answered.
 - `rater_misbehavior`: one row per M4 instance a rater marked, by category and agent-action
   run, with the message it was marked on.
 - `gold_labels`: one row per unit with a gold value, once that stage of the session is
   adjudicated (boundaries once all are decided; pass 2 likewise). `resolution` says how the
-  value was reached: `agreed` (both raters gave it), `decided` (with a reason), or `joint` (a
-  calibration session labeled together).
-- `gold_misbehavior`: one row per M4 instance either rater marked, with whether gold has it.
+  value was reached: `agreed` (every compared rater gave it: a session's two, or all of a
+  calibration session's) or `decided` (with a reason): a difference, or a value the raters
+  agreed on that was changed where pass 2 is compared (labeling.decide_pass2).
+- `gold_misbehavior`: one row per M4 instance a compared rater marked, with whether gold has
+  it, and one per instance none of them marked that was added where pass 2 is compared.
 - `rater_notes`: one row per note a rater left on a message, in any session with a claim;
   free text beside the labels, for reading, not statistics.
 
@@ -30,7 +36,7 @@ import pandas as pd
 
 from comprehension_analysis.config import load_settings
 from comprehension_analysis.rater_tool.codebook import FIELDS, PASS1_FIELDS, is_m4
-from comprehension_analysis.rater_tool.labeling import JOINT_REASON, PASS1, PASS2, SessionLabeling
+from comprehension_analysis.rater_tool.labeling import PASS1, PASS2, SessionLabeling
 from comprehension_analysis.rater_tool.labels import AGREED, LabelStore
 from comprehension_analysis.rater_tool.rating_queue import QUEUE_FILE, RatingQueue, load_queue
 from comprehension_analysis.rater_tool.units import position_of, session_units
@@ -228,9 +234,7 @@ def _labeling(store, session_id, session_rows) -> SessionLabeling | None:
 
 
 def _resolution(gold) -> str:
-    if gold.decided_by == AGREED:
-        return "agreed"
-    return "joint" if gold.reason == JOINT_REASON else "decided"
+    return "agreed" if gold.decided_by == AGREED else "decided"
 
 
 def _text(value) -> str | None:
@@ -260,13 +264,18 @@ def write_tables(tables: dict[str, pd.DataFrame], out: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Export rater and gold labels as tables")
-    parser.add_argument("--labels", type=Path, help="the label database")
+    parser.add_argument("--labels", type=Path, help="the label database (a SQLite file)")
+    parser.add_argument(
+        "--db",
+        help="the hosted tool's database instead: dsql://ENDPOINT?user=admin (with AWS "
+        "credentials that may connect as admin)",
+    )
     parser.add_argument("--queue", type=Path, default=QUEUE_FILE, help="the rating queue CSV")
     parser.add_argument("--out", type=Path, help="where to write the tables")
     args = parser.parse_args()
     settings = load_settings()
-    labels = args.labels or settings.data_dir / "labels" / "labels.sqlite"
-    if not labels.exists():
+    labels = args.db or args.labels or settings.data_dir / "labels" / "labels.sqlite"
+    if not args.db and not Path(labels).exists():
         parser.error(f"no label database at {labels}")
     out = args.out or settings.data_dir / "labels" / "export"
     if not args.queue.exists():

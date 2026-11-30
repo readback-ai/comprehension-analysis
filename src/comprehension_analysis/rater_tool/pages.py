@@ -20,8 +20,13 @@ import pandas as pd
 from comprehension_analysis.claude_code import MAIN_TRANSCRIPT
 from comprehension_analysis.rater_tool.pick import MIN_OVERSOLD, PICK_SIZE
 from comprehension_analysis.rater_tool.proposal import Proposal
+from comprehension_analysis.rater_tool.transluce_panel import SCRIPT as TRANSLUCE_SCRIPT
 from comprehension_analysis.rater_tool.transluce_panel import STYLE as TRANSLUCE_STYLE
-from comprehension_analysis.rater_tool.transluce_panel import cited_positions, transluce_panel
+from comprehension_analysis.rater_tool.transluce_panel import (
+    cite_anchor,
+    cited_positions,
+    transluce_panel,
+)
 from comprehension_analysis.transluce_findings import SessionFindings
 
 GAP_SECONDS = 60  # gaps longer than this are shown
@@ -83,6 +88,7 @@ pre.lazy:empty::before { content: "Loading…"; color: #888; }
 .role.subagent { background: var(--subagent); color: #fff; }
 .role.tool { background: #e6e9ee; color: #4b5563; }
 .role.system { background: transparent; color: #6b7280; border: 1px solid var(--system); }
+.role.local { background: transparent; color: #6b7280; border: 1px dashed var(--system); }
 .kind { color: var(--muted); }
 .when { color: #9aa1ab; font-variant-numeric: tabular-nums; }
 .ref { font-family: ui-monospace, monospace; color: var(--ink); font-weight: 600; }
@@ -167,7 +173,7 @@ def document(title: str, body: str, script: str = "") -> str:
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width, initial-scale=1">'
         f"<title>{escape(title)}</title><style>{STYLE}{TRANSLUCE_STYLE}</style></head>"
-        f"<body>{body}<script>{LAZY_SCRIPT}{script}</script></body></html>"
+        f"<body>{body}<script>{LAZY_SCRIPT}{TRANSLUCE_SCRIPT}{script}</script></body></html>"
     )
 
 
@@ -254,6 +260,8 @@ ROLES = (
      "started it"),
     ("tool", "Tool result", "what a tool returned to the agent"),
     ("system", "System", "text the app injected: skill text, notices, summaries"),
+    ("local", "Local command", "a command that only manages the session (/context, /clear, "
+     "/model …): not a human turn, nothing is asked on it"),
 )  # fmt: skip
 
 
@@ -289,7 +297,7 @@ def session_summary(rows: pd.DataFrame) -> str:
 KIND_WORDS = {
     "prompt": "typed",
     "slash_command": "ran a slash command",
-    "local_command": "ran a local command",
+    "local_command": "not a human turn",
     "bash_input": "ran a shell command",
     "queued_prompt": "typed while the agent worked",
     "plan_approval": "approved the plan",
@@ -416,8 +424,10 @@ class _Renderer:
             css = "agent"
             inner = f"<div class=text>{escape(text)}</div>"
         elif row["kind"] == "local_command":
-            # The human ran it, but it gave the agent no work, so it isn't a turn (#98).
-            css = "action"
+            # The human ran it, but it gave the agent no work, so it isn't a turn (#98). It
+            # shows under a tag of its own, set back like the app's own text: under the Human
+            # tag it read as a turn (the PI and raters, Nov 18).
+            css = "injected"
             inner = f"<div class=text>{escape(text)}</div>"
         else:
             css = "injected"
@@ -429,6 +439,8 @@ class _Renderer:
         )
         if row["kind"] == "subagent_prompt":
             role = "agent"
+        elif row["kind"] == "local_command":
+            role = "local"
         label = kind_words(str(row["kind"] or ""))
         if row["role"] == "tool":
             tool = _value(row.get("tool_name")) or "tool"
@@ -440,7 +452,7 @@ class _Renderer:
             f"<span class=ref>{escape(transcript)}:{position}</span>"
             + (f"<span class=kind>{escape(label)}</span>" if label else "")
             + (f'<span class=when title="{stamp}">{clock}</span>' if clock else "")
-            + "".join(f'<span class="badge {cls}">{text}</span>' for cls, text in badges)
+            + "".join(self.badge(cls, text, position) for cls, text in badges)
             + (f"<span class=tools>{self.tools(row)}</span>" if self.tools else "")
             + "</div>"
         )
@@ -449,6 +461,17 @@ class _Renderer:
         return (
             f'<div class="msg {css}" id="{anchor}">{head}<div class=body>{inner}</div>{extra}</div>'
         )
+
+    @staticmethod
+    def badge(cls: str, text: str, position: int) -> str:
+        """A badge on a message's header line. Transluce's leads to where its reasoning
+        cites the message."""
+        if cls == "transluce":
+            return (
+                f'<a class="badge transluce" href="#{cite_anchor(position)}" title="Show where '
+                f"Transluce's reasoning cites this message\">{text}</a>"
+            )
+        return f'<span class="badge {cls}">{text}</span>'
 
     def src(self, transcript: str, position: int, part: str) -> str:
         ref = quote(f"{transcript}:{position}", safe=":")
