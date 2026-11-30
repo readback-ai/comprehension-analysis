@@ -259,9 +259,10 @@ def message_page(title: str, text: str) -> str:
 HOW_TO = {
     PASS1: (
         "<p>This pass only sets boundaries; the metrics come in pass 2. Under every agent "
-        "message the tool asks whether it is a <strong>delivery</strong>: the agent hands "
-        "work back to the human to look at, such as a finished change, a claim that "
-        "something is done, a summary, or a request for approval. Under every human turn "
+        "message the tool asks whether it is a <strong>delivery</strong>: the message that "
+        "ends the agent's turn and hands something back to the human, such as a finished "
+        "change, a claim that something is done, a summary, an answer to their question, a "
+        "request for approval, or a question for them. Under every human turn "
         "after the first it asks whether the human <strong>moves on</strong>: starts a new "
         "task instead of going on with the last one. A human who approves the delivery and "
         "gives the next task has moved on too.</p>"
