@@ -127,6 +127,11 @@ def test_a_run_on_gold_episodes_sends_every_reading_and_scores_as_its_answers_do
     assert dict(zip(log["reading"], log["reading_id"], strict=True))["m5"] == "reading-m5"
     # Docent gives tokens, not cost: the log prices them at the candidate's list price.
     assert log["cost_usd"].tolist() == [pytest.approx(1000 * 2e-6 + 200 * 10e-6)] * 10
+    # Each output carries its log row's record, so it can be read on its own.
+    first = outcome.outputs[0]
+    assert (first["candidate"], first["prompt_version"]) == ("gpt-6.1-sol", "v0")
+    assert first["model"] == "openai/gpt-6.1-sol" and first["reasoning_effort"] == "medium"
+    assert first["cost_usd"] == pytest.approx(1000 * 2e-6 + 200 * 10e-6)
 
     result = _scored(tmp_path, outcome)
     assert result.notes == {} and all(part.raw == 1.0 for part in result.parts.values())
@@ -490,6 +495,25 @@ def test_a_reading_goes_to_docent_as_one_scripted_reading_with_a_request_per_ses
     assert client.reads[-1]["reasoning_effort"] == "high"
     with pytest.raises(RunError, match="one reading's calls"):
         backend.read([detector, calls[0]])
+
+
+def test_the_model_docent_names_as_an_object_is_logged_as_provider_and_model():
+    """Docent's result names the model it used as an object (the first run, Nov 30)."""
+    served = {"provider": "openai", "model_name": "gpt-6.1-sol", "reasoning_effort": "medium"}
+
+    def results(read):
+        row = {"arguments_dict": {"run": {"id": "run-a"}}, "output": {"turns": []}}
+        return [{**row, "model": served, "input_tokens": 1200, "output_tokens": 30}]
+
+    backend = DocentBackend(Client(results=results), "collection-1", SOL, "v0")
+    backend.run_ids = {"a": "run-a"}
+    m5 = READINGS["m5"]
+    call = Call("a", m5, "The instructions.", "The turns.", output_schema(m5), "medium")
+
+    (reply,) = backend.read([call])
+
+    assert reply.record["model"] == "openai/gpt-6.1-sol"
+    assert reply.record["reasoning_effort"] == "medium"
 
 
 def test_a_cited_string_docent_hands_back_as_an_object_is_read_as_its_text():

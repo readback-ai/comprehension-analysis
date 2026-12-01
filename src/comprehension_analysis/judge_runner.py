@@ -324,19 +324,6 @@ def run_judge(
         if len(replies) != len(calls):
             raise RunError(f"{reading.name}: {len(replies)} replies for {len(calls)} calls")
         for call, reply in zip(calls, replies, strict=True):
-            outcome.outputs.append(
-                {
-                    "session_id": call.session_id,
-                    "reading": reading.name,
-                    "output": reply.output,
-                    "error": reply.error,
-                    **{column: reply.record.get(column) for column in LOG_COLUMNS},
-                }
-            )
-            if reply.output is None:
-                error = reply.error or "no output"
-                outcome.failed.append((numbers[call.session_id], reading.name, error))
-                continue
             more = {"model": candidate.model, "reasoning_effort": call.effort, **reply.record}
             if more.get("cost_usd") is None and more.get("input_tokens") is not None:
                 more["cost_usd"] = candidate.cost(
@@ -344,6 +331,21 @@ def run_judge(
                     int(more.get("output_tokens") or 0),
                     int(more.get("cached_tokens") or 0),
                 )
+            # The same record as the log's row, so an output can be read on its own.
+            logged = {"candidate": candidate.name, "prompt_version": version, **more}
+            outcome.outputs.append(
+                {
+                    "session_id": call.session_id,
+                    "reading": reading.name,
+                    "output": reply.output,
+                    "error": reply.error,
+                    **{column: logged.get(column) for column in LOG_COLUMNS},
+                }
+            )
+            if reply.output is None:
+                error = reply.error or "no output"
+                outcome.failed.append((numbers[call.session_id], reading.name, error))
+                continue
             record(reading, call.session_id, _plain(reply.output), more)
     return outcome
 
@@ -656,6 +658,15 @@ class DocentBackend:
             return Reply(None, "Docent returned no result for this session")
         record = {column: row.get(column) for column in LOG_COLUMNS if row.get(column) is not None}
         record["reading_id"] = reading_id
+        served = record.get("model")
+        if isinstance(served, dict):
+            # Docent names the model it used as an object: the log holds provider/model.
+            named = "/".join(
+                str(served[key]) for key in ("provider", "model_name") if served.get(key)
+            )
+            record["model"] = named or self.candidate.model
+            if served.get("reasoning_effort"):
+                record.setdefault("reasoning_effort", served["reasoning_effort"])
         record.setdefault(
             "provider", row.get("served_provider") or self.candidate.model.split("/")[0]
         )

@@ -12,9 +12,10 @@ back against the list the reading was given ([judge-readings.md](judge-readings.
 writes what [`score-judge`](judge-scoring.md) reads. It sizes the run first and asks before
 anything is sent.
 
-**Not run against Docent yet.** The calls are written to the SDK's interface (docent 0.1.88)
-and tested against a stand-in for its client. The first real call is the Docent check (#109):
-see [The first run](#the-first-run).
+**First run against Docent: Nov 30, 2026** (docent 0.1.88), on one calibration session: one
+reading, then all ten on the judge's own episodes.
+[What the first run showed](#what-the-first-run-showed) lists what it settled. The five
+calibration sessions haven't been read together yet.
 
 ## What it needs
 
@@ -24,8 +25,11 @@ see [The first run](#the-first-run).
   being human turns is refused: convert it again.
 - For `--episodes gold`: the label export from `uv run export-labels`, in
   `$CA_DATA_DIR/labels/export/` (`--gold DIR`).
-- For the calls to be billed to our own key, that key registered in Docent (#109).
-  `--check` shows what Docent's catalog says about the model.
+- For the calls to be billed to our own key: that key saved in Docent (Settings, Model
+  Providers) under the account whose `DOCENT_API_KEY` makes the calls. Docent uses the
+  provider key of the account that makes the call, so a key saved under another account pays
+  for nothing. Docent's Usage page (Settings, Usage) shows who paid: the spend is listed
+  under your own key, or drawn from the weekly free allowance.
 
 ## Which sessions
 
@@ -131,8 +135,9 @@ prompt.
 In this order, each step cheap enough to stop after:
 
 1. `uv run run-judge --candidate gpt-6.1-sol --prompts v0 --check` lists Docent's catalog
-   entries for the model. It should show both efforts, and `uses_byok` true once our key is
-   registered.
+   entries for the model. It should show both efforts and a context window that fits the
+   longest session. `uses_byok` doesn't say whether our key pays: it was false for every
+   model with the key saved (Nov 30). The Usage page after step 3 does.
 2. `--calibration --episodes own --dry-run` sizes the run.
 3. One reading of one session, to see Docent's result as it really is:
    `uv run run-judge ID --candidate gpt-6.1-sol --prompts v0 --episodes own --readings m5`.
@@ -141,14 +146,25 @@ In this order, each step cheap enough to stop after:
 4. The five calibration sessions, then
    `uv run score-judge --judge RUN_DIR --sample calibration --own-episodes`.
 
-What step 3 can show to be different from what the runner assumes:
+## What the first run showed
 
-- the names of the token fields in Docent's results (`input_tokens` and `output_tokens`, as
-  in the SDK's model of a result);
-- that a cited string comes back as a string, or as an object with the text and its
-  citations (both are read);
-- that a request's result carries the agent run it was for;
-- whether 32,000 new tokens is accepted, and enough at high effort.
+One calibration session, about 36,000 tokens as rendered, on Nov 30, 2026 (steps 1 to 3, then
+all ten readings of that session):
+
+- The token fields are `input_tokens` and `output_tokens`, as assumed. Docent gave no cached
+  or reasoning tokens, so the log prices all input as fresh. Output tokens appear to include
+  reasoning: a detector that found nothing used several hundred.
+- A cited string comes back as an object with the text and its citations. The model comes
+  back as an object too (provider, model name, effort): the log holds it as provider/model.
+- A request's result carries the agent run it was for.
+- 32,000 new tokens is accepted. The longest answer, the M3 detector's at high effort, took
+  under 2,000.
+- A request Docent has already answered comes back with the same reading ID and isn't billed
+  again. A session already in the collection isn't uploaded again.
+- The input billed was within a few percent of the estimate. Output was about 1% of the
+  input in tokens, so the "at most" figure for output is far above what a run costs.
+- With our key saved under the calling account, Docent's Usage page listed the spend under
+  that key and the free allowance stayed untouched.
 
 ## Not here yet
 
