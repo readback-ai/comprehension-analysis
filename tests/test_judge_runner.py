@@ -709,6 +709,38 @@ def test_a_run_is_written_as_it_goes_and_its_record_says_how_it_ended(monkeypatc
     assert not (folder / ".writing").exists()
 
 
+def test_a_caller_can_watch_what_a_run_costs_and_stop_it(monkeypatch, tmp_path):
+    """A caller that passes its own outcome sees what has been read each time the run says
+    something, and stops the run by raising there: it is written as cut short."""
+
+    class Judge(AsGold):
+        collection_id = "collection-1"
+        url = "https://docent.example/dashboard/collection-1"
+
+        def upload(self, sessions, revision):
+            return len(sessions)
+
+    _argv(monkeypatch, tmp_path)
+    settings = judge_runner.load_settings()
+    judge = Judge(usage={"input_tokens": 100_000, "output_tokens": 1_000})
+    monkeypatch.setattr(DocentBackend, "connect", lambda settings, c, v, **more: judge)
+    plan = plan_run(settings, SOL, "v0", ["s3"], "own", messages=tmp_path / "messages")
+    outcome, spent = Outcome(), []
+
+    def say(line: str) -> None:
+        spent.append(round(sum(row["cost_usd"] or 0 for row in outcome.outputs), 2))
+        if spent[-1] >= 0.4:
+            raise RunError("this run has cost its limit")
+
+    with pytest.raises(RunError, match="its limit"):
+        send_run(plan, settings, folder=tmp_path / "run", say=say, outcome=outcome)
+
+    # Each call is $0.21 at list price: the run stops before its third reading.
+    assert spent == [0, 0, 0, 0.21, 0.42] and len(judge.sent) == 2
+    about = json.loads((tmp_path / "run" / "run.json").read_text())
+    assert about["error"] == "this run has cost its limit" and about["calls"] == 2
+
+
 def test_a_run_can_be_read_while_it_is_written(tmp_path):
     """A page reads a run's folder while the run goes: it never finds half a file."""
     outcome = run_judge({"s": _rows()}, SOL, "v0", AsGold(), gold={"s": GOLD})

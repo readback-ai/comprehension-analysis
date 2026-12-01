@@ -8,6 +8,7 @@ from html import unescape
 
 import pandas as pd
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from test_judge_readings import GOLD, _rows
 from test_judge_runner import AsGold, Client, Scripted, _full
@@ -15,9 +16,16 @@ from test_judge_runner import AsGold, Client, Scripted, _full
 from comprehension_analysis.config import load_settings
 from comprehension_analysis.judge_runner import CANDIDATES, DocentBackend, plan_run, send_run
 from comprehension_analysis.judge_ui import runs
-from comprehension_analysis.judge_ui.app import create_app
+from comprehension_analysis.judge_ui.app import add_judge_routes, create_app
 from comprehension_analysis.judge_ui.pages import main_messages
-from comprehension_analysis.judge_ui.runs import Jobs, Run, list_runs, session_names
+from comprehension_analysis.judge_ui.place import Place, Viewer
+from comprehension_analysis.judge_ui.runs import (
+    Jobs,
+    Run,
+    calibration_ids,
+    list_runs,
+    session_names,
+)
 
 SOL = CANDIDATES["gpt-6.1-sol"]
 IDS = ["cal-one", "cal-two", "cal-three"]
@@ -54,9 +62,12 @@ def settings(tmp_path, monkeypatch):
     messages.mkdir(parents=True)
     for session_id in IDS:
         _full(_rows()).to_parquet(messages / f"{session_id}.parquet", index=False)
-    pick = tmp_path / "calibration_pick.csv"
-    pick.write_text("session_id,reason\n" + "".join(f"{sid},a reason\n" for sid in IDS))
-    monkeypatch.setattr(runs, "CALIBRATION_PICK", pick)
+    sample = tmp_path / "pilot_sample.csv"
+    sample.write_text(
+        "session_id,role\n" + "".join(f"{sid},calibration\n" for sid in IDS) + "drawn-one,drawn\n"
+    )
+    monkeypatch.setattr(runs, "PILOT_SAMPLE", sample)
+    monkeypatch.setattr(runs, "QUEUE", tmp_path / "rating_queue.csv")  # not seeded here
     environ = {"CA_DATA_DIR": str(data), "DOCENT_API_KEY": KEY}
     return load_settings(env_file=tmp_path / "no.env", environ=environ)
 
@@ -184,6 +195,11 @@ def test_a_run_is_sent_in_the_background_and_its_page_shows_what_the_judge_said(
     again = _text(client.get("/new", params={**FORM, "collection": "collection-1"}))
     assert re.search(r'value="collection-1" selected>The collection of the', again)
     assert 'value="3"> Row 3' in again and 'value="2" checked> Row 2' in again
+    # Left alone, the form picks a new collection. In an earlier one a run can cost less.
+    assert 'value="" selected>A new collection' in _text(client.get("/new"))
+    less = "what Docent has already answered there isn't asked or paid for again"
+    assert less in _text(client.get("/cost", params={**FORM, "collection": "collection-1"}))
+    assert less not in _text(client.get("/cost", params=FORM))
 
 
 def test_a_form_without_the_pages_token_starts_nothing(settings, judge):
@@ -284,6 +300,8 @@ def test_labels_outside_the_calibration_sessions_are_shown_only_when_asked_for(s
     assert "The score isn't shown" in page and "Run these again" not in page
     # Nor is the way to its collection, where Docent shows every session's answers.
     assert "Open the collection in Docent" not in page
+    # Nor which readings were sent: a verifier that ran says its detector found something.
+    assert "Cost by reading" not in page and "m3_verifier" not in page
     # The costs are the run's, and are shown; the first page counts the session, unnamed.
     assert "<b>20</b><span>calls answered</span>" in page
     home = _text(_client(settings)[0].get("/"))
@@ -292,7 +310,92 @@ def test_labels_outside_the_calibration_sessions_are_shown_only_when_asked_for(s
     # Whoever isn't rating it says so when starting the page.
     page = _text(_client(settings, all_sessions=True)[0].get(f"/runs/{folder.name}"))
     assert page.count("Deliveries at") == 2 and "a-queue-session" not in page
-    assert "Open the collection in Docent" in page
+    assert "Open the collection in Docent" in page and "Cost by reading" in page
+
+
+def test_sessions_go_by_their_rows_in_the_rater_tool(settings, tmp_path, monkeypatch):
+    """Row 2 here is Row 2 on the rater tool's notes page: the rating queue's rows, which
+    aren't in the order of the calibration pick."""
+    assert calibration_ids() == IDS  # before the queue is seeded: the pilot sample's order
+
+    queue = tmp_path / "rating_queue.csv"
+    queue.write_text(
+        "session_id,calibration,sample\n"
+        "cal-three,True,pilot\ncal-one,True,pilot\ndrawn-one,False,pilot\ncal-two,True,pilot\n"
+    )
+    monkeypatch.setattr(runs, "QUEUE", queue)
+
+    assert calibration_ids() == ["cal-three", "cal-one", "cal-two"]
+    assert session_names(["cal-one", "drawn-one", "cal-two", "elsewhere"]) == {
+        "cal-one": "Row 2 (calibration)",
+        "drawn-one": "Row 3 (queue)",
+        "cal-two": "Row 4 (calibration)",
+        "elsewhere": "Session 4 of this run",
+    }
+    client, _ = _client(settings)
+    form = _text(client.get("/new"))
+    assert all(f'value="{row}" checked> Row {row} (calibration)' in form for row in (1, 2, 4))
+    assert "Row 3" not in form
+    page = _text(client.get("/cost", params={**FORM, "row": ["4"]}))
+    assert "calibration row 4 on the judge's own episodes" in page and _no_id(page)
+    # A row that isn't a calibration session's can't be asked for.
+    page = _text(client.get("/cost", params={**FORM, "row": ["3"]}))
+    assert "Pick at least one session" in page
+
+
+def test_another_app_hosts_the_pages_in_a_place_of_its_own(settings, judge):
+    """The pages under a prefix, for viewers the app names: one who has finished the first
+    session and one who hasn't. What a run said is kept from the second, with its progress."""
+
+    class Hosted(Place):
+        links = (("Rating queue", "/queue"),)
+        shows_collection = False
+
+        def viewer(self, request):
+            name = request.headers.get("x-rater", "")
+            finished = {"ana": {"cal-one"}}.get(name, set())
+            return Viewer(
+                sees=lambda session_id: session_id in finished,
+                may_run=bool(name),
+                hidden_reason="You see the judge's labels once you have finished pass 2.",
+                name=name,
+            )
+
+        def token(self, request):
+            return "token-of-" + request.headers.get("x-rater", "")
+
+        def started_by(self, name):
+            return "ana"
+
+    jobs = Jobs()
+    app = FastAPI()
+    add_judge_routes(app, Hosted(settings, jobs=jobs), prefix="/judge")
+    ana = TestClient(app, headers={"x-rater": "ana"}, follow_redirects=False)
+    bo = TestClient(app, headers={"x-rater": "bo"}, follow_redirects=False)
+
+    home = _text(ana.get("/judge/"))
+    assert '<a href="/judge/new">Start a run</a><a href="/queue">Rating queue</a>' in home
+    assert TestClient(app).get("/judge/new").status_code == 403  # no one is signed in
+    # A form carries its own viewer's token: another's starts nothing.
+    fields = {**FORM, "row": ["1"]}
+    assert bo.post("/judge/runs", data={"token": "token-of-ana", **fields}).status_code == 403
+    sent = ana.post("/judge/runs", data={"token": "token-of-ana", **fields})
+    assert sent.status_code == 303 and sent.headers["location"].startswith("/judge/runs/")
+    where = sent.headers["location"]
+    jobs.of(where.rsplit("/", 1)[1]).thread.join(timeout=30)
+
+    page = _text(ana.get(where))
+    assert "Deliveries at [3], [5]" in page and "Cost by reading" in page
+    assert "by ana, ended" in page and "Open the collection in Docent" not in page
+    assert "m5: reading 1 of 1 sessions" in page
+    assert "m5: reading 1 of 1 sessions" in ana.get(f"{where}/status").json()["lines"]
+
+    page = _text(bo.get(where))
+    assert "You see the judge's labels once you have finished pass 2." in page
+    assert "Deliveries at" not in page and "Cost by reading" not in page
+    assert "reading 1 of 1 sessions" not in page and "Not shown: which readings were sent" in page
+    assert bo.get(f"{where}/status").json() == {"running": False, "lines": [], "steps": 0}
+    assert _no_id(page)
 
 
 def test_the_score_is_shown_when_the_label_export_is_here(settings, judge):

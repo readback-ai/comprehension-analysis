@@ -1,6 +1,6 @@
 """The judge pages' web app (FastAPI). Run it with `uv run judge-ui`.
 
-- `/`: what a run needs and whether it is here, and the runs in the data folder;
+- `/`: what a run needs and whether it is here, and the runs so far;
 - `/new` and `/cost`: the form for a run, then what it would send and cost. Nothing is sent
   by either;
 - `POST /runs`: send it, in the background. `/runs/<name>` shows a run while it goes and
@@ -9,18 +9,16 @@
 - `/check`: what Docent's catalog says about the judge's model;
 - `POST /convert`: convert the calibration sessions with the current converter.
 
-It listens on 127.0.0.1 only and uses the Docent key in your `.env`. `add_judge_routes` puts
-the same pages in another app, which then says who is looking (`Viewer`): the judge's labels
-on a session are shown only to someone who may see them (docs/judge-ui.md).
+`uv run judge-ui` listens on 127.0.0.1 only and uses the Docent key in your `.env`.
+`add_judge_routes` puts the same pages in another app, in a place of that app's own
+(place.py): it says who is at a page, and the judge's labels on a session are shown only to
+someone who may see them (docs/judge-ui.md).
 """
 
 from __future__ import annotations
 
 import argparse
-import re
 import secrets
-import subprocess
-import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from urllib.parse import parse_qs, quote, urlencode
@@ -32,19 +30,17 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from comprehension_analysis.config import Settings, load_settings
-from comprehension_analysis.judge_prompts import PROMPTS_DIR, PromptError, version_hash
+from comprehension_analysis.judge_prompts import PromptError, version_hash
 from comprehension_analysis.judge_readings import READINGS
 from comprehension_analysis.judge_runner import (
     CANDIDATES,
-    RUNS_FOLDER,
     Candidate,
     DocentBackend,
     Plan,
     RunError,
+    Sizes,
     _brief,
-    load_sessions,
     plan_run,
-    run_folder,
 )
 from comprehension_analysis.judge_scoring import (
     Gold,
@@ -55,14 +51,22 @@ from comprehension_analysis.judge_scoring import (
     score,
 )
 from comprehension_analysis.judge_ui import pages
+from comprehension_analysis.judge_ui.place import (
+    DEFAULT_MAX_USD,
+    Place,
+    Viewer,
+    prompt_versions,
+    run_converter,
+)
 from comprehension_analysis.judge_ui.runs import (
     CUT_SHORT,
     INTERRUPTED,
+    RUN_NAME,
     STATE_WORDS,
-    Job,
     Jobs,
     Run,
     calibration_ids,
+    calibration_rows,
     list_runs,
     session_names,
     typical_output,
@@ -70,9 +74,6 @@ from comprehension_analysis.judge_ui.runs import (
 from comprehension_analysis.rater_tool.codebook import FIELDS, M4_CATEGORIES
 from comprehension_analysis.rater_tool.rating_queue import CALIBRATION
 
-RUN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
-VERSION = re.compile(r"^v(\d+)$")
-DEFAULT_MAX_USD = 50.0
 DOCENT_DASHBOARD = "https://docent.transluce.org/dashboard"
 READING_WORDS = {
     "segmentation": "Segmentation: deliveries and move-ons",
@@ -89,64 +90,12 @@ READING_WORDS = {
 EPISODE_WORDS = {"own": "the judge's own", "gold": "the raters'"}
 EPISODE_FIELDS = ("m3_overclaim", "m3_visible", "m3_caught", "m1", "m6")
 TURN_FIELDS = ("move_on", "m5", "m7", "m2")
-HIDDEN_HERE = (
-    "The judge's labels on this session aren't shown here: it is outside the calibration"
-    " sessions, and a rater who hasn't finished labeling it mustn't see them. Someone who"
-    " isn't rating it can start the page with --all-sessions."
+# What a run's page leaves out for someone who may not see every session's labels: which
+# readings had something to ask says what the judge found.
+DETAILS_HIDDEN = (
+    "Not shown: which readings were sent says what the judge found, on a session whose"
+    " labels are hidden from you here."
 )
-
-
-@dataclass(frozen=True)
-class Viewer:
-    """The person at a page: which sessions' judge labels they may see, and whether they may
-    start a run. On your own machine that is you; a hosted app says who is signed in."""
-
-    sees: Callable[[str], bool]
-    may_run: bool = True
-    hidden_reason: str = HIDDEN_HERE
-
-
-def local_viewer(all_sessions: bool = False) -> Viewer:
-    """Whoever runs the page on their own machine. They see the judge's labels on the
-    calibration sessions, which every rater has finished; on other sessions only when they
-    say they aren't rating them (`--all-sessions`)."""
-    if all_sessions:
-        return Viewer(sees=lambda session_id: True)
-    calibration = set(calibration_ids())
-    return Viewer(sees=lambda session_id: session_id in calibration)
-
-
-def run_converter(session_ids: Sequence[str]) -> tuple[bool, str]:
-    """Convert sessions with the current converter, in a process of its own. Returns whether
-    it finished cleanly and what it printed: counts, and a session that failed by its place
-    in the list, never an ID."""
-    command = [sys.executable, "-m", "comprehension_analysis.converter", *session_ids]
-    try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=1800)
-    except subprocess.TimeoutExpired:
-        return False, "The converter was stopped after 30 minutes."
-    said = "\n".join(part.strip() for part in (done.stdout, done.stderr) if part.strip())
-    return done.returncode == 0, said[-4000:]
-
-
-def prompt_versions(candidate: str) -> list[str]:
-    """A candidate's complete prompt versions, newest first."""
-    folder = PROMPTS_DIR / candidate
-    found = []
-    for path in folder.iterdir() if folder.is_dir() else []:
-        if not path.is_dir():
-            continue
-        try:
-            version_hash(candidate, path.name)
-        except PromptError:
-            continue
-        found.append(path.name)
-
-    def order(name: str) -> tuple[int, str]:
-        numbered = VERSION.match(name)
-        return (int(numbered.group(1)) if numbered else -1, name)
-
-    return sorted(found, key=order, reverse=True)
 
 
 # What a form asks for
@@ -158,7 +107,7 @@ class Asked:
 
     candidate: Candidate
     version: str
-    rows: tuple[int, ...]  # calibration rows, from 1
+    rows: tuple[int, ...]  # calibration sessions, by their rows in the rater tool
     episodes: str
     readings: tuple[str, ...]  # empty: all of them
     collection: str  # empty: a new one
@@ -188,12 +137,11 @@ def _asked(params: Mapping[str, Sequence[str]], collections: Sequence[str]) -> A
     candidate_name, _, version = one("judge").partition("/")
     if candidate_name not in CANDIDATES or version not in prompt_versions(candidate_name):
         raise RunError("pick a judge and a prompt version from the list")
-    total = len(calibration_ids())
     try:
         rows = tuple(sorted({int(row) for row in params.get("row") or []}))
     except ValueError:
         rows = ()
-    if not rows or rows[0] < 1 or rows[-1] > total:
+    if not rows or not set(rows) <= set(calibration_rows()):
         raise RunError("pick at least one session")
     episodes = one("episodes")
     if episodes not in EPISODE_WORDS:
@@ -209,7 +157,7 @@ def _asked(params: Mapping[str, Sequence[str]], collections: Sequence[str]) -> A
 
 def _sessions_words(session_ids: Sequence[str]) -> str:
     """A run's sessions in a few words, by calibration row."""
-    rows = {session_id: row for row, session_id in enumerate(calibration_ids(), 1)}
+    rows = {session_id: row for row, session_id in calibration_rows().items()}
     inside = sorted(rows[session_id] for session_id in session_ids if session_id in rows)
     outside = len(session_ids) - len(inside)
     if not outside and inside and len(inside) == len(rows):
@@ -393,23 +341,21 @@ def _session_view(session_id: str, name: str, anchor: str, tables: Mapping, view
     }
 
 
-def score_report(run: Run, settings: Settings) -> tuple[str, str]:
+def score_report(run: Run, place: Place) -> tuple[str, str]:
     """The run's score against the label export, as `score-judge` reports it, or why there is
     none: one of the two is empty."""
-    messages = settings.intermediate_dir / "messages"
 
     def rows_of(session_id: str) -> pd.DataFrame | None:
-        path = messages / f"{session_id}.parquet"
+        path = place.messages / f"{session_id}.parquet"
         return pd.read_parquet(path) if path.exists() else None
 
-    export = settings.data_dir / "labels" / "export"
-    if read_table(export, "gold_labels") is None:
+    if read_table(place.gold_dir, "gold_labels") is None:
         return "", (
             "There is no label export on this machine, so the run can't be scored here. The PI"
             " makes the export (uv run export-labels): it holds every rater's labels."
         )
     try:
-        gold = Gold.read(export)
+        gold = Gold.read(place.gold_dir)
         calibration = set(calibration_ids())
         result = score(
             gold,
@@ -425,45 +371,27 @@ def score_report(run: Run, settings: Settings) -> tuple[str, str]:
     return report(result), ""
 
 
+def likely_output(sizes: Sizes, candidate: Candidate, typical: float | None) -> float | None:
+    """What a run's answers would cost if each were as long as on the candidate's earlier
+    runs (`typical` tokens a call), or None when there are none to go by."""
+    if not typical:
+        return None
+    return len(sizes.calls) * typical * candidate.output_usd / 1_000_000
+
+
 # The routes
 
 
-def add_judge_routes(
-    app: FastAPI,
-    settings: Settings,
-    *,
-    prefix: str = "",
-    viewer_of: Callable[[Request], Viewer] | None = None,
-    token: str | None = None,
-    jobs: Jobs | None = None,
-    max_usd: float = DEFAULT_MAX_USD,
-    convert: Callable[[Sequence[str]], tuple[bool, str]] = run_converter,
-) -> None:
-    """Add the judge pages to `app` under `prefix`. `viewer_of` says who is at a page
-    (default: `local_viewer()`, for an app on your own machine). Every form carries `token`,
-    so another site open in the same browser can't start a run."""
-    viewer_of = viewer_of or (lambda request: local_viewer())
-    token = token or secrets.token_urlsafe(16)
-    jobs = jobs or Jobs()
-    runs_dir = settings.data_dir / RUNS_FOLDER
-    messages = settings.intermediate_dir / "messages"
-    gold_dir = settings.data_dir / "labels" / "export"
+def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
+    """Add the judge pages to `app` under `prefix`, in `place`: where they read runs and
+    sessions, who is at a page, and how a run is started (place.py)."""
+    settings = place.settings
+    site = pages.Site(prefix, tuple(place.links))
     router = APIRouter(prefix=prefix)
 
-    def ready_rows() -> dict[int, str]:
-        """Each calibration row, with why it can't be read yet (empty when it can)."""
-        found = {}
-        for row, session_id in enumerate(calibration_ids(), 1):
-            try:
-                load_sessions(messages, [session_id])
-                found[row] = ""
-            except RunError as error:
-                old = "convert it again" in str(error)
-                found[row] = "converted by an older converter" if old else "not converted yet"
-        return found
-
-    def has_gold() -> bool:
-        return read_table(gold_dir, "gold_labels") is not None
+    def runs() -> list[Run]:
+        place.refresh()
+        return list_runs(place.runs_dir)
 
     def collections(runs: Sequence[Run]) -> dict[str, str]:
         """Earlier runs' Docent collections, each with words for the newest run in it."""
@@ -472,78 +400,19 @@ def add_judge_routes(
             collection = str(run.about.get("collection_id") or "")
             if collection and collection not in found:
                 found[collection] = (
-                    f"The collection of the {pages.when(run.started)} run"
+                    f"The collection of the {place.when(run.started)} run"
                     f" ({run.about.get('candidate')} {run.about.get('prompt_version')},"
                     f" {_sessions_words(run.session_ids)})"
                 )
         return found
 
-    def setup() -> dict:
-        checks = []
-        if settings.docent_api_key:
-            checks.append(("ok", "A Docent key is in your .env.", ""))
-        else:
-            where = settings.env_file or "the .env file in the folder that holds your worktrees"
-            checks.append(
-                (
-                    "missing",
-                    "No Docent key.",
-                    f"Add a line DOCENT_API_KEY=... to {where}, then start this page again."
-                    " Docent makes a key under Settings, API Keys.",
-                )
-            )
-        rows = ready_rows()
-        ready = sum(1 for why in rows.values() if not why)
-        if rows and ready == len(rows):
-            checks.append(
-                ("ok", f"The {len(rows)} calibration sessions are converted and current.", "")
-            )
-        else:
-            checks.append(
-                (
-                    "missing",
-                    f"{ready} of {len(rows)} calibration sessions are converted by the current"
-                    " converter.",
-                    "The button below converts them. It downloads what it needs with the"
-                    " Hugging Face token in your .env.",
-                )
-            )
-        versions = {name: prompt_versions(name) for name in CANDIDATES}
-        listed = "; ".join(
-            f"{name}: {', '.join(found)}" for name, found in versions.items() if found
-        )
-        if listed:
-            checks.append(("ok", f"Prompt versions here: {listed}.", ""))
-        else:
-            checks.append(
-                ("missing", "No prompt version is written.", "uv run write-judge-prompts")
-            )
-        if has_gold():
-            checks.append(
-                ("ok", "The label export is here: a run can be scored against the raters.", "")
-            )
-        else:
-            checks.append(
-                (
-                    "optional",
-                    "No label export on this machine.",
-                    "A run can still be made on the judge's own episodes. Scoring it, and"
-                    " reading on the raters' episodes, need the export, which holds every"
-                    " rater's labels: the PI makes it (uv run export-labels).",
-                )
-            )
-        return {"checks": checks, "can_convert": bool(rows) and ready < len(rows)}
-
-    def running_job() -> Job | None:
-        return jobs.current
-
     def row_of(run: Run) -> dict:
-        job = jobs.of(run.name)
+        job = place.job(run.name)
         state = run.state(running=bool(job and job.running))
         totals = run.totals()
         return {
             "name": run.name,
-            "started": pages.when(run.started),
+            "started": place.when(run.started),
             "judge": f"{run.about.get('candidate')}, prompts {run.about.get('prompt_version')}",
             "sessions": _capital(_sessions_words(run.session_ids)),
             "episodes": EPISODE_WORDS.get(str(run.about.get("episodes")), ""),
@@ -565,9 +434,10 @@ def add_judge_routes(
             for name in CANDIDATES
             for version in prompt_versions(name)
         ]
-        rows = ready_rows()
-        gold = has_gold()
+        rows = place.ready_rows()
+        gold = place.has_gold()
         known = collections(runs)
+        usual = next(iter(known), "") if place.reuses_collection else ""
         picked_rows = {int(row) for row in params.get("row") or [] if str(row).isdigit()}
         picked_readings = set(params.get("reading") or []) & set(READINGS)
         episodes = (params.get("episodes") or ["own"])[0]
@@ -576,82 +446,96 @@ def add_judge_routes(
             "rows": [(row, f"Row {row} (calibration)", why) for row, why in rows.items()],
             "episodes": [
                 ("own", "The judge's own", ""),
-                ("gold", "The raters' agreed ones", "" if gold else "needs the label export"),
+                ("gold", "The raters' agreed ones", "" if gold else place.no_gold),
             ],
             "readings": [(name, READING_WORDS.get(name, name)) for name in READINGS],
             "collections": [("", "A new collection"), *known.items()],
-            "locked": (
-                "Only the calibration sessions can be picked here: every rater has finished"
-                " them. Other sessions come with the hosted version, which knows who has"
-                " finished what."
-            ),
+            "collection_note": place.collection_note,
+            "locked": place.locked,
             "picked": {
                 "judge": (params.get("judge") or [judges[0][0] if judges else ""])[0],
                 "rows": picked_rows or {row for row, why in rows.items() if not why},
                 "episodes": episodes if episodes == "own" or gold else "own",
                 "readings": picked_readings or set(READINGS),
-                "collection": (params.get("collection") or [""])[0],
+                "collection": (params.get("collection") or [usual])[0],
             },
         }
 
     def planned(asked: Asked) -> Plan:
-        ids = calibration_ids()
+        if asked.episodes == "gold" and not place.offers_gold:
+            raise RunError(f"the raters' episodes can't be read on here: it {place.no_gold}")
+        rows = calibration_rows()
         return plan_run(
             settings,
             asked.candidate,
             asked.version,
-            [ids[row - 1] for row in asked.rows],
+            [rows[row] for row in asked.rows],
             asked.episodes,
             readings=asked.readings or None,
+            messages=place.messages,
+            gold_dir=place.gold_dir,
         )
 
-    def over_limit(input_usd: float) -> str:
-        if input_usd <= max_usd:
-            return ""
-        return (
-            f"This run's input alone is {pages.usd(input_usd)} at list price, over this page's"
-            f" limit of {pages.usd(max_usd)}. Pick fewer sessions, or start the page with a"
-            " higher --max-usd."
-        )
+    def priced(plan: Plan, runs: Sequence[Run]) -> dict:
+        """What the plan would send and cost, and why it can't be sent now, if it can't."""
+        candidate = plan.candidate
+        sizes = plan.sizes(settings.swe_chat_revision)
+        figures = sizes.cost(candidate, plan.max_new_tokens)
+        typical = typical_output(runs, candidate.name)
+        likely = likely_output(sizes, candidate, typical)
+        return {
+            "sizes": sizes,
+            "figures": figures,
+            "typical": typical,
+            "likely": likely,
+            "refusal": place.refusal(
+                figures["input"], figures["input"] + (likely or 0.0), sizes.exact
+            ),
+        }
 
     @router.get("/", response_class=HTMLResponse)
-    def home() -> str:
-        job = running_job()
+    def home(request: Request) -> str:
+        found = runs()
+        job = place.current()
+        setup = {
+            **place.setup(),
+            "can_check": place.can_check,
+            "no_runs": place.no_runs,
+            "charged": place.charged,
+        }
         return pages.home_page(
-            prefix,
-            setup(),
-            [row_of(run) for run in list_runs(runs_dir)],
-            token,
+            site,
+            setup,
+            [row_of(run) for run in found],
+            place.token(request),
             running={"name": job.name} if job else None,
         )
 
     @router.get("/new", response_class=HTMLResponse)
     def new(request: Request) -> str:
-        need_runner(viewer_of(request))
+        need_runner(place.viewer(request))
         params = {key: request.query_params.getlist(key) for key in request.query_params}
-        return pages.new_page(prefix, choices(params, list_runs(runs_dir)))
+        return pages.new_page(site, choices(params, runs()))
 
     @router.get("/cost", response_class=HTMLResponse)
     def cost(request: Request) -> str:
-        need_runner(viewer_of(request))
+        need_runner(place.viewer(request))
         params = {key: request.query_params.getlist(key) for key in request.query_params}
-        runs = list_runs(runs_dir)
+        found = runs()
         try:
-            asked = _asked(params, list(collections(runs)))
+            asked = _asked(params, list(collections(found)))
             plan = planned(asked)
-            sizes = plan.sizes(settings.swe_chat_revision)
+            price = priced(plan, found)
         except (RunError, PromptError, ScoringError) as error:
             problem = settings.redact(str(error))
-            return pages.new_page(prefix, choices(params, runs), _capital(problem))
-        candidate = asked.candidate
-        figures = sizes.cost(candidate, plan.max_new_tokens)
+            return pages.new_page(site, choices(params, found), _capital(problem))
+        candidate, sizes, figures = asked.candidate, price["sizes"], price["figures"]
         names = session_names(plan.session_ids)
         long = candidate.long_prompt
-        typical = typical_output(runs, candidate.name)
         readings = "all ten readings" if not asked.readings else ", ".join(asked.readings)
         where = "an earlier run's collection" if asked.collection else "a new Docent collection"
         return pages.cost_page(
-            prefix,
+            site,
             {
                 "what": (
                     f"{candidate.name} with prompts {asked.version}"
@@ -667,12 +551,8 @@ def add_judge_routes(
                 "max_new_tokens": plan.max_new_tokens,
                 "nothing_to_ask": sizes.nothing_to_ask,
                 "exact": sizes.exact,
-                "typical_tokens": round(typical) if typical else 0,
-                "likely_output": (
-                    len(sizes.calls) * typical * candidate.output_usd / 1_000_000
-                    if typical
-                    else None
-                ),
+                "typical_tokens": round(price["typical"]) if price["typical"] else 0,
+                "likely_output": price["likely"],
                 "sessions": [
                     (
                         names[session_id],
@@ -685,10 +565,13 @@ def add_judge_routes(
                 ],
                 "fields": asked.fields(),
                 "query": urlencode(asked.fields()),
-                "over_limit": over_limit(figures["input"]),
-                "busy": running_job() is not None,
+                "over_limit": price["refusal"],
+                "busy": place.current() is not None,
+                "sending": place.sending,
+                "stops": place.stops,
+                "reuses": bool(asked.collection),
             },
-            token,
+            place.token(request),
         )
 
     async def form(request: Request) -> dict[str, list[str]]:
@@ -696,64 +579,67 @@ def add_judge_routes(
         body = (await request.body()).decode("utf-8", errors="replace")
         fields = parse_qs(body, keep_blank_values=True)
         sent = (fields.get("token") or [""])[0]
-        if not secrets.compare_digest(sent, token):
+        if not secrets.compare_digest(sent, place.token(request)):
             raise HTTPException(403, "This form is out of date: open the page again.")
         return fields
 
-    def start(fields: Mapping[str, Sequence[str]]) -> str:
-        """Plan the run the form asks for and send it in the background. Returns its name."""
-        runs = list_runs(runs_dir)
-        asked = _asked(fields, list(collections(runs)))
+    def start(fields: Mapping[str, Sequence[str]], viewer: Viewer) -> str:
+        """Plan the run the form asks for and have it sent. Returns its name."""
+        found = runs()
+        asked = _asked(fields, list(collections(found)))
         plan = planned(asked)
-        figures = plan.sizes(settings.swe_chat_revision).cost(asked.candidate, plan.max_new_tokens)
-        if over_limit(figures["input"]):
-            raise RunError(over_limit(figures["input"]))
-        folder = run_folder(settings, asked.candidate, asked.version)
-        job = jobs.start(plan, settings, folder, asked.collection or None)
-        return job.name
+        refusal = priced(plan, found)["refusal"]
+        if refusal:
+            raise RunError(refusal)
+        return place.start(plan, asked.collection, viewer)
 
     @router.post("/runs")
     async def send(request: Request):
-        need_runner(viewer_of(request))
+        viewer = place.viewer(request)
+        need_runner(viewer)
         fields = await form(request)
         try:
-            name = await run_in_threadpool(start, fields)
+            name = await run_in_threadpool(start, fields, viewer)
         except (RunError, PromptError, ScoringError) as error:
             problem = settings.redact(str(error))
-            page = pages.new_page(
-                prefix,
-                choices(fields, list_runs(runs_dir)),
-                "Nothing was sent: " + problem,
-            )
+            page = pages.new_page(site, choices(fields, runs()), "Nothing was sent: " + problem)
             return HTMLResponse(page, status_code=409)
         return RedirectResponse(f"{prefix}/runs/{name}", status_code=303)
 
-    def found(name: str) -> tuple[Run | None, Job | None]:
+    def found_run(name: str) -> tuple[Run | None, object]:
         if not RUN_NAME.match(name):
             raise HTTPException(404, "No such run")
-        run, job = Run.read(runs_dir / name), jobs.of(name)
+        place.refresh(name)
+        run, job = Run.read(place.runs_dir / name), place.job(name)
         if run is None and job is None:
             raise HTTPException(404, "No such run")
         return run, job
 
+    def sees_all(run: Run | None, viewer: Viewer) -> bool:
+        """Whether the viewer may see the judge's labels on every session of the run."""
+        return run is None or all(viewer.sees(session_id) for session_id in run.session_ids)
+
     @router.get("/runs/{name}/status")
-    def status(name: str) -> JSONResponse:
-        _, job = found(name)
+    def status(request: Request, name: str) -> JSONResponse:
+        run, job = found_run(name)
+        lines = list(job.lines) if job and sees_all(run, place.viewer(request)) else []
         return JSONResponse(
-            {"running": bool(job and job.running), "lines": list(job.lines) if job else []}
+            {"running": bool(job and job.running), "lines": lines, "steps": len(lines)}
         )
 
     @router.get("/runs/{name}", response_class=HTMLResponse)
     def run_view(request: Request, name: str) -> str:
-        viewer = viewer_of(request)
-        run, job = found(name)
+        viewer = place.viewer(request)
+        run, job = found_run(name)
         running = bool(job and job.running)
+        open_ = sees_all(run, viewer)
         view: dict = {
             "title": "A run that is starting",
             "what": "Connecting to Docent.",
             "state": "running" if running else CUT_SHORT,
             "running": running,
-            "lines": list(job.lines) if job else [],
+            "lines": list(job.lines) if job and open_ else [],
+            "progress_hidden": DETAILS_HIDDEN if job and job.lines and not open_ else "",
             "status_url": f"{prefix}/runs/{name}/status",
             "notices": [],
             "calls": 0,
@@ -763,7 +649,7 @@ def add_judge_routes(
             "readings": [],
             "troubles": [],
             "sessions": [],
-            "folder": str(runs_dir / name),
+            "files": place.files(name),
         }
         if job and job.error:
             view["notices"].append((f"The run stopped: {job.error}", "bad"))
@@ -771,7 +657,7 @@ def add_judge_routes(
             view["state_words"] = STATE_WORDS[view["state"]]
             if not running:
                 view["title"], view["what"] = "A run that didn't start", "Nothing was sent."
-            return pages.run_page(prefix, view, token)
+            return pages.run_page(site, view, place.token(request))
 
         state = run.state(running=running)
         names = session_names(run.session_ids)
@@ -779,14 +665,7 @@ def add_judge_routes(
         if about.get("error") and not (job and job.error):
             view["notices"].append((f"The run was cut short: {about['error']}", "bad"))
         if state == INTERRUPTED:
-            view["notices"].append(
-                (
-                    "This run didn't reach its end: the program running it stopped. What it"
-                    " had read is below. Running it again in the same collection goes on from"
-                    " there: Docent returns what it already answered without a new call.",
-                    "warn",
-                )
-            )
+            view["notices"].append((place.interrupted, "warn"))
         tables = {
             "judge_labels": run.table("judge_labels"),
             "judge_misbehavior": run.table("judge_misbehavior"),
@@ -804,7 +683,9 @@ def add_judge_routes(
             troubles.append(f"Not sent, {count} sessions: {reason}")
         for what, count in sorted(run.problems().items()):
             troubles.append(f"Dropped or missing: {count} {what}")
-        rows = {session_id: row for row, session_id in enumerate(calibration_ids(), 1)}
+        if troubles and not open_:
+            troubles = [DETAILS_HIDDEN]
+        rows = {session_id: row for row, session_id in calibration_rows().items()}
         again = ""
         version = str(about.get("prompt_version"))
         if (
@@ -825,69 +706,76 @@ def add_judge_routes(
                 ]
             )
         report_text, no_score = "", ""
-        sees_all = all(viewer.sees(session_id) for session_id in run.session_ids)
         if not running and len(tables["judge_runs"]):
-            if sees_all:
-                report_text, no_score = score_report(run, settings)
-            else:
+            if not open_:
                 no_score = "The score isn't shown: it covers sessions whose labels are hidden here."
+            elif place.offers_gold:
+                report_text, no_score = score_report(run, place)
+            else:
+                no_score = f"Runs aren't scored here: the score {place.no_gold}."
         # The collection holds every session's answers, so its link goes with the labels.
         collection = ""
-        if sees_all and about.get("collection_id"):
+        if place.shows_collection and open_ and about.get("collection_id"):
             collection = str(about.get("collection_url") or "")
             if not collection.startswith("https://"):
                 collection = f"{DOCENT_DASHBOARD}/{quote(str(about['collection_id']), safe='')}"
-        ended = f", ended {pages.when(run.finished)}" if run.finished else ""
+        ended = f", ended {place.when(run.finished)}" if run.finished else ""
+        by = place.started_by(name)
         view.update(
             {
-                "title": f"The {pages.when(run.started)} run",
+                "title": f"The {place.when(run.started)} run",
                 "what": (
                     f"{about.get('candidate')} with prompts {version}"
                     f" ({about.get('prompts')}), on {_sessions_words(run.session_ids)},"
                     f" {EPISODE_WORDS.get(str(about.get('episodes')), '')} episodes."
-                    f" Started {pages.when(run.started)}{ended}."
+                    f" Started {place.when(run.started)}{f' by {by}' if by else ''}{ended}."
                 ),
                 "state": state,
                 "state_words": STATE_WORDS[state],
                 **run.totals(),
-                "readings": run.by_reading(),
+                "readings": run.by_reading() if open_ else [],
                 "troubles": troubles,
                 "sessions": [
-                    _session_view(session_id, names[session_id], f"session-{place}", tables, viewer)
-                    for place, session_id in enumerate(run.session_ids, 1)
+                    _session_view(
+                        session_id, names[session_id], f"session-{number}", tables, viewer
+                    )
+                    for number, session_id in enumerate(run.session_ids, 1)
                 ],
                 "score": report_text,
                 "no_score": _capital(no_score),
                 "collection_url": collection,
                 "again_query": again if viewer.may_run else "",
-                "folder": str(run.folder),
             }
         )
-        return pages.run_page(prefix, view, token)
+        return pages.run_page(site, view, place.token(request))
 
     @router.get("/check", response_class=HTMLResponse)
     def check(request: Request, judge: str = "") -> str:
-        need_runner(viewer_of(request))
+        need_runner(place.viewer(request))
+        if not place.can_check:
+            raise HTTPException(404, "Not offered here")
         name = judge.partition("/")[0]
         candidate = CANDIDATES.get(name) or next(iter(CANDIDATES.values()))
         try:
             backend = DocentBackend.connect(settings, candidate, "", collection_id="")
             entries = backend.catalog()
         except RunError as error:
-            return pages.check_page(prefix, candidate.model, [], _capital(str(error)))
+            return pages.check_page(site, candidate.model, [], _capital(str(error)))
         except Exception as error:
             problem = settings.redact(_brief(error) or type(error).__name__)
             return pages.check_page(
-                prefix, candidate.model, [], f"Docent couldn't be reached with your key: {problem}"
+                site, candidate.model, [], f"Docent couldn't be reached with your key: {problem}"
             )
-        return pages.check_page(prefix, candidate.model, entries)
+        return pages.check_page(site, candidate.model, entries)
 
     @router.post("/convert", response_class=HTMLResponse)
     async def convert_sessions(request: Request) -> str:
-        need_runner(viewer_of(request))
+        need_runner(place.viewer(request))
         await form(request)
-        ok, said = await run_in_threadpool(convert, calibration_ids())
-        return pages.convert_page(prefix, ok, settings.redact(said))
+        if place.convert is None:
+            raise HTTPException(404, "Not offered here")
+        ok, said = await run_in_threadpool(place.convert, calibration_ids())
+        return pages.convert_page(site, ok, settings.redact(said))
 
     app.include_router(router)
 
@@ -907,16 +795,15 @@ def create_app(
     # Only this machine's own address is answered, so a page on another site can't reach the
     # app by pointing a name of its own at 127.0.0.1.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(hosts))
-    viewer = local_viewer(all_sessions)
-    add_judge_routes(
-        app,
+    place = Place(
         settings,
-        viewer_of=lambda request: viewer,
+        all_sessions=all_sessions,
+        max_usd=max_usd,
         token=token,
         jobs=jobs,
-        max_usd=max_usd,
         convert=convert,
     )
+    add_judge_routes(app, place)
     return app
 
 

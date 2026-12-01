@@ -67,13 +67,16 @@ kept, and the run shows as interrupted.
 A rater who hasn't finished labeling a session mustn't see the judge's labels on it, as they
 mustn't see another rater's.
 
-- A page names a session by its row among the calibration sessions, or by its place in the
-  run. No session ID is shown.
+- A page names a session by its row in the rater tool, as the tool's notes page does: Row 2
+  (calibration) here is Row 2 (calibration) there. The rows are the rating queue's
+  (`sampling/rating_queue.csv`), which are not in the order of the calibration pick. A
+  session the queue doesn't list goes by its place in the run. No session ID is shown.
 - The form offers only the calibration sessions, which every rater has finished.
 - A run on other sessions, made with `run-judge`, is listed with its cost, but its labels,
-  reasons, score and the link to its Docent collection are hidden.
-  `uv run judge-ui --all-sessions` shows them: that is for someone who isn't rating those
-  sessions.
+  reasons, score and the link to its Docent collection are hidden. So are its progress, its
+  cost by reading and what wasn't sent: a verifier that was sent says its detector found
+  something. `uv run judge-ui --all-sessions` shows them: that is for someone who isn't
+  rating those sessions.
 
 On your own machine this guards against seeing something by accident. It is not a lock: the
 run's files are in your data folder. A hosted version can enforce it, because it knows who is
@@ -81,17 +84,10 @@ signed in and what they have finished.
 
 ## Hosting it
 
-Decided Dec 1 (Liam): this machine first, then AWS in two steps. Neither step is built, and
-both are the PI's to agree.
+`add_judge_routes(app, place, prefix=...)` puts these pages in another app. The app passes a
+place of its own (`judge_ui/place.py`), which says who is at a page and which sessions'
+labels they may see, where the runs are kept, how a run is started, and what one may cost.
+`Place` itself is your own machine, as above.
 
-1. **Results in the hosted rater tool.** `add_judge_routes` puts these pages in another app,
-   which says who is looking (`Viewer`). The rater tool would show run folders published to
-   its bucket, under its own sign-in: a rater sees the judge's labels on a session only after
-   finishing it, and not while asked questions on it again; the PI sees all. It needs that
-   rule confirmed, a way to publish a run's folder to the bucket, and a deploy. No new secret
-   goes to AWS.
-2. **Starting runs from AWS.** A web page could then spend the provider's key, so this needs
-   agreeing first. It needs a Docent key stored in AWS, for a Docent account whose provider
-   key pays; somewhere a run can go on for longer than a web request (the tool's function
-   stops after 60 seconds); write access to the bucket; a limit on what a run and a week may
-   cost; and a rule for who may start one.
+The app this is for is the hosted rater tool, which knows who is signed in and what they have
+finished. Its place, and what it needs in AWS, come with the tool's hosting (#107).

@@ -761,11 +761,13 @@ def send_run(
     collection_id: str | None = None,
     folder: Path | None = None,
     say=print,
+    outcome: Outcome | None = None,
 ) -> tuple[Outcome, Path]:
     """Send a planned run through Docent and write it to `folder` (default: a new one,
     `run_folder`). `say` is told each step. What has been read is written before each reading
     starts and when the run ends, however it ends: a run that stops early keeps it, and Docent
-    keeps the answers too."""
+    keeps the answers too. A caller that passes its own `outcome` can look at what has been
+    read from `say`, and stop the run there by raising: the run is written as cut short."""
     candidate, version = plan.candidate, plan.version
     started = datetime.now(UTC)
     backend = DocentBackend.connect(
@@ -792,7 +794,7 @@ def send_run(
         "max_new_tokens": plan.max_new_tokens,
         "started": started.isoformat(timespec="seconds"),
     }
-    outcome = Outcome()
+    outcome = Outcome() if outcome is None else outcome
     _write(folder, outcome, about)  # the run is there, with nothing read yet
     say(f"Docent collection {backend.collection_id}: {backend.url}")
 

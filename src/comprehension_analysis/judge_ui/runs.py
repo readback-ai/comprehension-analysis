@@ -3,12 +3,13 @@ process may have in progress.
 
 A run is a folder `run-judge` or the page wrote (docs/judge-runner.md): `run.json`, the three
 tables and `outputs.jsonl`. Nothing here names a session by its ID: a session goes by its row
-among the calibration sessions, or by its place in the run's list.
+in the rater tool, or by its place in the run's list.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import threading
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -20,16 +21,16 @@ import pandas as pd
 
 from comprehension_analysis.config import Settings
 from comprehension_analysis.judge_prompts import PromptError
-from comprehension_analysis.judge_runner import (
-    CALIBRATION_PICK,
-    Plan,
-    RunError,
-    _brief,
-    send_run,
-    session_ids_from,
-)
+from comprehension_analysis.judge_runner import REPO, Plan, RunError, _brief, send_run
 from comprehension_analysis.judge_scoring import ScoringError, read_table
+from comprehension_analysis.rater_tool.rating_queue import CALIBRATION, load_queue
 
+# The rating queue, whose rows the rater tool names sessions by; and the pilot sample it is
+# seeded from, for a checkout where the queue isn't seeded yet.
+QUEUE = REPO / "sampling" / "rating_queue.csv"
+PILOT_SAMPLE = REPO / "sampling" / "pilot_sample.csv"
+
+RUN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")  # a run's folder, and its address
 RUNNING, FINISHED, CUT_SHORT, INTERRUPTED = "running", "finished", "cut short", "interrupted"
 STATE_WORDS = {
     RUNNING: "Running",
@@ -39,23 +40,46 @@ STATE_WORDS = {
 }
 
 
+def tool_rows() -> dict[str, tuple[int, bool]]:
+    """Each session the rater tool lists, with its row there and whether it is a calibration
+    session, so that Row 2 on these pages is Row 2 on the tool's notes page. The rows are the
+    rating queue's. Before the queue is seeded they are the pilot sample's calibration
+    sessions, which the queue starts with, in the same order (rating_queue.seed_queue)."""
+    if QUEUE.exists():
+        samples = load_queue(QUEUE).samples
+        return {
+            session_id: (row, sample == CALIBRATION)
+            for row, (session_id, sample) in enumerate(samples.items(), 1)
+        }
+    if PILOT_SAMPLE.exists():
+        sample = pd.read_csv(PILOT_SAMPLE, dtype=str)
+        marked = sample.loc[sample["role"] == "calibration", "session_id"]
+        return {session_id: (row, True) for row, session_id in enumerate(marked, 1)}
+    return {}
+
+
+def calibration_rows() -> dict[int, str]:
+    """The calibration sessions, each under its row in the rater tool."""
+    return {row: session_id for session_id, (row, joint) in tool_rows().items() if joint}
+
+
 def calibration_ids() -> list[str]:
-    """The calibration sessions, in the order of the pick: row 1 is the first."""
-    return session_ids_from(CALIBRATION_PICK) if CALIBRATION_PICK.exists() else []
+    """The calibration sessions, in the rater tool's order."""
+    return list(calibration_rows().values())
 
 
 def session_names(session_ids: Sequence[str]) -> dict[str, str]:
-    """What the pages call each of a run's sessions: its row among the calibration sessions,
-    or its place in the run's list. Never its ID."""
-    rows = {session_id: row for row, session_id in enumerate(calibration_ids(), 1)}
-    return {
-        session_id: (
-            f"Row {rows[session_id]} (calibration)"
-            if session_id in rows
-            else f"Session {place} of this run"
-        )
-        for place, session_id in enumerate(session_ids, 1)
-    }
+    """What the pages call each of a run's sessions: its row in the rater tool, as the tool's
+    own pages name it, or its place in the run's list. Never its ID."""
+    rows = tool_rows()
+    names = {}
+    for place, session_id in enumerate(session_ids, 1):
+        if session_id in rows:
+            row, joint = rows[session_id]
+            names[session_id] = f"Row {row} ({'calibration' if joint else 'queue'})"
+        else:
+            names[session_id] = f"Session {place} of this run"
+    return names
 
 
 def _time(value: object) -> datetime | None:

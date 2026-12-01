@@ -6,7 +6,8 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, tzinfo
 from html import escape
 
 from comprehension_analysis.rater_tool.pages import STYLE
@@ -73,6 +74,15 @@ MESSAGE_LABEL = re.compile(
 MAIN_LABEL = re.compile(r"^T0B(\d{1,9})$")
 
 
+@dataclass(frozen=True)
+class Site:
+    """Where the pages sit: the path they are served under, and the other places their bar
+    links to, as (text, address): the app they are part of."""
+
+    prefix: str = ""
+    links: tuple[tuple[str, str], ...] = ()
+
+
 def document(title: str, body: str, script: str = "") -> str:
     return (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
@@ -82,11 +92,13 @@ def document(title: str, body: str, script: str = "") -> str:
     )
 
 
-def page(title: str, content: str, prefix: str, script: str = "") -> str:
-    """A judge page: the bar with the two places to go, then the content."""
+def page(title: str, content: str, site: Site, script: str = "") -> str:
+    """A judge page: the bar with the places to go, then the content."""
+    more = "".join(f'<a href="{escape(to)}">{escape(text)}</a>' for text, to in site.links)
     bar = (
         f"<header class=bar><h1>{escape(title)}</h1>"
-        f'<a href="{prefix}/">All runs</a><a href="{prefix}/new">Start a run</a></header>'
+        f'<a href="{site.prefix}/">All runs</a><a href="{site.prefix}/new">Start a run</a>'
+        f"{more}</header>"
     )
     return document(title, f"{bar}<main class=judge>{content}</main>", script)
 
@@ -95,14 +107,16 @@ def usd(amount: float) -> str:
     return f"${amount:,.2f}"
 
 
-def when(moment: datetime | None) -> str:
-    """A time as the person at this machine reads it: Nov 30, 3:25 PM."""
+def when(moment: datetime | None, zone: tzinfo | None = None) -> str:
+    """A time as the person at this machine reads it: Nov 30, 3:25 PM. In a `zone`, which
+    a page served to people elsewhere gives, the time says which: Nov 30, 11:25 PM UTC."""
     if moment is None:
         return "unknown"
-    local = moment.astimezone()
+    local = moment.astimezone(zone)
     hour = local.hour % 12 or 12
     half = "AM" if local.hour < 12 else "PM"
-    return f"{local:%b} {local.day}, {hour}:{local:%M} {half}"
+    named = f" {local:%Z}" if zone is not None else ""
+    return f"{local:%b} {local.day}, {hour}:{local:%M} {half}{named}"
 
 
 def state_badge(state: str, words: str) -> str:
@@ -125,7 +139,7 @@ def message(text: str, kind: str = "") -> str:
 # The first page: what is set up, and the runs
 
 
-def setup_card(setup: Mapping, prefix: str, token: str) -> str:
+def setup_card(setup: Mapping, site: Site, token: str) -> str:
     """What a run needs and whether it is here. `setup` holds `checks`: (state, text, fix)
     for each, with state ok, missing or optional."""
     items = []
@@ -135,24 +149,27 @@ def setup_card(setup: Mapping, prefix: str, token: str) -> str:
     convert = ""
     if setup.get("can_convert"):
         convert = (
-            f'<form class=inline method=post action="{prefix}/convert">{_token(token)}'
+            f'<form class=inline method=post action="{site.prefix}/convert">{_token(token)}'
             "<button class=plain>Convert the calibration sessions now</button></form> "
         )
+    check = ""
+    if setup.get("can_check"):
+        check = f'<a class=plain href="{site.prefix}/check">Check Docent</a>'
     return (
         "<div class=card><b>What a run needs</b>"
-        f"<ul class=checks>{''.join(items)}</ul>"
-        f'{convert}<a class=plain href="{prefix}/check">Check Docent</a></div>'
+        f"<ul class=checks>{''.join(items)}</ul>{convert}{check}</div>"
     )
 
 
-def runs_table(rows: Sequence[Mapping], prefix: str) -> str:
+def runs_table(rows: Sequence[Mapping], site: Site, no_runs: str) -> str:
     if not rows:
-        return "<p class=note>No runs yet. Start one, or make one with <code>run-judge</code>.</p>"
+        return f"<p class=note>{escape(no_runs)}</p>"
     body = []
     for row in rows:
         body.append(
             "<tr>"
-            f'<td><a href="{prefix}/runs/{escape(row["name"])}">{escape(row["started"])}</a></td>'
+            f'<td><a href="{site.prefix}/runs/{escape(row["name"])}">'
+            f"{escape(row['started'])}</a></td>"
             f"<td>{escape(row['judge'])}</td>"
             f"<td>{escape(row['sessions'])}</td>"
             f"<td>{escape(row['episodes'])}</td>"
@@ -170,26 +187,27 @@ def runs_table(rows: Sequence[Mapping], prefix: str) -> str:
 
 
 def home_page(
-    prefix: str,
+    site: Site,
     setup: Mapping,
     rows: Sequence[Mapping],
     token: str,
     running: Mapping | None = None,
 ) -> str:
+    """The first page. `setup` also holds the place's words: `no_runs`, for an empty list,
+    and `charged`, on what the costs are."""
     current = ""
     if running:
         current = (
             f'<div class="card warn">A run is in progress: '
-            f'<a href="{prefix}/runs/{escape(running["name"])}">watch it</a>.</div>'
+            f'<a href="{site.prefix}/runs/{escape(running["name"])}">watch it</a>.</div>'
         )
     content = (
-        f"{current}{setup_card(setup, prefix, token)}"
-        f'<p><a class=go href="{prefix}/new">Start a run</a></p>'
-        f"<h2>Runs</h2>{runs_table(rows, prefix)}"
-        "<p class=note>Cost is tokens at the model's list price. Docent's Usage page and the"
-        " provider's billing page have what was charged.</p>"
+        f"{current}{setup_card(setup, site, token)}"
+        f'<p><a class=go href="{site.prefix}/new">Start a run</a></p>'
+        f"<h2>Runs</h2>{runs_table(rows, site, setup['no_runs'])}"
+        f"<p class=note>{escape(setup['charged'])}</p>"
     )
-    return page("Judge runs", content, prefix)
+    return page("Judge runs", content, site)
 
 
 # Starting a run
@@ -205,7 +223,7 @@ def _pick(name: str, value: str, text: str, kind: str, checked: bool, off: str =
     )
 
 
-def new_page(prefix: str, choices: Mapping, problem: str = "") -> str:
+def new_page(site: Site, choices: Mapping, problem: str = "") -> str:
     """The form for a new run. `choices` holds what can be picked and what is picked now."""
     picked = choices["picked"]
     judges = "".join(
@@ -235,7 +253,7 @@ def new_page(prefix: str, choices: Mapping, problem: str = "") -> str:
         locked = f"<p class=note>{escape(choices['locked'])}</p>"
     content = (
         f"{message(problem, 'bad')}"
-        f'<form method=get action="{prefix}/cost">'
+        f'<form method=get action="{site.prefix}/cost">'
         "<div class=field><label for=judge>Judge and prompt version</label>"
         f"<select id=judge name=judge>{judges}</select></div>"
         f"<fieldset><legend>Sessions</legend>{sessions}{locked}</fieldset>"
@@ -248,17 +266,18 @@ def new_page(prefix: str, choices: Mapping, problem: str = "") -> str:
         " readings need the segmentation in the same run.</p></details></fieldset>"
         "<div class=field><label for=collection>Docent collection</label>"
         f"<select id=collection name=collection>{collections}</select>"
-        "<p class=note>In an earlier run's collection, a request Docent has already answered"
-        " comes back without a new call, so going on after a stop costs nothing twice.</p></div>"
+        f"<p class=note>{escape(choices['collection_note'])}</p></div>"
         "<p><button class=go>Work out the cost</button>"
         " <span class=note>Nothing is sent yet.</span></p></form>"
     )
-    return page("Start a run", content, prefix)
+    return page("Start a run", content, site)
 
 
-def cost_page(prefix: str, plan: Mapping, token: str) -> str:
+def cost_page(site: Site, plan: Mapping, token: str) -> str:
     """What a run would send and cost, with the button that sends it. `plan` holds the
-    choices as the form gave them (`fields`), the sizes and the figures."""
+    choices as the form gave them (`fields`), the sizes and the figures, and the place's
+    words: `sending`, what sending does and who pays, and `stops`, when a run is stopped
+    before its end, if it ever is."""
     sessions = "".join(
         f"<tr><td>{escape(name)}</td><td class=num>{tokens:,}</td><td>{escape(note)}</td></tr>"
         for name, tokens, note in plan["sessions"]
@@ -302,18 +321,24 @@ def cost_page(prefix: str, plan: Mapping, token: str) -> str:
         " the provider reads each session from its cache after the first reading. At the very"
         f" most is the input plus every call using all the {plan['max_new_tokens']:,} tokens it"
         " may.</p>"
-        f"<p class=note>{plan['nothing_to_ask']:,} readings have nothing to ask and aren't sent."
+        + (
+            "<p>In an earlier run's collection, what Docent has already answered there isn't"
+            " asked or paid for again, so this run can cost less than these figures.</p>"
+            if plan.get("reuses")
+            else ""
+        )
+        + (f"<p>{escape(plan['stops'])}</p>" if plan.get("stops") else "")
+        + f"<p class=note>{plan['nothing_to_ask']:,} readings have nothing to ask and aren't sent."
         " On the judge's own episodes, a reading that waits for an earlier one is counted as a"
         " call.</p>"
         f"<h2>Sessions</h2><table><thead><tr><th>Session</th><th class=num>Tokens as the judge"
         f" is shown it{escape(about)}</th><th></th></tr></thead><tbody>{sessions}</tbody></table>"
-        f'<form method=post action="{prefix}/runs">{_token(token)}{hidden}'
-        f'<p>{button} <a class=plain href="{prefix}/new?{escape(plan["query"])}">Change it</a></p>'
-        "<p class=note>Sending uploads the sessions to a Docent collection in your account and"
-        " asks the model through Docent. Your Docent account's own key for the provider pays;"
-        " without one, Docent's weekly free allowance does.</p></form>"
+        f'<form method=post action="{site.prefix}/runs">{_token(token)}{hidden}'
+        f'<p>{button} <a class=plain href="{site.prefix}/new?{escape(plan["query"])}">'
+        "Change it</a></p>"
+        f"<p class=note>{escape(plan['sending'])}</p></form>"
     )
-    return page("What this run would cost", content, prefix)
+    return page("What this run would cost", content, site)
 
 
 # A run
@@ -387,12 +412,14 @@ def session_section(session: Mapping) -> str:
     return title + body
 
 
-def run_page(prefix: str, run: Mapping, token: str) -> str:
+def run_page(site: Site, run: Mapping, token: str) -> str:
     """One run: where it stands, what it cost, what the judge said, and its score."""
     state = state_badge(run["state"], run["state_words"])
     progress = ""
     script = ""
-    if run["lines"] or run["running"]:
+    if run.get("progress_hidden"):
+        progress = f"<h2>Progress</h2><p class=note>{escape(run['progress_hidden'])}</p>"
+    elif run["lines"] or run["running"]:
         lines = "\n".join(run["lines"])
         progress = f"<h2>Progress</h2><pre class=log id=log>{escape(lines)}</pre>"
     if run["running"]:
@@ -401,7 +428,7 @@ def run_page(prefix: str, run: Mapping, token: str) -> str:
             f"const url = {json.dumps(run['status_url'])}; const shown = {len(run['lines'])};"
             "async function look() { try { const reply = await fetch(url);"
             " const status = await reply.json();"
-            " if (!status.running || status.lines.length !== shown)"
+            " if (!status.running || status.steps !== shown)"
             " { location.reload(); return; } } catch (error) {}"
             " setTimeout(look, 2000); } setTimeout(look, 2000);"
         )
@@ -465,7 +492,7 @@ def run_page(prefix: str, run: Mapping, token: str) -> str:
         )
     if run.get("again_query") and not run["running"]:
         links.append(
-            f'<a class=plain href="{prefix}/new?{escape(run["again_query"])}">'
+            f'<a class=plain href="{site.prefix}/new?{escape(run["again_query"])}">'
             "Run these again in the same collection</a>"
         )
     said = f"<h2>What the judge said</h2>{jump}{sessions}" if run["sessions"] else ""
@@ -473,17 +500,17 @@ def run_page(prefix: str, run: Mapping, token: str) -> str:
         f"<p>{state} {escape(run['what'])}</p>{notices}{figures}"
         f"<p>{' '.join(links)}</p>"
         f"{progress}{troubles}{said}{score}{readings}"
-        f"<p class=note>The run's files are in <code>{escape(run['folder'])}</code>.</p>"
+        f"<p class=note>{escape(run['files'])}</p>"
     )
-    return page(run["title"], content, prefix, script)
+    return page(run["title"], content, site, script)
 
 
 # Docent's catalog, and converting
 
 
-def check_page(prefix: str, model: str, entries: Sequence[Mapping], problem: str = "") -> str:
+def check_page(site: Site, model: str, entries: Sequence[Mapping], problem: str = "") -> str:
     if problem:
-        return page("Docent check", message(problem, "bad"), prefix)
+        return page("Docent check", message(problem, "bad"), site)
     rows = "".join(
         f"<tr><td>{escape(str(entry.get('reasoning_effort') or 'none'))}</td>"
         f"<td class=num>{int(entry.get('context_window') or 0):,}</td></tr>"
@@ -505,10 +532,10 @@ def check_page(prefix: str, model: str, entries: Sequence[Mapping], problem: str
         " the weekly free allowance. Your own key is saved under Settings, Model Providers, in"
         " the Docent account your Docent key belongs to.</p>"
     )
-    return page("Docent check", content, prefix)
+    return page("Docent check", content, site)
 
 
-def convert_page(prefix: str, ok: bool, output: str) -> str:
+def convert_page(site: Site, ok: bool, output: str) -> str:
     head = (
         message("The calibration sessions were converted.", "")
         if ok
@@ -516,6 +543,6 @@ def convert_page(prefix: str, ok: bool, output: str) -> str:
     )
     content = (
         f"{head}<pre class=log>{escape(output)}</pre>"
-        f'<p><a class=go href="{prefix}/">Back to the runs</a></p>'
+        f'<p><a class=go href="{site.prefix}/">Back to the runs</a></p>'
     )
-    return page("Converting sessions", content, prefix)
+    return page("Converting sessions", content, site)
