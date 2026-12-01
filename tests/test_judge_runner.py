@@ -4,6 +4,7 @@ a test scripts it, and the Docent backend talks to a stand-in for the SDK's clie
 
 import json
 import sys
+import threading
 from pathlib import Path
 
 import pandas as pd
@@ -32,9 +33,11 @@ from comprehension_analysis.judge_runner import (
     Reply,
     RunError,
     load_sessions,
+    plan_run,
     rendered,
     request_text,
     run_judge,
+    send_run,
     session_ids_from,
     size_run,
     write_previews,
@@ -656,8 +659,80 @@ def test_the_command_writes_the_run_where_score_judge_reads_it(monkeypatch, tmp_
     about = json.loads((out_dir / "run.json").read_text())
     assert about["candidate"] == "gpt-6.1-sol" and about["collection_id"] == "collection-1"
     assert about["episodes"] == "own" and about["sessions"] == ["s3"] and about["finished"]
+    # How it ended is in the record too, for whoever reads the run later.
+    assert about["calls"] == len(client.reads) and about["failed"] == [] and "error" not in about
+    assert about["collection_url"] == "https://docent.example/dashboard/collection-1"
     lines = (out_dir / "outputs.jsonl").read_text().splitlines()
     assert len(lines) == len(client.reads) and json.loads(lines[0])["reading"] == "segmentation"
+
+
+def test_a_run_is_written_as_it_goes_and_its_record_says_how_it_ended(monkeypatch, tmp_path):
+    """What has been read is on disk before each reading starts. A run cut short keeps it,
+    and its record says so."""
+
+    class CutShort(Scripted):
+        collection_id = "collection-1"
+        url = "https://docent.example/dashboard/collection-1"
+        on_disk: dict = {}
+
+        def upload(self, sessions, revision):
+            return len(sessions)
+
+        def read(self, calls):
+            name = calls[0].reading.name
+            self.on_disk[name] = pd.read_csv(folder / "judge_runs.csv")["reading"].tolist()
+            if name == "m5":
+                raise KeyboardInterrupt
+            return super().read(calls)
+
+    _argv(monkeypatch, tmp_path)
+    settings = judge_runner.load_settings()
+    folder = tmp_path / "run"
+    judge = CutShort({})
+    monkeypatch.setattr(DocentBackend, "connect", lambda settings, c, v, **more: judge)
+    plan = plan_run(settings, SOL, "v0", ["s3"], "own", messages=tmp_path / "messages")
+    said = []
+
+    with pytest.raises(KeyboardInterrupt):
+        send_run(plan, settings, folder=folder, say=said.append)
+
+    # An empty segmentation leaves M1 and M6 nothing to ask: both are in the log, unsent.
+    assert judge.on_disk == {"segmentation": [], "m5": ["segmentation", "m1", "m6"]}
+    assert said[1:] == [
+        "1 sessions uploaded, 0 already there.",
+        "segmentation: reading 1 of 1 sessions",
+        "m5: reading 1 of 1 sessions",
+    ]
+    about = json.loads((folder / "run.json").read_text())
+    assert about["error"] == "KeyboardInterrupt" and about["finished"] and about["calls"] == 1
+    assert JudgeRun.read_from(folder).has("s3", "delivery")
+    assert not (folder / ".writing").exists()
+
+
+def test_a_run_can_be_read_while_it_is_written(tmp_path):
+    """A page reads a run's folder while the run goes: it never finds half a file."""
+    outcome = run_judge({"s": _rows()}, SOL, "v0", AsGold(), gold={"s": GOLD})
+    folder = tmp_path / "run"
+    judge_runner._write(folder, outcome, {"sessions": ["s"]})
+    stop, broken = threading.Event(), []
+
+    def write() -> None:
+        while not stop.is_set():
+            judge_runner._write(folder, outcome, {"sessions": ["s"]})
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    try:
+        for _ in range(300):
+            try:
+                assert len(JudgeRun.read_from(folder).labels["s"]) > 10
+                json.loads((folder / "run.json").read_text())
+            except Exception as error:
+                broken.append(repr(error))
+    finally:
+        stop.set()
+        writer.join()
+    assert not broken
 
 
 def test_the_check_lists_the_catalog_and_sends_nothing(monkeypatch, tmp_path, capsys):

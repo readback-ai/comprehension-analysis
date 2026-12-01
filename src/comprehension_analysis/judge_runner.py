@@ -33,6 +33,7 @@ import argparse
 import csv
 import io
 import json
+import os
 import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -73,6 +74,7 @@ DETECTOR_OF = {verifier: detector for detector, verifier in VERIFIER_OF.items()}
 # short for a long session read at high effort.
 MAX_NEW_TOKENS = 32_000
 RUN_ARGUMENT = "run"  # the name a request's session goes by in Docent's result rows
+RUNS_FOLDER = "judge-runs"  # in the data folder: a folder per run
 
 
 class RunError(ValueError):
@@ -685,15 +687,162 @@ def _brief(error: object) -> str | None:
     return " ".join(str(error).split())[:200]
 
 
+# A run, planned and then sent
+
+
+@dataclass
+class Plan:
+    """A run before it is sent: the sessions as converted, and what to read them with."""
+
+    candidate: Candidate
+    version: str
+    episodes: str  # gold, or own
+    session_ids: list[str]
+    sessions: dict[str, pd.DataFrame]
+    gold: Mapping[str, Mapping[tuple[str, str], str]] | None = None
+    readings: list[str] | None = None  # None: all of them
+    max_new_tokens: int = MAX_NEW_TOKENS
+
+    def sizes(self, revision: str) -> Sizes:
+        return size_run(
+            self.sessions,
+            self.candidate,
+            self.version,
+            revision,
+            gold=self.gold,
+            readings=self.readings,
+        )
+
+
+def plan_run(
+    settings: Settings,
+    candidate: Candidate,
+    version: str,
+    session_ids: Sequence[str],
+    episodes: str | None,
+    *,
+    readings: Sequence[str] | None = None,
+    messages: Path | None = None,
+    gold_dir: Path | None = None,
+    max_new_tokens: int = MAX_NEW_TOKENS,
+) -> Plan:
+    """Check what a run is asked to read and load it. Nothing is sent. An error says what is
+    missing, in the command's words."""
+    session_ids = list(dict.fromkeys(session_ids))
+    if not session_ids:
+        raise RunError("name at least one session, or pass --sessions or --calibration")
+    if episodes not in ("gold", "own"):
+        raise RunError("say where the episodes come from: --episodes gold, or --episodes own")
+    readings = list(readings) if readings else None
+    unknown = sorted(set(readings or []) - set(READINGS))
+    if unknown:
+        raise RunError(f"no reading called {', '.join(unknown)}: there are {', '.join(READINGS)}")
+    for reading in READINGS.values():
+        if not readings or reading.name in readings:
+            instructions(candidate.name, version, reading)
+    sessions = load_sessions(messages or settings.intermediate_dir / "messages", session_ids)
+    gold = None
+    if episodes == "gold":
+        gold = Gold.read(gold_dir or settings.data_dir / "labels" / "export").labels
+    return Plan(candidate, version, episodes, session_ids, sessions, gold, readings, max_new_tokens)
+
+
+def run_folder(settings: Settings, candidate: Candidate, version: str) -> Path:
+    """A new run's folder under the data folder, named for the candidate, the prompt version
+    and the time."""
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    return settings.data_dir / RUNS_FOLDER / f"{candidate.name}-{version}-{stamp}"
+
+
+def send_run(
+    plan: Plan,
+    settings: Settings,
+    *,
+    collection_id: str | None = None,
+    folder: Path | None = None,
+    say=print,
+) -> tuple[Outcome, Path]:
+    """Send a planned run through Docent and write it to `folder` (default: a new one,
+    `run_folder`). `say` is told each step. What has been read is written before each reading
+    starts and when the run ends, however it ends: a run that stops early keeps it, and Docent
+    keeps the answers too."""
+    candidate, version = plan.candidate, plan.version
+    started = datetime.now(UTC)
+    backend = DocentBackend.connect(
+        settings,
+        candidate,
+        version,
+        collection_id=collection_id,
+        name=f"Judge run: {candidate.name} {version}, {len(plan.sessions)} sessions",
+        max_new_tokens=plan.max_new_tokens,
+    )
+    folder = folder or run_folder(settings, candidate, version)
+    folder.mkdir(parents=True, exist_ok=True)
+    about = {
+        "candidate": candidate.name,
+        "model": candidate.model,
+        "prompt_version": version,
+        "prompts": version_hash(candidate.name, version),
+        "episodes": plan.episodes,
+        "readings": plan.readings or list(READINGS),
+        "sessions": plan.session_ids,
+        "converter": CONVERTER_VERSION,
+        "collection_id": backend.collection_id,
+        "collection_url": backend.url,
+        "max_new_tokens": plan.max_new_tokens,
+        "started": started.isoformat(timespec="seconds"),
+    }
+    outcome = Outcome()
+    _write(folder, outcome, about)  # the run is there, with nothing read yet
+    say(f"Docent collection {backend.collection_id}: {backend.url}")
+
+    def heard(line: str) -> None:
+        _write(folder, outcome, about)  # what has been read so far
+        say(line)
+
+    try:
+        uploaded = backend.upload(plan.sessions, settings.swe_chat_revision)
+        say(f"{uploaded} sessions uploaded, {len(plan.sessions) - uploaded} already there.")
+        run_judge(
+            plan.sessions,
+            candidate,
+            version,
+            backend,
+            gold=plan.gold,
+            readings=plan.readings,
+            outcome=outcome,
+            say=heard,
+        )
+    except BaseException as error:  # also an interrupt: the record says the run was cut short
+        about["error"] = settings.redact(_brief(error) or type(error).__name__)
+        raise
+    finally:
+        about["finished"] = datetime.now(UTC).isoformat(timespec="seconds")
+        about["calls"] = outcome.calls
+        about["not_sent"] = dict(sorted(outcome.skipped.items()))
+        about["failed"] = [
+            {"session": number, "reading": reading, "error": settings.redact(error)}
+            for number, reading, error in outcome.failed
+        ]
+        _write(folder, outcome, about)
+    return outcome, folder
+
+
 # The command
 
 
 def _write(folder: Path, outcome: Outcome, about: dict) -> None:
-    outcome.tables.write(folder)
-    with (folder / "outputs.jsonl").open("w", encoding="utf-8") as file:
+    """Write the run as it stands. Each file is written beside its place and then moved into
+    it, so whoever reads the folder while the run goes never finds half a file."""
+    scratch = folder / ".writing"
+    outcome.tables.write(scratch)
+    with (scratch / "outputs.jsonl").open("w", encoding="utf-8") as file:
         for row in outcome.outputs:
             file.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
-    (folder / "run.json").write_text(json.dumps(about, indent=2) + "\n", encoding="utf-8")
+    (scratch / "run.json").write_text(json.dumps(about, indent=2) + "\n", encoding="utf-8")
+    for path in scratch.iterdir():
+        os.replace(path, folder / path.name)
+    scratch.rmdir()
 
 
 def _report_sizes(sizes: Sizes, candidate: Candidate, max_new_tokens: int) -> None:
@@ -803,43 +952,35 @@ def _run(args, settings: Settings, candidate: Candidate) -> None:
         session_ids += session_ids_from(args.sessions)
     if args.calibration:
         session_ids += session_ids_from(CALIBRATION_PICK)
-    session_ids = list(dict.fromkeys(session_ids))
-    if not session_ids:
-        raise RunError("name at least one session, or pass --sessions or --calibration")
-    if args.episodes is None:
-        raise RunError("say where the episodes come from: --episodes gold, or --episodes own")
     readings = [name.strip() for name in args.readings.split(",")] if args.readings else None
-    unknown = sorted(set(readings or []) - set(READINGS))
-    if unknown:
-        raise RunError(f"no reading called {', '.join(unknown)}: there are {', '.join(READINGS)}")
-    for reading in READINGS.values():
-        if not readings or reading.name in readings:
-            instructions(candidate.name, args.prompts, reading)
-
-    sessions = load_sessions(args.messages or settings.intermediate_dir / "messages", session_ids)
-    gold = None
-    if args.episodes == "gold":
-        gold = Gold.read(args.gold or settings.data_dir / "labels" / "export").labels
+    plan = plan_run(
+        settings,
+        candidate,
+        args.prompts,
+        session_ids,
+        args.episodes,
+        readings=readings,
+        messages=args.messages,
+        gold_dir=args.gold,
+        max_new_tokens=args.max_new_tokens,
+    )
 
     print(
         f"{candidate.name}, prompts {args.prompts} ({version_hash(candidate.name, args.prompts)}),"
-        f" {len(sessions)} sessions, episodes: {args.episodes}"
+        f" {len(plan.sessions)} sessions, episodes: {args.episodes}"
     )
-    sizes = size_run(
-        sessions, candidate, args.prompts, settings.swe_chat_revision, gold=gold, readings=readings
-    )
-    _report_sizes(sizes, candidate, args.max_new_tokens)
+    _report_sizes(plan.sizes(settings.swe_chat_revision), candidate, args.max_new_tokens)
     if args.preview:
-        first = session_ids[0]
+        first = plan.session_ids[0]
         written = write_previews(
             args.preview,
             first,
-            sessions[first],
+            plan.sessions[first],
             candidate,
             args.prompts,
             settings.swe_chat_revision,
-            gold=gold,
-            readings=readings,
+            gold=plan.gold,
+            readings=plan.readings,
         )
         print(f"Session 1's requests for {', '.join(written)} written to {args.preview}")
     if args.dry_run:
@@ -850,52 +991,5 @@ def _run(args, settings: Settings, candidate: Candidate) -> None:
         if input("Send it? [y/N] ").strip().lower() not in ("y", "yes"):
             raise RunError("nothing was sent")
 
-    started = datetime.now(UTC)
-    folder = args.out or (
-        settings.data_dir
-        / "judge-runs"
-        / f"{candidate.name}-{args.prompts}-{started.strftime('%Y%m%dT%H%M%SZ')}"
-    )
-    folder.mkdir(parents=True, exist_ok=True)
-    backend = DocentBackend.connect(
-        settings,
-        candidate,
-        args.prompts,
-        collection_id=args.collection,
-        name=f"Judge run: {candidate.name} {args.prompts}, {len(sessions)} sessions",
-        max_new_tokens=args.max_new_tokens,
-    )
-    about = {
-        "candidate": candidate.name,
-        "model": candidate.model,
-        "prompt_version": args.prompts,
-        "prompts": version_hash(candidate.name, args.prompts),
-        "episodes": args.episodes,
-        "readings": readings or list(READINGS),
-        "sessions": session_ids,
-        "converter": CONVERTER_VERSION,
-        "collection_id": backend.collection_id,
-        "max_new_tokens": args.max_new_tokens,
-        "started": started.isoformat(timespec="seconds"),
-    }
-    (folder / "run.json").write_text(json.dumps(about, indent=2) + "\n", encoding="utf-8")
-    print(f"Docent collection {backend.collection_id}: {backend.url}")
-    uploaded = backend.upload(sessions, settings.swe_chat_revision)
-    print(f"{uploaded} sessions uploaded, {len(sessions) - uploaded} already there.")
-
-    outcome = Outcome()
-    try:
-        run_judge(
-            sessions,
-            candidate,
-            args.prompts,
-            backend,
-            gold=gold,
-            readings=readings,
-            outcome=outcome,
-            say=print,
-        )
-    finally:  # an interrupted run keeps what it read; Docent keeps the answers too
-        about["finished"] = datetime.now(UTC).isoformat(timespec="seconds")
-        _write(folder, outcome, about)
+    outcome, folder = send_run(plan, settings, collection_id=args.collection, folder=args.out)
     _report(outcome, folder, args.episodes, settings.redact)

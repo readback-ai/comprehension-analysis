@@ -1,0 +1,275 @@
+"""Judge runs as the pages show them: read back from their folders, and the one run this
+process may have in progress.
+
+A run is a folder `run-judge` or the page wrote (docs/judge-runner.md): `run.json`, the three
+tables and `outputs.jsonl`. Nothing here names a session by its ID: a session goes by its row
+among the calibration sessions, or by its place in the run's list.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections import Counter
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+
+from comprehension_analysis.config import Settings
+from comprehension_analysis.judge_prompts import PromptError
+from comprehension_analysis.judge_runner import (
+    CALIBRATION_PICK,
+    Plan,
+    RunError,
+    _brief,
+    send_run,
+    session_ids_from,
+)
+from comprehension_analysis.judge_scoring import ScoringError, read_table
+
+RUNNING, FINISHED, CUT_SHORT, INTERRUPTED = "running", "finished", "cut short", "interrupted"
+STATE_WORDS = {
+    RUNNING: "Running",
+    FINISHED: "Finished",
+    CUT_SHORT: "Stopped early",
+    INTERRUPTED: "Interrupted",
+}
+
+
+def calibration_ids() -> list[str]:
+    """The calibration sessions, in the order of the pick: row 1 is the first."""
+    return session_ids_from(CALIBRATION_PICK) if CALIBRATION_PICK.exists() else []
+
+
+def session_names(session_ids: Sequence[str]) -> dict[str, str]:
+    """What the pages call each of a run's sessions: its row among the calibration sessions,
+    or its place in the run's list. Never its ID."""
+    rows = {session_id: row for row, session_id in enumerate(calibration_ids(), 1)}
+    return {
+        session_id: (
+            f"Row {rows[session_id]} (calibration)"
+            if session_id in rows
+            else f"Session {place} of this run"
+        )
+        for place, session_id in enumerate(session_ids, 1)
+    }
+
+
+def _time(value: object) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+def _numbers(table: pd.DataFrame, column: str) -> pd.Series:
+    return pd.to_numeric(table[column], errors="coerce").fillna(0)
+
+
+@dataclass(frozen=True)
+class Run:
+    """One run's folder, read as the pages need it."""
+
+    folder: Path
+    about: dict
+
+    @classmethod
+    def read(cls, folder: Path) -> Run | None:
+        """The run in `folder`, or None when it holds no readable `run.json`."""
+        try:
+            about = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return cls(folder, about) if isinstance(about, dict) else None
+
+    @property
+    def name(self) -> str:
+        return self.folder.name
+
+    @property
+    def started(self) -> datetime | None:
+        return _time(self.about.get("started"))
+
+    @property
+    def finished(self) -> datetime | None:
+        return _time(self.about.get("finished"))
+
+    @property
+    def session_ids(self) -> list[str]:
+        return [str(session_id) for session_id in self.about.get("sessions") or []]
+
+    def state(self, running: bool = False) -> str:
+        """Where the run stands. A run with no end written and no one running it was
+        interrupted: its process stopped before it could say so."""
+        if running:
+            return RUNNING
+        if self.finished is None:
+            return INTERRUPTED
+        return CUT_SHORT if self.about.get("error") else FINISHED
+
+    def table(self, name: str) -> pd.DataFrame:
+        """One of the run's tables; empty when it isn't written yet, or can't be read."""
+        try:
+            found = read_table(self.folder, name)
+        except (OSError, ValueError):
+            found = None
+        return pd.DataFrame() if found is None else found
+
+    def outputs(self) -> list[dict]:
+        """Each call's output as it came back. It quotes sessions."""
+        path = self.folder / "outputs.jsonl"
+        if not path.exists():
+            return []
+        rows = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                continue  # a line cut off while the run was writing
+        return rows
+
+    def totals(self) -> dict[str, float]:
+        """Calls answered, tokens in and out, and their cost at list price."""
+        log = self.table("judge_runs")
+        if log.empty:
+            return {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+        answered = log[_numbers(log, "input_tokens") > 0]
+        return {
+            "calls": len(answered),
+            "input_tokens": int(_numbers(log, "input_tokens").sum()),
+            "output_tokens": int(_numbers(log, "output_tokens").sum()),
+            "cost_usd": float(_numbers(log, "cost_usd").sum()),
+        }
+
+    def by_reading(self) -> list[dict]:
+        """A row per reading: how many sessions it has a log row for, how many of those
+        were answered by the model, tokens and cost."""
+        log = self.table("judge_runs")
+        rows = []
+        if log.empty:
+            return rows
+        for reading, group in log.groupby("reading", sort=False):
+            efforts = sorted({str(e) for e in group["reasoning_effort"] if _said(e)})
+            rows.append(
+                {
+                    "reading": str(reading),
+                    "sessions": len(group),
+                    "calls": int((_numbers(group, "input_tokens") > 0).sum()),
+                    "effort": ", ".join(efforts),
+                    "input_tokens": int(_numbers(group, "input_tokens").sum()),
+                    "output_tokens": int(_numbers(group, "output_tokens").sum()),
+                    "cost_usd": float(_numbers(group, "cost_usd").sum()),
+                }
+            )
+        return rows
+
+    def problems(self) -> Counter:
+        """What was dropped from the answers or missing in them, counted over the run."""
+        found: Counter = Counter()
+        log = self.table("judge_runs")
+        for value in log.get("problems", []):
+            try:
+                found.update(json.loads(value))
+            except (TypeError, ValueError):
+                continue
+        return found
+
+
+def _said(value: object) -> bool:
+    return value is not None and not (isinstance(value, float) and pd.isna(value)) and value != ""
+
+
+def list_runs(folder: Path) -> list[Run]:
+    """The runs under `folder`, newest first."""
+    if not folder.is_dir():
+        return []
+    runs = [run for path in folder.iterdir() if path.is_dir() and (run := Run.read(path))]
+    return sorted(runs, key=lambda run: (run.about.get("started") or "", run.name), reverse=True)
+
+
+def typical_output(runs: Sequence[Run], candidate: str) -> float | None:
+    """Output tokens per answered call on this candidate's earlier runs here, or None when
+    there are none. The cost page uses it: the cap on output is far above what calls use."""
+    calls = tokens = 0
+    for run in runs:
+        if run.about.get("candidate") != candidate:
+            continue
+        totals = run.totals()
+        calls += int(totals["calls"])
+        tokens += int(totals["output_tokens"])
+    return tokens / calls if calls else None
+
+
+# The run in progress
+
+
+@dataclass
+class Job:
+    """A run this process started: what it has said so far, and how it ended."""
+
+    name: str
+    folder: Path
+    lines: list[str] = field(default_factory=list)
+    error: str | None = None
+    done: bool = False
+    thread: threading.Thread | None = None
+
+    @property
+    def running(self) -> bool:
+        return not self.done
+
+
+class Jobs:
+    """Starts runs in the background, one at a time: a run's readings go to Docent one after
+    another, and a second run would only wait on the same limits."""
+
+    def __init__(self, send: Callable = send_run) -> None:
+        self._send = send
+        self._lock = threading.Lock()
+        self._job: Job | None = None
+
+    @property
+    def current(self) -> Job | None:
+        """The run in progress, if there is one."""
+        job = self._job
+        return job if job is not None and job.running else None
+
+    def of(self, name: str) -> Job | None:
+        """This process's job for the run called `name`: the one in progress, or the last
+        one it ran."""
+        job = self._job
+        return job if job is not None and job.name == name else None
+
+    def start(
+        self, plan: Plan, settings: Settings, folder: Path, collection_id: str | None = None
+    ) -> Job:
+        """Send `plan` in the background and write it to `folder`. Refused while another
+        run is in progress."""
+        with self._lock:
+            if self.current is not None:
+                raise RunError("a run is in progress: wait for it to finish")
+            job = Job(folder.name, folder)
+            self._job = job
+
+        def work() -> None:
+            try:
+                self._send(
+                    plan,
+                    settings,
+                    collection_id=collection_id,
+                    folder=folder,
+                    say=job.lines.append,
+                )
+            except (RunError, PromptError, ScoringError) as error:
+                job.error = settings.redact(str(error))
+            except Exception as error:  # the page says why; the server stays up
+                job.error = settings.redact(_brief(error) or type(error).__name__)
+            finally:
+                job.done = True
+
+        job.thread = threading.Thread(target=work, name=f"judge-run-{folder.name}", daemon=True)
+        job.thread.start()
+        return job

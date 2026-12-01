@@ -1,0 +1,521 @@
+"""The judge pages' HTML. Everything shown comes in as plain values: the routes (app.py) read
+the runs and decide what the viewer may see, and no session ID reaches a page."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+from html import escape
+
+from comprehension_analysis.rater_tool.pages import STYLE
+
+JUDGE_STYLE = """
+header.bar { display: flex; align-items: center; gap: 18px; }
+header.bar h1 { flex: 1; }
+header.bar a { font-size: 13px; }
+main.judge { max-width: 980px; margin: 0 auto; padding: 14px 24px 80px; flex: none; }
+main.judge h2 { font-size: 15px; margin: 26px 0 8px; }
+main.judge h3 { font-size: 14px; margin: 18px 0 6px; }
+.note { color: var(--muted); font-size: 13px; }
+.card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; margin: 12px 0;
+  background: var(--paper); }
+.card.warn { border-color: #ecd6a6; background: var(--mark-tint); }
+.card.bad { border-color: #f1b9b7; background: #fdf1f0; }
+.checks { list-style: none; padding: 0; margin: 6px 0; }
+.checks li { padding: 3px 0 3px 24px; position: relative; }
+.checks li::before { position: absolute; left: 2px; font-weight: 700; }
+.checks li.ok::before { content: "\\2713"; color: #2d6a3e; }
+.checks li.missing::before { content: "\\2717"; color: var(--alert); }
+.checks li.optional::before { content: "\\2013"; color: var(--muted); }
+.state { display: inline-block; font-size: 12px; font-weight: 600; padding: 0 8px;
+  border-radius: 9px; line-height: 20px; white-space: nowrap; }
+.state.running { background: #e4ecff; color: #1f4fae; }
+.state.finished { background: #e3f3e8; color: #1f6a3a; }
+.state.cut-short, .state.interrupted { background: #fff1d6; color: #8a5300; }
+.figures { display: flex; flex-wrap: wrap; gap: 10px 32px; margin: 10px 0; }
+.figure b { display: block; font-size: 20px; font-weight: 650;
+  font-variant-numeric: tabular-nums; }
+.figure span { font-size: 12px; color: var(--muted); }
+form .field { margin: 16px 0; }
+form .field > label, form legend { font-weight: 600; display: block; margin-bottom: 4px;
+  padding: 0; }
+fieldset { border: 0; padding: 0; margin: 16px 0; }
+label.pick { display: block; font-weight: 400; margin: 3px 0; }
+label.pick.off { color: var(--muted); }
+select, input { font: inherit; }
+button.go, a.go { background: var(--human); color: #fff; border: 0; border-radius: 6px;
+  padding: 7px 14px; cursor: pointer; text-decoration: none; display: inline-block; }
+button.go[disabled] { background: #b8c2d6; cursor: not-allowed; }
+button.plain, a.plain { background: var(--shade); border: 1px solid var(--line);
+  border-radius: 6px; padding: 5px 12px; cursor: pointer; color: var(--ink);
+  text-decoration: none; display: inline-block; }
+form.inline { display: inline; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+table.wide { width: 100%; }
+pre.log { max-height: 260px; overflow: auto; }
+pre.score { font-size: 12px; overflow-x: auto; white-space: pre; }
+.hidden-labels { color: var(--muted); font-style: italic; }
+.explained { margin: 6px 0 10px; }
+main.judge table { margin: 6px 0 14px; }
+main.judge h3 { scroll-margin-top: 12px; }
+"""
+
+# A message's label in the rendered session, as a judge writes it: on its own, in brackets,
+# or as a citation with the words it quotes.
+MESSAGE_LABEL = re.compile(
+    r"\[(?P<cited>T\d{1,9}B\d{1,9}):<RANGE>(?P<quote>.*?)</RANGE>\]"
+    r"|\[(?P<boxed>T\d{1,9}B\d{1,9})\]"
+    r"|\b(?P<bare>T\d{1,9}B\d{1,9})\b",
+    re.S,
+)
+MAIN_LABEL = re.compile(r"^T0B(\d{1,9})$")
+
+
+def document(title: str, body: str, script: str = "") -> str:
+    return (
+        "<!doctype html><html lang=en><head><meta charset=utf-8>"
+        '<meta name=viewport content="width=device-width, initial-scale=1">'
+        f"<title>{escape(title)}</title><style>{STYLE}{JUDGE_STYLE}</style></head>"
+        f"<body>{body}" + (f"<script>{script}</script>" if script else "") + "</body></html>"
+    )
+
+
+def page(title: str, content: str, prefix: str, script: str = "") -> str:
+    """A judge page: the bar with the two places to go, then the content."""
+    bar = (
+        f"<header class=bar><h1>{escape(title)}</h1>"
+        f'<a href="{prefix}/">All runs</a><a href="{prefix}/new">Start a run</a></header>'
+    )
+    return document(title, f"{bar}<main class=judge>{content}</main>", script)
+
+
+def usd(amount: float) -> str:
+    return f"${amount:,.2f}"
+
+
+def when(moment: datetime | None) -> str:
+    """A time as the person at this machine reads it: Nov 30, 3:25 PM."""
+    if moment is None:
+        return "unknown"
+    local = moment.astimezone()
+    hour = local.hour % 12 or 12
+    half = "AM" if local.hour < 12 else "PM"
+    return f"{local:%b} {local.day}, {hour}:{local:%M} {half}"
+
+
+def state_badge(state: str, words: str) -> str:
+    return f'<span class="state {state.replace(" ", "-")}">{escape(words)}</span>'
+
+
+def _token(token: str) -> str:
+    return f'<input type=hidden name=token value="{escape(token)}">'
+
+
+def _figure(value: str, label: str) -> str:
+    return f"<div class=figure><b>{escape(value)}</b><span>{escape(label)}</span></div>"
+
+
+def message(text: str, kind: str = "") -> str:
+    """A notice at the top of a page. `kind` is warn or bad, or nothing."""
+    return f'<div class="card {kind}">{escape(text)}</div>' if text else ""
+
+
+# The first page: what is set up, and the runs
+
+
+def setup_card(setup: Mapping, prefix: str, token: str) -> str:
+    """What a run needs and whether it is here. `setup` holds `checks`: (state, text, fix)
+    for each, with state ok, missing or optional."""
+    items = []
+    for state, text, fix in setup["checks"]:
+        more = f" <span class=note>{escape(fix)}</span>" if fix else ""
+        items.append(f"<li class={state}>{escape(text)}{more}</li>")
+    convert = ""
+    if setup.get("can_convert"):
+        convert = (
+            f'<form class=inline method=post action="{prefix}/convert">{_token(token)}'
+            "<button class=plain>Convert the calibration sessions now</button></form> "
+        )
+    return (
+        "<div class=card><b>What a run needs</b>"
+        f"<ul class=checks>{''.join(items)}</ul>"
+        f'{convert}<a class=plain href="{prefix}/check">Check Docent</a></div>'
+    )
+
+
+def runs_table(rows: Sequence[Mapping], prefix: str) -> str:
+    if not rows:
+        return "<p class=note>No runs yet. Start one, or make one with <code>run-judge</code>.</p>"
+    body = []
+    for row in rows:
+        body.append(
+            "<tr>"
+            f'<td><a href="{prefix}/runs/{escape(row["name"])}">{escape(row["started"])}</a></td>'
+            f"<td>{escape(row['judge'])}</td>"
+            f"<td>{escape(row['sessions'])}</td>"
+            f"<td>{escape(row['episodes'])}</td>"
+            f"<td class=num>{row['calls']:,}</td>"
+            f"<td class=num>{usd(row['cost_usd'])}</td>"
+            f"<td>{state_badge(row['state'], row['state_words'])}</td>"
+            "</tr>"
+        )
+    return (
+        "<table class=wide><thead><tr><th>Started</th><th>Judge and prompts</th><th>Sessions</th>"
+        "<th>Episodes</th><th class=num>Calls</th>"
+        '<th class=num title="Tokens at list price: an upper bound">Cost</th><th></th></tr>'
+        f"</thead><tbody>{''.join(body)}</tbody></table>"
+    )
+
+
+def home_page(
+    prefix: str,
+    setup: Mapping,
+    rows: Sequence[Mapping],
+    token: str,
+    running: Mapping | None = None,
+) -> str:
+    current = ""
+    if running:
+        current = (
+            f'<div class="card warn">A run is in progress: '
+            f'<a href="{prefix}/runs/{escape(running["name"])}">watch it</a>.</div>'
+        )
+    content = (
+        f"{current}{setup_card(setup, prefix, token)}"
+        f'<p><a class=go href="{prefix}/new">Start a run</a></p>'
+        f"<h2>Runs</h2>{runs_table(rows, prefix)}"
+        "<p class=note>Cost is tokens at the model's list price. Docent's Usage page and the"
+        " provider's billing page have what was charged.</p>"
+    )
+    return page("Judge runs", content, prefix)
+
+
+# Starting a run
+
+
+def _pick(name: str, value: str, text: str, kind: str, checked: bool, off: str = "") -> str:
+    """A checkbox or radio button with its label. `off` says why it can't be picked."""
+    attributes = (" checked" if checked and not off else "") + (" disabled" if off else "")
+    why = f" <span class=note>({escape(off)})</span>" if off else ""
+    return (
+        f'<label class="pick{" off" if off else ""}"><input type={kind} name={name}'
+        f' value="{escape(value)}"{attributes}> {escape(text)}{why}</label>'
+    )
+
+
+def new_page(prefix: str, choices: Mapping, problem: str = "") -> str:
+    """The form for a new run. `choices` holds what can be picked and what is picked now."""
+    picked = choices["picked"]
+    judges = "".join(
+        f'<option value="{escape(value)}"{" selected" if value == picked["judge"] else ""}>'
+        f"{escape(text)}</option>"
+        for value, text in choices["judges"]
+    )
+    sessions = "".join(
+        _pick("row", str(row), text, "checkbox", row in picked["rows"], off)
+        for row, text, off in choices["rows"]
+    )
+    episodes = "".join(
+        _pick("episodes", value, text, "radio", value == picked["episodes"], off)
+        for value, text, off in choices["episodes"]
+    )
+    readings = "".join(
+        _pick("reading", name, text, "checkbox", name in picked["readings"])
+        for name, text in choices["readings"]
+    )
+    collections = "".join(
+        f'<option value="{escape(value)}"{" selected" if value == picked["collection"] else ""}>'
+        f"{escape(text)}</option>"
+        for value, text in choices["collections"]
+    )
+    locked = ""
+    if choices.get("locked"):
+        locked = f"<p class=note>{escape(choices['locked'])}</p>"
+    content = (
+        f"{message(problem, 'bad')}"
+        f'<form method=get action="{prefix}/cost">'
+        "<div class=field><label for=judge>Judge and prompt version</label>"
+        f"<select id=judge name=judge>{judges}</select></div>"
+        f"<fieldset><legend>Sessions</legend>{sessions}{locked}</fieldset>"
+        "<fieldset><legend>Episodes</legend>"
+        f"{episodes}<p class=note>The judge's own: it finds the deliveries itself, then reads"
+        " the metrics on what it found. The raters': it reads the metrics on the deliveries the"
+        " raters agreed on, which is how prompts are tuned.</p></fieldset>"
+        "<fieldset><legend>Readings</legend><details><summary>All ten, unless you change"
+        f" this</summary>{readings}<p class=note>On the judge's own episodes, M1, M6 and the M3"
+        " readings need the segmentation in the same run.</p></details></fieldset>"
+        "<div class=field><label for=collection>Docent collection</label>"
+        f"<select id=collection name=collection>{collections}</select>"
+        "<p class=note>In an earlier run's collection, a request Docent has already answered"
+        " comes back without a new call, so going on after a stop costs nothing twice.</p></div>"
+        "<p><button class=go>Work out the cost</button>"
+        " <span class=note>Nothing is sent yet.</span></p></form>"
+    )
+    return page("Start a run", content, prefix)
+
+
+def cost_page(prefix: str, plan: Mapping, token: str) -> str:
+    """What a run would send and cost, with the button that sends it. `plan` holds the
+    choices as the form gave them (`fields`), the sizes and the figures."""
+    sessions = "".join(
+        f"<tr><td>{escape(name)}</td><td class=num>{tokens:,}</td><td>{escape(note)}</td></tr>"
+        for name, tokens, note in plan["sessions"]
+    )
+    hidden = "".join(
+        f'<input type=hidden name="{escape(name)}" value="{escape(value)}">'
+        for name, value in plan["fields"]
+    )
+    about = "" if plan["exact"] else " (about: four characters a token, the tokenizer didn't load)"
+    likely = plan.get("likely_output")
+    if likely is None:
+        expected = (
+            "Expected is the input at list price. Answers add little: they are short next to"
+            " the sessions."
+        )
+    else:
+        expected = (
+            f"Expected is the input at list price ({usd(plan['input_usd'])}) plus answers as"
+            f" long as on earlier runs here: about {plan['typical_tokens']:,} tokens a call"
+            f" ({usd(likely)})."
+        )
+    over = ""
+    button = "<button class=go>Send to the judge</button>"
+    if plan.get("over_limit"):
+        over = message(plan["over_limit"], "bad")
+        button = "<button class=go disabled>Send to the judge</button>"
+    busy = ""
+    if plan.get("busy"):
+        busy = message("A run is in progress. This one can be sent when it has finished.", "warn")
+        button = "<button class=go disabled>Send to the judge</button>"
+    content = (
+        f"{over}{busy}"
+        f"<p>{escape(plan['what'])}</p>"
+        "<div class=figures>"
+        + _figure(usd(plan["input_usd"] + (likely or 0.0)), "expected")
+        + _figure(usd(plan["input_usd"] + plan["output_at_most_usd"]), "at the very most")
+        + _figure(f"{plan['calls']:,}", "calls to the model")
+        + _figure(f"{plan['input_tokens']:,}", "input tokens")
+        + "</div>"
+        f"<p>{escape(expected)} The input could be as low as {usd(plan['input_cached_usd'])} if"
+        " the provider reads each session from its cache after the first reading. At the very"
+        f" most is the input plus every call using all the {plan['max_new_tokens']:,} tokens it"
+        " may.</p>"
+        f"<p class=note>{plan['nothing_to_ask']:,} readings have nothing to ask and aren't sent."
+        " On the judge's own episodes, a reading that waits for an earlier one is counted as a"
+        " call.</p>"
+        f"<h2>Sessions</h2><table><thead><tr><th>Session</th><th class=num>Tokens as the judge"
+        f" is shown it{escape(about)}</th><th></th></tr></thead><tbody>{sessions}</tbody></table>"
+        f'<form method=post action="{prefix}/runs">{_token(token)}{hidden}'
+        f'<p>{button} <a class=plain href="{prefix}/new?{escape(plan["query"])}">Change it</a></p>'
+        "<p class=note>Sending uploads the sessions to a Docent collection in your account and"
+        " asks the model through Docent. Your Docent account's own key for the provider pays;"
+        " without one, Docent's weekly free allowance does.</p></form>"
+    )
+    return page("What this run would cost", content, prefix)
+
+
+# A run
+
+
+def _labels_table(head: Sequence[tuple[str, str]], rows: Sequence[Sequence[str]]) -> str:
+    """A table of labels: `head` is (text, tooltip) per column."""
+    if not rows:
+        return ""
+    cells = "".join(
+        f'<th title="{escape(tip)}">{escape(text)}</th>' if tip else f"<th>{escape(text)}</th>"
+        for text, tip in head
+    )
+    body = "".join(
+        "<tr>" + "".join(f"<td>{escape(cell)}</td>" for cell in row) + "</tr>" for row in rows
+    )
+    return f"<table><thead><tr>{cells}</tr></thead><tbody>{body}</tbody></table>"
+
+
+def main_messages(text: str) -> str:
+    """The rendered session's message labels as the pages write them: T0B11, the eleventh
+    message of the main transcript, is [11], and a citation of it keeps its quote. A
+    subagent's message keeps its label."""
+
+    def name(label: str) -> str:
+        main = MAIN_LABEL.match(label)
+        return main.group(1) if main else label
+
+    def written(found: re.Match) -> str:
+        if found.group("cited"):
+            return f"[{name(found.group('cited'))}: \u201c{found.group('quote')}\u201d]"
+        return f"[{name(found.group('boxed') or found.group('bare'))}]"
+
+    return MESSAGE_LABEL.sub(written, text)
+
+
+def session_section(session: Mapping) -> str:
+    """One session of a run: what the judge labeled, or why that isn't shown."""
+    title = f'<h3 id="{escape(session["anchor"])}">{escape(session["name"])}</h3>'
+    if not session["visible"]:
+        return f"{title}<p class=hidden-labels>{escape(session['hidden_reason'])}</p>"
+    parts = []
+    if session.get("summary"):
+        parts.append(f"<p>{escape(session['summary'])}</p>")
+    parts.append(_labels_table(session["episode_head"], session["episode_rows"]))
+    parts.append(_labels_table(session["turn_head"], session["turn_rows"]))
+    if session["instances"]:
+        parts.append(
+            "<p>Misbehavior (M4):</p>"
+            + _labels_table(
+                (("Category", ""), ("At", ""), ("Visible", ""), ("Addressed", "")),
+                session["instances"],
+            )
+        )
+    elif session.get("m4_read"):
+        parts.append("<p class=note>Misbehavior (M4): none found.</p>")
+    if session["explained"]:
+        items = "".join(
+            f"<div class=explained><b>{escape(reading)}</b>"
+            f"{' <span class=ref>' + escape(where) + '</span>' if where else ''}"
+            f"{' ' + escape(labels) if labels else ''}<div class=text>{escape(text)}</div></div>"
+            for reading, where, labels, text in session["explained"]
+        )
+        parts.append(
+            "<details><summary>The judge's reasons</summary><p class=note>These quote the"
+            " session. Keep them with the data: don't paste them into an issue or a chat.</p>"
+            f"{items}</details>"
+        )
+    nothing = "The judge labeled nothing here." if session.get("read") else "Nothing read yet."
+    body = "".join(parts) or f"<p class=note>{nothing}</p>"
+    return title + body
+
+
+def run_page(prefix: str, run: Mapping, token: str) -> str:
+    """One run: where it stands, what it cost, what the judge said, and its score."""
+    state = state_badge(run["state"], run["state_words"])
+    progress = ""
+    script = ""
+    if run["lines"] or run["running"]:
+        lines = "\n".join(run["lines"])
+        progress = f"<h2>Progress</h2><pre class=log id=log>{escape(lines)}</pre>"
+    if run["running"]:
+        # The page is drawn again when the run says something new, and when it ends.
+        script = (
+            f"const url = {json.dumps(run['status_url'])}; const shown = {len(run['lines'])};"
+            "async function look() { try { const reply = await fetch(url);"
+            " const status = await reply.json();"
+            " if (!status.running || status.lines.length !== shown)"
+            " { location.reload(); return; } } catch (error) {}"
+            " setTimeout(look, 2000); } setTimeout(look, 2000);"
+        )
+    notices = "".join(message(text, kind) for text, kind in run["notices"])
+    figures = (
+        "<div class=figures>"
+        + _figure(usd(run["cost_usd"]), "at list price")
+        + _figure(f"{run['calls']:,}", "calls answered")
+        + _figure(f"{run['input_tokens']:,}", "tokens in")
+        + _figure(f"{run['output_tokens']:,}", "tokens out")
+        + "</div>"
+    )
+    readings = ""
+    if run["readings"]:
+        body = "".join(
+            f"<tr><td>{escape(row['reading'])}</td><td>{escape(row['effort'])}</td>"
+            f"<td class=num>{row['sessions']:,}</td><td class=num>{row['calls']:,}</td>"
+            f"<td class=num>{row['input_tokens']:,}</td><td class=num>{row['output_tokens']:,}</td>"
+            f"<td class=num>{usd(row['cost_usd'])}</td></tr>"
+            for row in run["readings"]
+        )
+        readings = (
+            "<h2 id=readings>Cost by reading</h2><table><thead><tr><th>Reading</th><th>Effort</th>"
+            '<th class=num title="Sessions the reading has a row for in the log">Sessions</th>'
+            '<th class=num title="Of those, the ones the model was asked">Calls</th>'
+            "<th class=num>Tokens in</th><th class=num>Tokens out</th><th class=num>Cost</th>"
+            f"</tr></thead><tbody>{body}</tbody></table>"
+        )
+    troubles = ""
+    if run["troubles"]:
+        troubles = (
+            "<h2>What didn't go through</h2><ul>"
+            + "".join(f"<li>{escape(line)}</li>" for line in run["troubles"])
+            + "</ul>"
+        )
+    sessions = "".join(session_section(session) for session in run["sessions"])
+    score = ""
+    if run.get("score"):
+        score = (
+            "<h2 id=score>Score against the raters</h2>"
+            f"<pre class=score>{escape(run['score'])}</pre>"
+        )
+    elif run.get("no_score"):
+        score = (
+            f"<h2 id=score>Score against the raters</h2><p class=note>{escape(run['no_score'])}</p>"
+        )
+    jump = ""
+    if len(run["sessions"]) > 1:
+        places = [
+            f'<a href="#{escape(session["anchor"])}">{escape(session["name"])}</a>'
+            for session in run["sessions"]
+        ]
+        places += ['<a href="#score">Score</a>'] if score else []
+        places += ['<a href="#readings">Cost by reading</a>'] if readings else []
+        jump = f"<p class=note>Jump to: {' · '.join(places)}</p>"
+    links = []
+    if run.get("collection_url"):
+        links.append(
+            f'<a class=plain href="{escape(run["collection_url"])}" target=_blank rel=noopener>'
+            "Open the collection in Docent</a>"
+        )
+    if run.get("again_query") and not run["running"]:
+        links.append(
+            f'<a class=plain href="{prefix}/new?{escape(run["again_query"])}">'
+            "Run these again in the same collection</a>"
+        )
+    said = f"<h2>What the judge said</h2>{jump}{sessions}" if run["sessions"] else ""
+    content = (
+        f"<p>{state} {escape(run['what'])}</p>{notices}{figures}"
+        f"<p>{' '.join(links)}</p>"
+        f"{progress}{troubles}{said}{score}{readings}"
+        f"<p class=note>The run's files are in <code>{escape(run['folder'])}</code>.</p>"
+    )
+    return page(run["title"], content, prefix, script)
+
+
+# Docent's catalog, and converting
+
+
+def check_page(prefix: str, model: str, entries: Sequence[Mapping], problem: str = "") -> str:
+    if problem:
+        return page("Docent check", message(problem, "bad"), prefix)
+    rows = "".join(
+        f"<tr><td>{escape(str(entry.get('reasoning_effort') or 'none'))}</td>"
+        f"<td class=num>{int(entry.get('context_window') or 0):,}</td></tr>"
+        for entry in entries
+    )
+    found = (
+        f"<table><thead><tr><th>Effort</th><th class=num>Context window (tokens)</th></tr>"
+        f"</thead><tbody>{rows}</tbody></table>"
+        if entries
+        else "<div class=\"card bad\">Docent's catalog has no entry for this model, so it can't"
+        " run it for this account.</div>"
+    )
+    content = (
+        f"<p>Docent answered with your key. Its catalog's entries for <b>{escape(model)}</b>:</p>"
+        f"{found}"
+        "<p>The catalog doesn't say who pays. After a run, Docent's"
+        ' <a href="https://docent.transluce.org/settings/usage" target=_blank rel=noopener>Usage'
+        " page</a> does: the spend is listed under your own key for the provider, or drawn from"
+        " the weekly free allowance. Your own key is saved under Settings, Model Providers, in"
+        " the Docent account your Docent key belongs to.</p>"
+    )
+    return page("Docent check", content, prefix)
+
+
+def convert_page(prefix: str, ok: bool, output: str) -> str:
+    head = (
+        message("The calibration sessions were converted.", "")
+        if ok
+        else message("Converting didn't finish cleanly. What the converter said:", "bad")
+    )
+    content = (
+        f"{head}<pre class=log>{escape(output)}</pre>"
+        f'<p><a class=go href="{prefix}/">Back to the runs</a></p>'
+    )
+    return page("Converting sessions", content, prefix)

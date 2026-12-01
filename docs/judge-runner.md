@@ -12,6 +12,9 @@ back against the list the reading was given ([judge-readings.md](judge-readings.
 writes what [`score-judge`](judge-scoring.md) reads. It sizes the run first and asks before
 anything is sent.
 
+[`uv run judge-ui`](judge-ui.md) does the same from a page in a browser, and shows the runs
+in the data folder.
+
 **First run against Docent: Nov 30, 2026** (docent 0.1.88), on one calibration session: one
 reading, then all ten on the judge's own episodes.
 [What the first run showed](#what-the-first-run-showed) lists what it settled. The five
@@ -104,14 +107,16 @@ A folder, `$CA_DATA_DIR/judge-runs/<candidate>-<version>-<time>/` unless `--out`
 | --- | --- |
 | `judge_labels`, `judge_misbehavior`, `judge_runs` | The run's tables, as Parquet and CSV ([judge-scoring.md](judge-scoring.md#a-judge-runs-tables)). `judge_runs` is the log: a row per session and reading, with the candidate, the prompt version, Docent's reading ID, the model, the effort, tokens and cost, and what was dropped from the answers. |
 | `outputs.jsonl` | Every call's output as it came back, explanations and citations included, or its error. It quotes sessions: keep it with the data. |
-| `run.json` | The candidate, the prompt version and its fingerprint, where the episodes came from, the sessions, the converter version, the Docent collection, and when it ran. |
+| `run.json` | The candidate, the prompt version and its fingerprint, where the episodes came from, the sessions, the converter version, the Docent collection, and when it ran. When the run ends: the calls made, the calls that failed (a session by its place in the list), what wasn't sent and why, and the error if one cut it short. |
 
 **Cost in the log** is tokens at list price. Docent's results give input and output tokens,
 so input read from the provider's cache is priced as fresh and the figure is an upper bound.
 
-**Going on after an interruption.** What was read is written before the command stops. Run
-it again with `--collection` set to the collection in `run.json`: by Docent's default, a
-request it has already answered gets that answer again without a new call to the model.
+**Going on after an interruption.** What has been read is written before each reading starts
+and when the run ends, however it ends. A run whose `run.json` has no `finished` was stopped
+with its program. Run it again with `--collection` set to the collection in `run.json`: by
+Docent's default, a request it has already answered gets that answer again without a new call
+to the model.
 
 ## Prompt versions
 
