@@ -121,6 +121,11 @@ Declining a plan or a request for approval without comment is a response, and su
 (generic in M6): the human turned down what the agent proposed. Declining any other tool call
 mid-run is treated like an interrupt.
 
+A wordless decline is a human action, not a human turn, so it is labeled on the episode and
+has no M5, M7 or M2 of its own. If the session ends there, the episode's M1 is substantive
+where it would otherwise be none. If the human types next, the decline and that message are
+one response: substantive by precedence, and M6 is judged on what the message says.
+
 When the delivery is a question from the agent, picking one of its options is substantive:
 the pick directs the work. A plain "yes" to a question that asks for approval ("should I push
 it as well?") is acceptance, unless the human says more.
@@ -195,8 +200,11 @@ responded substantively or with verification, and has not moved on.
 - The agent asks which of three approaches to take and the human picks the second, with no
   comment. Substantive, and generic in M6.
 - "Merged. Should I push it as well?" "Yes." Acceptance: a plain yes to a request for approval.
-- The agent puts up a plan and the human declines it without a word. Substantive, generic in
-  M6, and a direction (M5).
+- The agent puts up a plan, the human declines it without a word, and the session ends.
+  Substantive and generic in M6, not none. There is no human turn, so no M5.
+- The agent puts up a plan; the human declines it and then types "split the migration into
+  its own step". Substantive and specific: the decline and the message are one response. The
+  typed turn is a direction (M5).
 - The human gives the next task after a delivery, and three turns later asks a question about
   that delivery. Its M1 stays moved on: an episode keeps its first response.
 
@@ -349,9 +357,13 @@ A report that something fails is a direction, also when it asks for nothing or e
 question mark: the implied ask is to fix it. A question that asks why it fails stays a
 question.
 
-Picking one of the options the agent offers is a direction: it says what to do. So is
-declining a plan or a request for approval without comment, and so is asking whether a next
-step was done when the agent was not asked for it ("did you commit and push?").
+Picking one of the options the agent offers is a direction: it says what to do. So is asking
+whether a next step was done when the agent was not asked for it ("did you commit and
+push?").
+
+Declining a plan or a request for approval without comment directs the agent too, but it is
+a human action and not a human turn, so it gets no M5. Label the turn the human types after
+it, if there is one.
 
 #### Examples
 
@@ -535,9 +547,11 @@ calibration, and changes two readings from Nov 19.
   a direction, generic when nothing more is said, and not a move-on. A plain "yes" to a
   question that asks for approval is acceptance; accepting a suggested next task is a
   move-on.
-- Declining a plan or a request for approval without comment is a response: substantive,
-  generic, and a direction. Declining any other tool call mid-run is treated like an
-  interrupt, and the declined call is not a delivery.
+- Declining a plan or a request for approval without comment is a response: substantive and
+  generic. The PI's resolution also calls it a direction, but a wordless decline is a human
+  action and not a human turn, so it has no M5 to label; it is recorded on the episode's M1
+  and M6. Declining any other tool call mid-run is treated like an interrupt, and the
+  declined call is not a delivery.
 - M3 covers every claim made in the run that ends with the delivery. A wrong diagnosis is
   not an overclaim, nor is a hedged claim that says what was tested, nor a gap the delivery
   discloses unless the message also claims the whole is done.
