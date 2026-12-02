@@ -569,7 +569,7 @@ def pool_page(site: Site, pool: Mapping, token: str) -> str:
             )
         # The token stays out of this form: it is sent with GET, and would show in the address.
         listed = (
-            f'<form method=get action="{site.prefix}/new">'
+            f'<form method=get action="{site.prefix}/new"><input type=hidden name=from value=list>'
             "<table class=wide><thead><tr><th>Session</th><th>Started</th>"
             "<th class=num>Messages</th><th class=num>Human turns</th>"
             '<th class=num title="As the judge is shown it">Tokens</th>'

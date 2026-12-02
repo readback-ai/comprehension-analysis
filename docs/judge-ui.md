@@ -32,7 +32,8 @@ The first page checks each of these and says how to get what is missing:
 
 **Start a run** asks for the judge and prompt version, which sessions (calibration sessions,
 or new sessions, not both in one run), where the episodes come from, which readings (all ten
-unless changed), and the Docent collection: a new one, or an earlier run's.
+unless changed), and the Docent collection: a new one, or an earlier run's. No session is
+ticked to begin with: which ones a run reads, and pays for, is yours to say.
 
 **Work out the cost** sends nothing. It shows the calls, the tokens, and two figures in
 dollars at the model's list price: what to expect (the input, plus answers as long as on
@@ -50,7 +51,9 @@ While the run goes, the page shows each step and fills in as the readings come b
 - where the run stands: running, finished, stopped early (an error cut it short) or
   interrupted (the program running it stopped);
 - calls answered, tokens, and cost at list price;
-- what didn't go through: failed calls, readings that weren't sent and why, answers dropped;
+- what didn't go through: failed calls, readings that weren't sent and why, answers dropped.
+  When the provider refused calls for lack of credit, the page says so: add credit, then run
+  the same sessions again in the same collection;
 - for each session, the judge's deliveries and move-ons, its labels in the codebook's words,
   any misbehavior, and its reasons. The reasons quote the session: keep them with the data;
 - the score against the raters, as `score-judge` reports it, when the label export is here;

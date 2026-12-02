@@ -16,7 +16,13 @@ from test_judge_readings import GOLD, _rows
 from test_judge_runner import AsGold, Client, Scripted, _full
 
 from comprehension_analysis.config import SWE_CHAT_REVISION, load_settings
-from comprehension_analysis.judge_runner import CANDIDATES, DocentBackend, plan_run, send_run
+from comprehension_analysis.judge_runner import (
+    CANDIDATES,
+    DocentBackend,
+    Reply,
+    plan_run,
+    send_run,
+)
 from comprehension_analysis.judge_ui import pool as pool_module
 from comprehension_analysis.judge_ui import runs
 from comprehension_analysis.judge_ui.app import add_judge_routes, create_app
@@ -326,6 +332,29 @@ def test_a_run_that_cant_start_says_why(settings, monkeypatch):
     assert refused.status_code == 409 and "Nothing was sent" in _text(refused)
 
 
+def test_a_run_the_provider_refused_for_lack_of_credit_says_what_to_do(settings, monkeypatch):
+    class Broke(StandIn):
+        def read(self, calls):
+            if calls[0].reading.name in ("m7", "m2"):
+                refusal = "The model provider API key has insufficient credits."
+                return [Reply(None, refusal) for _ in calls]
+            return super().read(calls)
+
+    monkeypatch.setattr(DocentBackend, "connect", lambda settings, c, v, **more: Broke())
+    client, jobs = _client(settings)
+
+    page = _text(client.get(_send(client, jobs, row=["1"])))
+
+    assert "Failed: m7 on Row 1 (calibration): The model provider API key has insufficient" in page
+    assert "the key Docent used has run out of credit, or reached its spending limit" in page
+    assert "Run these again in the same collection" in page
+    # A run that failed some other way doesn't say so.
+    monkeypatch.setattr(
+        DocentBackend, "connect", lambda settings, c, v, **more: StandIn(fail={"m5"})
+    )
+    assert "run out of credit" not in _text(client.get(_send(client, jobs, row=["2"])))
+
+
 def test_a_failed_reading_and_a_run_that_didnt_end_are_shown_as_such(settings, monkeypatch):
     backend = StandIn(fail={"m5"})
     monkeypatch.setattr(DocentBackend, "connect", lambda settings, c, v, **more: backend)
@@ -402,7 +431,9 @@ def test_sessions_go_by_their_rows_in_the_rater_tool(settings, tmp_path, monkeyp
     }
     client, _ = _client(settings)
     form = _text(client.get("/new"))
-    assert all(f'value="{row}" checked> Row {row} (calibration)' in form for row in (1, 2, 4))
+    # Nothing is ticked until the person ticks it.
+    assert all(f'value="{row}"> Row {row} (calibration)' in form for row in (1, 2, 4))
+    assert " checked> Row" not in form
     assert "Row 3" not in form
     page = _text(client.get("/cost", params={**FORM, "row": ["4"]}))
     assert "calibration row 4 on the judge's own episodes" in page and _no_id(page)
@@ -705,11 +736,20 @@ def test_a_run_reads_new_sessions_and_anyone_at_the_pages_sees_what_the_judge_sa
     form = _text(client.get("/new"))
     assert "From the study: calibration" in form and "<div class=sub>New sessions</div>" in form
     assert 'name=new value="2"> New session 2: 12 messages, 30,000 tokens' in form
-    assert 'name=row value="1" checked> Row 1 (calibration)' in form
+    assert 'name=row value="1"> Row 1 (calibration)' in form
+    assert " checked> Row" not in form and " checked> New session" not in form
     # Coming from the list with some ticked, those are the pick.
     form = _text(client.get("/new", params={"new": ["1", "2"]}))
     assert 'name=new value="1" checked> New session 1' in form
     assert 'name=new value="3"> New session 3' in form and 'name=row value="1"> Row 1' in form
+    # From the list with none ticked, the form says so: it doesn't pick sessions for anyone.
+    assert "name=from value=list>" in _text(client.get("/sessions"))
+    form = _text(client.get("/new", params={"from": "list"}))
+    assert "No session was ticked on the list. Tick the ones to read here." in form
+    assert " checked> Row" not in form and " checked> New session" not in form
+    assert "No session was ticked" not in _text(
+        client.get("/new", params={"from": "list", "new": "2"})
+    )
 
     page = _text(client.get("/cost", params=NEW_FORM))
     assert "reading new sessions 1, 2 on the judge's own episodes: all ten readings" in page

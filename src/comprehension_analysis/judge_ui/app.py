@@ -105,6 +105,8 @@ DETAILS_HIDDEN = (
     "Not shown: which readings were sent says what the judge found, on a session whose"
     " labels are hidden from you here."
 )
+NOTHING_TICKED = "No session was ticked on the list. Tick the ones to read here."
+OUT_OF_CREDIT = "insufficient credits"  # in a call's error, as Docent passes the provider's on
 NEW_NOTE = (
     "New sessions are outside the study's release, so no rater is asked to label them. A run"
     " reads calibration sessions or new sessions, not both."
@@ -511,10 +513,10 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 )
                 for entry in place.pool.entries()
             ]
+        # Nothing is ticked until the person ticks it: a run costs money, and which sessions it
+        # reads is theirs to say.
         picked_new = {int(number) for number in params.get("new") or [] if str(number).isdigit()}
         picked_rows = {int(row) for row in params.get("row") or [] if str(row).isdigit()}
-        if not picked_rows and not picked_new:
-            picked_rows = {row for row, why in rows.items() if not why}
         picked_readings = set(params.get("reading") or []) & set(READINGS)
         episodes = (params.get("episodes") or ["own"])[0]
         return {
@@ -612,7 +614,9 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
     def new(request: Request) -> str:
         need_runner(at(request))
         params = {key: request.query_params.getlist(key) for key in request.query_params}
-        return pages.new_page(site, choices(params, runs()))
+        # From the list of new sessions with none ticked: say so, where they can be ticked.
+        unticked = params.get("from") == ["list"] and not params.get("new")
+        return pages.new_page(site, choices(params, runs()), NOTHING_TICKED if unticked else "")
 
     @router.get("/cost", response_class=HTMLResponse)
     def cost(request: Request) -> str:
@@ -765,6 +769,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             view["notices"].append((f"The run was cut short: {about['error']}", "bad"))
         if state == INTERRUPTED:
             view["notices"].append((place.interrupted, "warn"))
+        if any(OUT_OF_CREDIT in str(failure.get("error")) for failure in about.get("failed") or []):
+            view["notices"].append((place.out_of_credit, "warn"))
         tables = {
             "judge_labels": run.table("judge_labels"),
             "judge_misbehavior": run.table("judge_misbehavior"),

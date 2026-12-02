@@ -120,6 +120,11 @@ class Place:
         " below. Running it again in the same collection goes on from there: Docent returns"
         " what it already answered without a new call."
     )
+    out_of_credit = (
+        "The model provider refused calls: the key Docent used has run out of credit, or"
+        " reached its spending limit. Add credit with the provider, then run these again in the"
+        " same collection. What was answered isn't asked or paid for again."
+    )
     stops = ""  # when a run is stopped before its end, where one is: the cost page says so
     # Which Docent collection the form picks until told otherwise: a new one, or the newest
     # run's, where what was answered before isn't asked or paid for again.
