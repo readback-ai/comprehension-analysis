@@ -107,7 +107,7 @@ A folder, `$CA_DATA_DIR/judge-runs/<candidate>-<version>-<time>/` unless `--out`
 | --- | --- |
 | `judge_labels`, `judge_misbehavior`, `judge_runs` | The run's tables, as Parquet and CSV ([judge-scoring.md](judge-scoring.md#a-judge-runs-tables)). `judge_runs` is the log: a row per session and reading, with the candidate, the prompt version, Docent's reading ID, the model, the effort, tokens and cost, and what was dropped from the answers. |
 | `outputs.jsonl` | Every call's output as it came back, explanations and citations included, or its error. It quotes sessions: keep it with the data. |
-| `run.json` | The candidate, the prompt version and its fingerprint, where the episodes came from, the sessions, the converter version, the Docent collection, and when it ran. When the run ends: the calls made, the calls that failed (a session by its place in the list), what wasn't sent and why, and the error if one cut it short. |
+| `run.json` | The candidate, the prompt version and its fingerprint, where the episodes came from, the sessions and the SWE-chat release they are from, the converter version, the Docent collection, and when it ran. When the run ends: the calls made, the calls that failed (a session by its place in the list), what wasn't sent and why, and the error if one cut it short. |
 
 **Cost in the log** is tokens at list price. Docent's results give input and output tokens,
 so input read from the provider's cache is priced as fresh and the figure is an upper bound.

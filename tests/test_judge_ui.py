@@ -4,7 +4,9 @@ No model is called and Docent isn't reached: a stand-in answers as gold has it."
 import json
 import re
 import threading
+from dataclasses import replace
 from html import unescape
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -13,12 +15,14 @@ from fastapi.testclient import TestClient
 from test_judge_readings import GOLD, _rows
 from test_judge_runner import AsGold, Client, Scripted, _full
 
-from comprehension_analysis.config import load_settings
+from comprehension_analysis.config import SWE_CHAT_REVISION, load_settings
 from comprehension_analysis.judge_runner import CANDIDATES, DocentBackend, plan_run, send_run
+from comprehension_analysis.judge_ui import pool as pool_module
 from comprehension_analysis.judge_ui import runs
 from comprehension_analysis.judge_ui.app import add_judge_routes, create_app
 from comprehension_analysis.judge_ui.pages import main_messages
 from comprehension_analysis.judge_ui.place import Place, Viewer
+from comprehension_analysis.judge_ui.pool import Pool, PoolError
 from comprehension_analysis.judge_ui.runs import (
     Jobs,
     Run,
@@ -32,6 +36,20 @@ IDS = ["cal-one", "cal-two", "cal-three"]
 TOKEN = "the-pages-token"
 KEY = "a-secret-docent-key"
 FORM = {"judge": "gpt-6.1-sol/v0", "row": ["1", "2"], "episodes": "own", "collection": ""}
+# A newer release: it holds the study's sessions and five more. One of those isn't a Claude
+# Code log, and one has no human turn. It writes two of the study's sessions' IDs the other
+# way: with the day in front, or without it.
+NEWER = "ab" * 20
+STUDY = [*IDS, "drawn-one", "study-other", "2026-02-02-study-dated"]
+REKEYED = ["2026-03-01-study-other", "study-dated"]
+NEW_IDS = ["new-a", "new-b", "new-c", "new-codex", "new-empty"]
+HEX_CHECKPOINT, ULID_CHECKPOINT = "0123456789ab", "01HZY3K8QV9M2N4P6R8T0W1X2Z"
+CHECKPOINTS = {
+    HEX_CHECKPOINT: ["new-a", "new-b"],
+    ULID_CHECKPOINT.lower(): ["new-c"],
+    "aaaaaaaaaaaa": ["cal-one"],
+}
+NEW_FORM = {**FORM, "row": [], "new": ["1", "2"]}
 
 
 class StandIn(AsGold):
@@ -45,7 +63,7 @@ class StandIn(AsGold):
         self.wait, self.uploaded = wait, []
 
     def upload(self, sessions, revision):
-        self.uploaded = list(sessions)
+        self.uploaded, self.revision = list(sessions), revision
         return len(sessions)
 
     def read(self, calls):
@@ -68,8 +86,54 @@ def settings(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(runs, "PILOT_SAMPLE", sample)
     monkeypatch.setattr(runs, "QUEUE", tmp_path / "rating_queue.csv")  # not seeded here
-    environ = {"CA_DATA_DIR": str(data), "DOCENT_API_KEY": KEY}
+    environ = {"CA_DATA_DIR": str(data), "DOCENT_API_KEY": KEY, "HF_TOKEN": "a-hub-token"}
     return load_settings(env_file=tmp_path / "no.env", environ=environ)
+
+
+def _converter(
+    not_claude_code=("new-codex",), no_human_turn=("new-empty",), tokenizer=True, sizes=True
+):
+    """A converter that writes what the real one would, into the folder it is pointed at, and
+    keeps what it was asked for: the sessions, the release and the data folder."""
+    asked = []
+
+    def convert(session_ids, settings):
+        asked.append((list(session_ids), settings.swe_chat_revision, settings.data_dir))
+        messages = settings.intermediate_dir / "messages"
+        fields = settings.intermediate_dir / "sessions"
+        messages.mkdir(parents=True, exist_ok=True)
+        fields.mkdir(parents=True, exist_ok=True)
+        for session_id in session_ids:
+            if session_id in not_claude_code:
+                continue  # the real one writes nothing for it
+            _full(_rows()).to_parquet(messages / f"{session_id}.parquet", index=False)
+            about = {
+                "in_population": session_id not in no_human_turn,
+                "messages": 12,
+                "human_turns": 4,
+                "rendered_chars": 100_000,
+                "rendered_tokens": 30_000 if tokenizer else None,
+                "started_at": pd.Timestamp("2026-09-14T10:00:00Z"),
+            }
+            table = pd.DataFrame([about]).astype({"rendered_tokens": "Int64"})
+            if not sizes:  # as a converter from before it recorded them wrote the fields
+                table = table.drop(columns=["rendered_chars", "rendered_tokens"])
+            table.to_parquet(fields / f"{session_id}.parquet", index=False)
+        return True, f"Converted some sessions with the key {KEY}"
+
+    convert.asked = asked
+    return convert
+
+
+def _pool(settings, convert=None, **sources) -> Pool:
+    """The list of new sessions, with stand-ins for Hugging Face and the converter."""
+    known = {
+        "release": lambda settings: [*STUDY, *REKEYED, *NEW_IDS],
+        "study": lambda settings: set(STUDY),
+        "checkpoints": lambda settings: CHECKPOINTS,
+        **sources,
+    }
+    return Pool(settings, NEWER, convert=convert or _converter(), **known)
 
 
 @pytest.fixture
@@ -99,7 +163,8 @@ def _text(response) -> str:
 
 
 def _no_id(page: str) -> bool:
-    return not any(session_id in page for session_id in IDS) and KEY not in page
+    named = [*STUDY, *NEW_IDS, *CHECKPOINTS, ULID_CHECKPOINT]
+    return not any(session_id in page for session_id in named) and KEY not in page
 
 
 def test_the_first_page_says_what_a_run_needs(settings, tmp_path):
@@ -132,7 +197,10 @@ def test_the_form_offers_the_calibration_rows_and_working_out_the_cost_sends_not
 
     form = _text(client.get("/new"))
     assert all(f"Row {row} (calibration)" in form for row in (1, 2, 3))
-    assert "Only the calibration sessions can be picked here" in form
+    assert "only the calibration ones can be picked here" in form
+    # The list of new sessions is empty, and the way to it is on every page.
+    assert 'None on the list yet: <a href="/sessions">add some</a>' in form
+    assert '<a href="/new">Start a run</a><a href="/sessions">New sessions</a>' in form
     # Reading on the raters' episodes needs the label export, which isn't here.
     assert re.search(r'value="gold" disabled> The raters\' agreed ones', form) and _no_id(form)
 
@@ -487,3 +555,304 @@ def test_a_judge_that_finds_nothing_and_its_citations_read_plainly(settings, mon
         main_messages(cited)
         == "It asks [11: \u201cwhy not?\u201d] after [8]; [T1B3] is a subagent's."
     )
+
+
+# New sessions: from a newer release, outside the study's
+
+
+def test_new_sessions_are_drawn_from_outside_the_studys_release(settings):
+    convert = _converter()
+    pool = _pool(settings, convert)
+    client, _ = _client(settings, pool=pool)
+
+    page = _text(client.get("/sessions"))
+    assert "None yet." in page and "Draw at random" in page and f"({NEWER[:8]})" in page
+    assert client.post("/sessions/draw", data={"count": "3"}).status_code == 403
+    assert not convert.asked
+
+    page = _text(client.post("/sessions/draw", data={"token": TOKEN, "count": "3"}))
+
+    # Five sessions are outside the study's release. The draw goes on past the one that
+    # isn't a Claude Code log and the one with no human turn, to the three that can be read.
+    assert "3 sessions added to the list." in page
+    assert "from the 5 sessions of the release that are outside the study's release" in page
+    entries = pool.entries()
+    assert [entry.number for entry in entries] == [1, 2, 3]
+    assert {entry.session_id for entry in entries} == {"new-a", "new-b", "new-c"}
+    # Nothing of the study's release was downloaded or converted, and the new sessions went
+    # under their own release's folder, apart from the study's data.
+    folder = settings.data_dir / "new-sessions" / NEWER[:8]
+    assert all(set(ids) <= set(NEW_IDS) for ids, _, _ in convert.asked)
+    assert all((release, where) == (NEWER, folder) for _, release, where in convert.asked)
+    assert (folder / "intermediate" / "messages" / "new-a.parquet").exists()
+    assert not (settings.intermediate_dir / "messages" / "new-a.parquet").exists()
+    # The list names each by its number, with its size and what a full run would cost: ten
+    # readings of 30,000 tokens at $2 a million.
+    assert "New session 3</label>" in page and "<td>2026-09</td>" in page
+    assert "<td class=num>30,000</td><td class=num>$0.60</td><td>Drawn, " in page
+    assert "with the key ***" in page and _no_id(page)
+    # The draw is on record, so it can be made again.
+    (draw,) = json.loads((folder / "new-sessions.json").read_text())["draws"]
+    assert (draw["asked"], draw["open"], draw["added"]) == (3, 5, [1, 2, 3])
+    assert isinstance(draw["seed"], int)
+
+    # The two left can't be read on, and a draw says so.
+    page = _text(client.post("/sessions/draw", data={"token": TOKEN, "count": "1"}))
+    assert "0 sessions added to the list." in page
+    assert "1 drawn and left out: not converted: not a Claude Code log" in page
+    assert "1 drawn and left out: outside the study population" in page
+    assert "0 of the 1 asked for were added: the draw stopped after 2 tries." in page
+    refused = client.post("/sessions/draw", data={"token": TOKEN, "count": "21"})
+    assert refused.status_code == 409
+    assert "Nothing was added: draw between 1 and 20 sessions at a time." in _text(refused)
+
+
+def test_a_draw_with_the_same_seed_takes_the_same_sessions(settings, tmp_path):
+    elsewhere = replace(settings, data_dir=tmp_path / "elsewhere")
+    first, second = _pool(settings), _pool(elsewhere)
+
+    drawn = [entry.session_id for entry in first.draw(2, seed=7).entries]
+
+    assert len(drawn) == 2
+    assert [entry.session_id for entry in second.draw(2, seed=7).entries] == drawn
+    # Where the converter's tokenizer didn't load, a session's size is four characters a token.
+    rough = _pool(replace(settings, data_dir=tmp_path / "rough"), _converter(tokenizer=False))
+    assert [entry.tokens for entry in rough.name("new-a").entries] == [25_000]
+    # Without a size on record the session is still listed, and the cost page works it out.
+    bare = _pool(replace(settings, data_dir=tmp_path / "bare"), _converter(sizes=False))
+    assert [(entry.number, entry.tokens) for entry in bare.name("new-a").entries] == [(1, None)]
+    page = _text(_client(settings, pool=bare)[0].get("/sessions"))
+    assert "<td class=num></td><td class=num></td><td>By ID, " in page
+
+
+def test_new_sessions_are_named_by_session_or_checkpoint_id(settings):
+    pool = _pool(settings)
+    client, _ = _client(settings, pool=pool)
+    lines = [
+        "new-a",
+        HEX_CHECKPOINT.upper(),  # holds new-a, which line 1 named, and new-b
+        "cal-one",
+        "no-such-session",
+        ULID_CHECKPOINT,
+        "new-codex",
+        "ffffffffffff",
+        "aaaaaaaaaaaa",  # a checkpoint of a session in the study's release
+        "study-dated",  # in the study's release with the day in front of its ID
+    ]
+
+    page = _text(client.post("/sessions/add", data={"token": TOKEN, "ids": "\n".join(lines)}))
+
+    assert "3 sessions added to the list." in page
+    assert [entry.session_id for entry in pool.entries()] == ["new-a", "new-b", "new-c"]
+    assert "<li>Line 1: New session 1.</li><li>Line 2: New session 2.</li>" in page
+    study = "left out, in the study's release, where a rater may be asked to label it."
+    assert all(f"<li>Line {line}: {study}</li>" in page for line in (3, 8, 9))
+    assert "Line 4: the release has no session with this ID and a transcript" in page
+    assert "<li>Line 5: New session 3.</li>" in page
+    assert "Line 6: left out, not converted: not a Claude Code log" in page
+    assert "Line 7: no checkpoint of the release has this ID." in page
+    # What was written isn't shown again: no ID reaches a page.
+    assert "<td>By ID, " in page and _no_id(page)
+
+    page = _text(client.post("/sessions/add", data={"token": TOKEN, "ids": "new-a\nnew-b"}))
+    assert "0 sessions added to the list." in page and "Line 2: already New session 2." in page
+    for ids, problem in (
+        ("  \n", "write at least one session ID or checkpoint ID"),
+        ("x\n" * 51, "at most 50 lines at a time"),
+    ):
+        refused = client.post("/sessions/add", data={"token": TOKEN, "ids": ids})
+        assert refused.status_code == 409 and f"Nothing was added: {problem}." in _text(refused)
+
+
+def test_nothing_is_added_when_the_release_cant_be_read(settings):
+    def unreachable(settings):
+        raise RuntimeError(f"401 from the hub for {settings.hf_token}")
+
+    convert = _converter()
+    client, _ = _client(settings, pool=_pool(settings, convert, study=unreachable))
+    refused = client.post("/sessions/draw", data={"token": TOKEN, "count": "2"})
+    assert refused.status_code == 409
+    page = _text(refused)
+    assert "the release couldn't be read from Hugging Face (RuntimeError)" in page
+    assert "a-hub-token" not in page
+
+    without = replace(settings, hf_token=None)
+    client, _ = _client(without, pool=_pool(without, convert))
+    page = _text(client.post("/sessions/add", data={"token": TOKEN, "ids": "new-a"}))
+    assert "Nothing was added: the release is read from Hugging Face: add a line HF_TOKEN" in page
+    assert not convert.asked
+    with pytest.raises(PoolError, match="40 hex characters"):
+        Pool(settings, "../elsewhere")
+
+    # A list that can't be read is left as it is: adding would write over it.
+    pool = _pool(settings, convert)
+    pool.name("new-a")
+    listed = pool.folder / "new-sessions.json"
+    listed.write_text(listed.read_text()[:-20])
+    with pytest.raises(PoolError, match="the list of new sessions can't be read"):
+        pool.draw(1)
+    assert pool.entries() == [] and len(convert.asked) == 1
+
+
+def test_a_run_reads_new_sessions_and_anyone_at_the_pages_sees_what_the_judge_said(
+    settings, judge, tmp_path, monkeypatch
+):
+    pool = _pool(settings)
+    pool.name("new-a\nnew-b\nnew-c")
+    client, jobs = _client(settings, pool=pool)
+
+    # The form lists them under the calibration rows, which stay the usual pick.
+    form = _text(client.get("/new"))
+    assert "From the study: calibration" in form and "<div class=sub>New sessions</div>" in form
+    assert 'name=new value="2"> New session 2: 12 messages, 30,000 tokens' in form
+    assert 'name=row value="1" checked> Row 1 (calibration)' in form
+    # Coming from the list with some ticked, those are the pick.
+    form = _text(client.get("/new", params={"new": ["1", "2"]}))
+    assert 'name=new value="1" checked> New session 1' in form
+    assert 'name=new value="3"> New session 3' in form and 'name=row value="1"> Row 1' in form
+
+    page = _text(client.get("/cost", params=NEW_FORM))
+    assert "reading new sessions 1, 2 on the judge's own episodes: all ten readings" in page
+    assert "<td>New session 2</td>" in page and page.count("<b>20</b>") == 1
+    assert '<input type=hidden name="new" value="2">' in page and _no_id(page)
+    # A run reads one release, and new sessions have no raters' episodes.
+    page = _text(client.get("/cost", params={**NEW_FORM, "row": ["1"]}))
+    assert "Pick calibration sessions or new sessions, not both" in page
+    page = _text(client.get("/cost", params={**NEW_FORM, "episodes": "gold"}))
+    assert "No rater has labeled new sessions: read them on the judge's own episodes" in page
+    page = _text(client.get("/cost", params={**NEW_FORM, "new": ["9"]}))
+    assert "Pick at least one session" in page
+
+    where = _send(client, jobs, **NEW_FORM)
+
+    # The sessions went up as their own release's, and the run is kept with the others.
+    assert judge.uploaded == ["new-a", "new-b"] and judge.revision == NEWER
+    (run,) = list_runs(settings.data_dir / "judge-runs")
+    assert run.session_ids == ["new-a", "new-b"] and run.about["release"] == NEWER
+    page = _text(client.get(where))
+    assert "on new sessions 1, 2, the judge's own episodes" in page
+    assert '<h3 id="session-1">New session 1</h3><p>Deliveries at' in page
+    assert page.count("Deliveries at") == 2 and "Cost by reading" in page
+    assert "No rater has labeled new sessions, so there is no score." in page
+    assert "Open the collection in Docent" in page and _no_id(page)
+    assert "new=1&amp;new=2" in client.get(where).text and "row=" not in client.get(where).text
+    assert "New sessions 1, 2" in _text(client.get("/"))
+
+    # A place that shows its viewer nothing else still shows these: no one is rating them.
+    class Strict(Place):
+        def viewer(self, request):
+            return Viewer(sees=lambda session_id: False)
+
+    app = FastAPI()
+    add_judge_routes(app, Strict(settings, token=TOKEN, pool=pool))
+    assert _text(TestClient(app).get(where)).count("Deliveries at") == 2
+
+    # If the rating queue comes to list one, it is a queue session like any other: hidden
+    # from whoever might be rating it, and not offered for a run.
+    queue = tmp_path / "rating_queue.csv"
+    queue.write_text("session_id,calibration,sample\ncal-one,True,pilot\nnew-a,False,pilot\n")
+    monkeypatch.setattr(runs, "QUEUE", queue)
+    page = _text(client.get(where))
+    assert page.count("Deliveries at") == 1 and "Row 2 (queue)" in page
+    assert "Cost by reading" not in page and "The score isn't shown" in page
+    assert "Run these again" not in page
+    assert "New session 2 and 1 session outside calibration" in _text(client.get("/"))
+    form = _text(client.get("/new"))
+    assert 'name=new value="1" disabled> New session 1' in form
+    assert "(in the rating queue now)" in form
+    page = _text(client.get("/cost", params=NEW_FORM))
+    assert "A new session picked is in the rating queue now" in page
+
+
+def test_listed_sessions_a_run_cant_read_are_converted_again_from_the_list(settings):
+    convert = _converter()
+    pool = _pool(settings, convert)
+    pool.name("new-a\nnew-b")
+    (pool.messages / "new-b.parquet").unlink()
+    client, _ = _client(settings, pool=pool)
+
+    page = _text(client.get("/sessions"))
+    assert 'value="2" disabled> New session 2</label>' in page and "(not converted yet)" in page
+    assert "Convert the listed sessions again" in page
+    # The list's own form is sent with GET, so it carries no token.
+    assert TOKEN not in page.split('action="/new"')[1].split("</form>")[0]
+
+    page = _text(client.post("/sessions/convert", data={"token": TOKEN}))
+
+    assert "The new sessions were converted." in page and 'href="/sessions"' in page
+    assert convert.asked[-1][0] == ["new-a", "new-b"]
+    assert "Convert the listed sessions again" not in _text(client.get("/sessions"))
+
+
+def test_without_a_newer_release_there_are_no_new_sessions(settings):
+    for release in (None, SWE_CHAT_REVISION):
+        client, _ = _client(settings, new_release=release)
+        form = _text(client.get("/new"))
+        assert "New sessions" not in form and "From the study" not in form
+        assert client.get("/sessions").status_code == 404
+        refused = client.post("/sessions/draw", data={"token": TOKEN, "count": "1"})
+        assert refused.status_code == 404
+
+
+def test_the_converter_is_pointed_at_the_new_sessions_release_and_folder(
+    settings, tmp_path, monkeypatch
+):
+    """What the page runs when it adds sessions, without running it."""
+    ran = {}
+
+    def run(command, **more):
+        ran["command"], ran["env"] = command, more["env"]
+        ran["listed"] = Path(command[-1]).read_text(encoding="utf-8").split()
+
+        class Done:
+            returncode, stdout, stderr = 0, "Converted 2 sessions", ""
+
+        return Done()
+
+    monkeypatch.setattr(pool_module.subprocess, "run", run)
+    pool = Pool(settings, NEWER)
+
+    assert pool_module.run_converter(["new-a", "new-b"], pool.settings) == (
+        True,
+        "Converted 2 sessions",
+    )
+    assert ran["command"][1:4] == ["-m", "comprehension_analysis.converter", "--ids-file"]
+    assert ran["listed"] == ["new-a", "new-b"] and "new-a" not in " ".join(ran["command"])
+    assert ran["env"]["SWE_CHAT_REVISION"] == NEWER
+    assert ran["env"]["CA_DATA_DIR"] == str(settings.data_dir / "new-sessions" / NEWER[:8])
+    # The calibration sessions go where they always did: this machine's own settings.
+    pool_module.run_converter(["cal-one"])
+    assert ran["env"] is None
+
+
+def test_what_the_releases_hold_is_read_with_the_converters_own_readers(
+    settings, tmp_path, monkeypatch
+):
+    from comprehension_analysis import converter, swe_chat
+
+    table = pd.DataFrame(
+        {
+            "session_id": ["new-a", "new-b", "no-transcript"],
+            "transcript_path": ["transcripts/new-a.jsonl", "transcripts/new-b.jsonl", None],
+            "agent_label": ["Claude Code", "Codex", "Claude Code"],
+        }
+    )
+    monkeypatch.setattr(converter, "release_sessions", lambda settings: table)
+    links = {"new-a": (["an-owner/a-repo#0123456789AB"], []), "new-b": (["x/y#0123456789ab"], [])}
+    monkeypatch.setattr(converter, "load_commit_links", lambda settings: links)
+    asked = []
+
+    def fetch(study):
+        asked.append((study.swe_chat_revision, study.data_dir))
+        path = tmp_path / "sessions.parquet"
+        pd.DataFrame({"session_id": STUDY, "agent": "Claude Code"}).to_parquet(path, index=False)
+        return path
+
+    monkeypatch.setattr(swe_chat, "fetch_sessions_parquet", fetch)
+    pool = Pool(settings, NEWER)
+
+    assert pool_module.release_ids(pool.settings) == ["new-a", "new-b"]
+    assert pool_module.checkpoint_sessions(pool.settings) == {"0123456789ab": ["new-a", "new-b"]}
+    # The study's release is the one the code pins, read into the study's own data folder.
+    assert pool_module.study_ids(settings) == set(STUDY)
+    assert asked == [(SWE_CHAT_REVISION, settings.data_dir)]

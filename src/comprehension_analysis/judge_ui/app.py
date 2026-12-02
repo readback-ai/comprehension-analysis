@@ -7,7 +7,9 @@
   after: what it cost, what the judge said for each session, and its score against the
   raters when the label export is here;
 - `/check`: what Docent's catalog says about the judge's model;
-- `POST /convert`: convert the calibration sessions with the current converter.
+- `POST /convert`: convert the calibration sessions with the current converter;
+- `/sessions`: the new sessions a run can read beside the calibration ones (pool.py), with
+  `POST /sessions/draw` and `POST /sessions/add` to put more on the list.
 
 `uv run judge-ui` listens on 127.0.0.1 only and uses the Docent key in your `.env`.
 `add_judge_routes` puts the same pages in another app, in a place of that app's own
@@ -19,8 +21,8 @@ from __future__ import annotations
 
 import argparse
 import secrets
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, replace
 from urllib.parse import parse_qs, quote, urlencode
 
 import pandas as pd
@@ -29,7 +31,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from comprehension_analysis.config import Settings, load_settings
+from comprehension_analysis.config import SWE_CHAT_REVISION, Settings, load_settings
 from comprehension_analysis.judge_prompts import PromptError, version_hash
 from comprehension_analysis.judge_readings import READINGS
 from comprehension_analysis.judge_runner import (
@@ -51,11 +53,16 @@ from comprehension_analysis.judge_scoring import (
     score,
 )
 from comprehension_analysis.judge_ui import pages
-from comprehension_analysis.judge_ui.place import (
-    DEFAULT_MAX_USD,
-    Place,
-    Viewer,
-    prompt_versions,
+from comprehension_analysis.judge_ui.place import DEFAULT_MAX_USD, Place, Viewer, prompt_versions
+from comprehension_analysis.judge_ui.pool import (
+    DRAWN,
+    MOST_DRAWN,
+    MOST_NAMED,
+    NEW_RELEASE,
+    Added,
+    Entry,
+    Pool,
+    PoolError,
     run_converter,
 )
 from comprehension_analysis.judge_ui.runs import (
@@ -65,10 +72,12 @@ from comprehension_analysis.judge_ui.runs import (
     STATE_WORDS,
     Jobs,
     Run,
+    _time,
     calibration_ids,
     calibration_rows,
     list_runs,
     session_names,
+    tool_rows,
     typical_output,
 )
 from comprehension_analysis.rater_tool.codebook import FIELDS, M4_CATEGORIES
@@ -96,6 +105,11 @@ DETAILS_HIDDEN = (
     "Not shown: which readings were sent says what the judge found, on a session whose"
     " labels are hidden from you here."
 )
+NEW_NOTE = (
+    "New sessions are outside the study's release, so no rater is asked to label them. A run"
+    " reads calibration sessions or new sessions, not both."
+)
+IN_THE_QUEUE = "in the rating queue now"
 
 
 # What a form asks for
@@ -108,6 +122,7 @@ class Asked:
     candidate: Candidate
     version: str
     rows: tuple[int, ...]  # calibration sessions, by their rows in the rater tool
+    new: tuple[int, ...]  # or new sessions, by their numbers on the list
     episodes: str
     readings: tuple[str, ...]  # empty: all of them
     collection: str  # empty: a new one
@@ -121,14 +136,18 @@ class Asked:
         return [
             ("judge", self.judge),
             *(("row", str(row)) for row in self.rows),
+            *(("new", str(number)) for number in self.new),
             ("episodes", self.episodes),
             *(("reading", name) for name in self.readings),
             ("collection", self.collection),
         ]
 
 
-def _asked(params: Mapping[str, Sequence[str]], collections: Sequence[str]) -> Asked:
-    """Read a form. An error says what to change, in the page's words."""
+def _asked(
+    params: Mapping[str, Sequence[str]], collections: Sequence[str], listed: Collection[int] = ()
+) -> Asked:
+    """Read a form. `listed` are the new sessions that can be picked, by number. An error
+    says what to change, in the page's words."""
 
     def one(name: str) -> str:
         values = params.get(name) or [""]
@@ -139,36 +158,60 @@ def _asked(params: Mapping[str, Sequence[str]], collections: Sequence[str]) -> A
         raise RunError("pick a judge and a prompt version from the list")
     try:
         rows = tuple(sorted({int(row) for row in params.get("row") or []}))
+        new = tuple(sorted({int(number) for number in params.get("new") or []}))
     except ValueError:
-        rows = ()
-    if not rows or not set(rows) <= set(calibration_rows()):
+        rows = new = ()
+    if not set(rows) <= set(calibration_rows()) or not set(new) <= set(listed):
+        rows = new = ()
+    if not rows and not new:
         raise RunError("pick at least one session")
+    if rows and new:
+        raise RunError(
+            "pick calibration sessions or new sessions, not both: a run reads one release"
+        )
     episodes = one("episodes")
     if episodes not in EPISODE_WORDS:
         raise RunError("say where the episodes come from: the judge's own, or the raters'")
+    if new and episodes != "own":
+        raise RunError("no rater has labeled new sessions: read them on the judge's own episodes")
     readings = tuple(name for name in READINGS if name in set(params.get("reading") or []))
     if len(readings) == len(READINGS):
         readings = ()
     collection = one("collection")
     if collection and collection not in collections:
         raise RunError("pick a new collection, or one of an earlier run's")
-    return Asked(CANDIDATES[candidate_name], version, rows, episodes, readings, collection)
+    return Asked(CANDIDATES[candidate_name], version, rows, new, episodes, readings, collection)
 
 
-def _sessions_words(session_ids: Sequence[str]) -> str:
-    """A run's sessions in a few words, by calibration row."""
-    rows = {session_id: row for row, session_id in calibration_rows().items()}
+def _sessions_words(session_ids: Sequence[str], new: Mapping[str, int] | None = None) -> str:
+    """A run's sessions in a few words: by calibration row, and by number on the list of new
+    sessions (`new`)."""
+    queue = tool_rows()
+    rows = {session_id: row for session_id, (row, joint) in queue.items() if joint}
+    new = {} if new is None else new
     inside = sorted(rows[session_id] for session_id in session_ids if session_id in rows)
-    outside = len(session_ids) - len(inside)
-    if not outside and inside and len(inside) == len(rows):
+    added = sorted(new[s] for s in session_ids if s in new and s not in queue)
+    outside = len(session_ids) - len(inside) - len(added)
+    if not outside and not added and inside and len(inside) == len(rows):
         return f"the {len(rows)} calibration sessions"
     parts = []
     if inside:
         listed = ", ".join(str(row) for row in inside)
         parts.append(f"calibration row{'s' if len(inside) > 1 else ''} {listed}")
+    if added:
+        listed = ", ".join(str(number) for number in added)
+        parts.append(f"new session{'s' if len(added) > 1 else ''} {listed}")
     if outside:
         parts.append(f"{outside} session{'s' if outside > 1 else ''} outside calibration")
     return " and ".join(parts) or "no sessions"
+
+
+def _new_words(entry: Entry) -> str:
+    """A new session as the form lists it: by number, with its size."""
+    size = f"{entry.messages:,} messages"
+    if entry.tokens:
+        size += f", {entry.tokens:,} tokens"
+    return f"New session {entry.number}: {size}"
 
 
 def _ref_words(reference: object) -> str:
@@ -386,12 +429,31 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
     """Add the judge pages to `app` under `prefix`, in `place`: where they read runs and
     sessions, who is at a page, and how a run is started (place.py)."""
     settings = place.settings
-    site = pages.Site(prefix, tuple(place.links))
+    site = pages.Site(prefix, tuple(place.links), new_sessions=place.pool is not None)
     router = APIRouter(prefix=prefix)
 
     def runs() -> list[Run]:
         place.refresh()
         return list_runs(place.runs_dir)
+
+    def numbers() -> dict[str, int]:
+        """Each new session's number on the list."""
+        return place.pool.numbers() if place.pool is not None else {}
+
+    def at(request: Request) -> Viewer:
+        """Who is at the page. The judge's labels on a new session are open to anyone at the
+        pages, since no rater is asked to label it: unless the rating queue has come to list
+        it, when it is a queue session like any other."""
+        viewer = place.viewer(request)
+        if place.pool is None:
+            return viewer
+
+        def sees(session_id: str) -> bool:
+            if viewer.sees(session_id):
+                return True
+            return session_id in numbers() and session_id not in tool_rows()
+
+        return replace(viewer, sees=sees)
 
     def collections(runs: Sequence[Run]) -> dict[str, str]:
         """Earlier runs' Docent collections, each with words for the newest run in it."""
@@ -402,7 +464,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 found[collection] = (
                     f"The collection of the {place.when(run.started)} run"
                     f" ({run.about.get('candidate')} {run.about.get('prompt_version')},"
-                    f" {_sessions_words(run.session_ids)})"
+                    f" {_sessions_words(run.session_ids, numbers())})"
                 )
         return found
 
@@ -414,7 +476,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "name": run.name,
             "started": place.when(run.started),
             "judge": f"{run.about.get('candidate')}, prompts {run.about.get('prompt_version')}",
-            "sessions": _capital(_sessions_words(run.session_ids)),
+            "sessions": _capital(_sessions_words(run.session_ids, numbers())),
             "episodes": EPISODE_WORDS.get(str(run.about.get("episodes")), ""),
             "calls": int(totals["calls"]),
             "cost_usd": totals["cost_usd"],
@@ -438,12 +500,28 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         gold = place.has_gold()
         known = collections(runs)
         usual = next(iter(known), "") if place.reuses_collection else ""
+        new = None
+        if place.pool is not None:
+            ready, queued = place.pool.ready(), tool_rows()
+            new = [
+                (
+                    entry.number,
+                    _new_words(entry),
+                    ready.get(entry.number) or (IN_THE_QUEUE if entry.session_id in queued else ""),
+                )
+                for entry in place.pool.entries()
+            ]
+        picked_new = {int(number) for number in params.get("new") or [] if str(number).isdigit()}
         picked_rows = {int(row) for row in params.get("row") or [] if str(row).isdigit()}
+        if not picked_rows and not picked_new:
+            picked_rows = {row for row, why in rows.items() if not why}
         picked_readings = set(params.get("reading") or []) & set(READINGS)
         episodes = (params.get("episodes") or ["own"])[0]
         return {
             "judges": judges,
             "rows": [(row, f"Row {row} (calibration)", why) for row, why in rows.items()],
+            "new": new,
+            "new_note": NEW_NOTE,
             "episodes": [
                 ("own", "The judge's own", ""),
                 ("gold", "The raters' agreed ones", "" if gold else place.no_gold),
@@ -454,32 +532,51 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "locked": place.locked,
             "picked": {
                 "judge": (params.get("judge") or [judges[0][0] if judges else ""])[0],
-                "rows": picked_rows or {row for row, why in rows.items() if not why},
+                "rows": picked_rows,
+                "new": picked_new,
                 "episodes": episodes if episodes == "own" or gold else "own",
                 "readings": picked_readings or set(READINGS),
                 "collection": (params.get("collection") or [usual])[0],
             },
         }
 
-    def planned(asked: Asked) -> Plan:
+    def listed() -> dict[int, str]:
+        """The new sessions that can be picked, by number."""
+        if place.pool is None:
+            return {}
+        return {entry.number: entry.session_id for entry in place.pool.entries()}
+
+    def planned(asked: Asked) -> tuple[Plan, Settings]:
+        """The run a form asks for, loaded, and the settings of the release its sessions are
+        from: the study's, or the new sessions'."""
         if asked.episodes == "gold" and not place.offers_gold:
             raise RunError(f"the raters' episodes can't be read on here: it {place.no_gold}")
-        rows = calibration_rows()
-        return plan_run(
-            settings,
+        if asked.new and place.pool is not None:
+            new = listed()
+            session_ids = [new[number] for number in asked.new if number in new]
+            if set(session_ids) & set(tool_rows()):
+                raise RunError(f"a new session picked is {IN_THE_QUEUE}: it can't be read here")
+            used, messages = place.pool.settings, place.pool.messages
+        else:
+            rows = calibration_rows()
+            session_ids = [rows[row] for row in asked.rows]
+            used, messages = settings, place.messages
+        plan = plan_run(
+            used,
             asked.candidate,
             asked.version,
-            [rows[row] for row in asked.rows],
+            session_ids,
             asked.episodes,
             readings=asked.readings or None,
-            messages=place.messages,
+            messages=messages,
             gold_dir=place.gold_dir,
         )
+        return plan, used
 
-    def priced(plan: Plan, runs: Sequence[Run]) -> dict:
+    def priced(plan: Plan, runs: Sequence[Run], used: Settings) -> dict:
         """What the plan would send and cost, and why it can't be sent now, if it can't."""
         candidate = plan.candidate
-        sizes = plan.sizes(settings.swe_chat_revision)
+        sizes = plan.sizes(used.swe_chat_revision)
         figures = sizes.cost(candidate, plan.max_new_tokens)
         typical = typical_output(runs, candidate.name)
         likely = likely_output(sizes, candidate, typical)
@@ -513,24 +610,24 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
 
     @router.get("/new", response_class=HTMLResponse)
     def new(request: Request) -> str:
-        need_runner(place.viewer(request))
+        need_runner(at(request))
         params = {key: request.query_params.getlist(key) for key in request.query_params}
         return pages.new_page(site, choices(params, runs()))
 
     @router.get("/cost", response_class=HTMLResponse)
     def cost(request: Request) -> str:
-        need_runner(place.viewer(request))
+        need_runner(at(request))
         params = {key: request.query_params.getlist(key) for key in request.query_params}
         found = runs()
         try:
-            asked = _asked(params, list(collections(found)))
-            plan = planned(asked)
-            price = priced(plan, found)
+            asked = _asked(params, list(collections(found)), listed())
+            plan, used = planned(asked)
+            price = priced(plan, found, used)
         except (RunError, PromptError, ScoringError) as error:
             problem = settings.redact(str(error))
             return pages.new_page(site, choices(params, found), _capital(problem))
         candidate, sizes, figures = asked.candidate, price["sizes"], price["figures"]
-        names = session_names(plan.session_ids)
+        names = session_names(plan.session_ids, numbers())
         long = candidate.long_prompt
         readings = "all ten readings" if not asked.readings else ", ".join(asked.readings)
         where = "an earlier run's collection" if asked.collection else "a new Docent collection"
@@ -540,7 +637,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 "what": (
                     f"{candidate.name} with prompts {asked.version}"
                     f" ({version_hash(candidate.name, asked.version)}), reading"
-                    f" {_sessions_words(plan.session_ids)} on {EPISODE_WORDS[asked.episodes]}"
+                    f" {_sessions_words(plan.session_ids, numbers())} on"
+                    f" {EPISODE_WORDS[asked.episodes]}"
                     f" episodes: {readings}, in {where}."
                 ),
                 "calls": len(sizes.calls),
@@ -586,16 +684,16 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
     def start(fields: Mapping[str, Sequence[str]], viewer: Viewer) -> str:
         """Plan the run the form asks for and have it sent. Returns its name."""
         found = runs()
-        asked = _asked(fields, list(collections(found)))
-        plan = planned(asked)
-        refusal = priced(plan, found)["refusal"]
+        asked = _asked(fields, list(collections(found)), listed())
+        plan, used = planned(asked)
+        refusal = priced(plan, found, used)["refusal"]
         if refusal:
             raise RunError(refusal)
-        return place.start(plan, asked.collection, viewer)
+        return place.start(plan, asked.collection, viewer, settings=used)
 
     @router.post("/runs")
     async def send(request: Request):
-        viewer = place.viewer(request)
+        viewer = at(request)
         need_runner(viewer)
         fields = await form(request)
         try:
@@ -622,14 +720,14 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
     @router.get("/runs/{name}/status")
     def status(request: Request, name: str) -> JSONResponse:
         run, job = found_run(name)
-        lines = list(job.lines) if job and sees_all(run, place.viewer(request)) else []
+        lines = list(job.lines) if job and sees_all(run, at(request)) else []
         return JSONResponse(
             {"running": bool(job and job.running), "lines": lines, "steps": len(lines)}
         )
 
     @router.get("/runs/{name}", response_class=HTMLResponse)
     def run_view(request: Request, name: str) -> str:
-        viewer = place.viewer(request)
+        viewer = at(request)
         run, job = found_run(name)
         running = bool(job and job.running)
         open_ = sees_all(run, viewer)
@@ -660,7 +758,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             return pages.run_page(site, view, place.token(request))
 
         state = run.state(running=running)
-        names = session_names(run.session_ids)
+        new = numbers()
+        names = session_names(run.session_ids, new)
         about = run.about
         if about.get("error") and not (job and job.error):
             view["notices"].append((f"The run was cut short: {about['error']}", "bad"))
@@ -686,11 +785,16 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         if troubles and not open_:
             troubles = [DETAILS_HIDDEN]
         rows = {session_id: row for row, session_id in calibration_rows().items()}
+        on_rows = all(session_id in rows for session_id in run.session_ids)
+        queued = tool_rows()
+        on_new = bool(run.session_ids) and all(
+            session_id in new and session_id not in queued for session_id in run.session_ids
+        )
         again = ""
         version = str(about.get("prompt_version"))
         if (
             run.session_ids
-            and all(session_id in rows for session_id in run.session_ids)
+            and (on_rows or on_new)
             and about.get("candidate") in CANDIDATES
             and version in prompt_versions(str(about.get("candidate")))
             and about.get("collection_id")
@@ -699,7 +803,10 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             again = urlencode(
                 [
                     ("judge", f"{about['candidate']}/{version}"),
-                    *(("row", str(rows[session_id])) for session_id in run.session_ids),
+                    *(
+                        ("new", str(new[session_id])) if on_new else ("row", str(rows[session_id]))
+                        for session_id in run.session_ids
+                    ),
                     ("episodes", str(about.get("episodes"))),
                     *(("reading", name_) for name_ in READINGS if name_ in listed),
                     ("collection", str(about["collection_id"])),
@@ -709,6 +816,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         if not running and len(tables["judge_runs"]):
             if not open_:
                 no_score = "The score isn't shown: it covers sessions whose labels are hidden here."
+            elif on_new:
+                no_score = "No rater has labeled new sessions, so there is no score."
             elif place.offers_gold:
                 report_text, no_score = score_report(run, place)
             else:
@@ -726,7 +835,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 "title": f"The {place.when(run.started)} run",
                 "what": (
                     f"{about.get('candidate')} with prompts {version}"
-                    f" ({about.get('prompts')}), on {_sessions_words(run.session_ids)},"
+                    f" ({about.get('prompts')}), on {_sessions_words(run.session_ids, new)},"
                     f" {EPISODE_WORDS.get(str(about.get('episodes')), '')} episodes."
                     f" Started {place.when(run.started)}{f' by {by}' if by else ''}{ended}."
                 ),
@@ -751,7 +860,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
 
     @router.get("/check", response_class=HTMLResponse)
     def check(request: Request, judge: str = "") -> str:
-        need_runner(place.viewer(request))
+        need_runner(at(request))
         if not place.can_check:
             raise HTTPException(404, "Not offered here")
         name = judge.partition("/")[0]
@@ -770,12 +879,108 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
 
     @router.post("/convert", response_class=HTMLResponse)
     async def convert_sessions(request: Request) -> str:
-        need_runner(place.viewer(request))
+        need_runner(at(request))
         await form(request)
         if place.convert is None:
             raise HTTPException(404, "Not offered here")
         ok, said = await run_in_threadpool(place.convert, calibration_ids())
         return pages.convert_page(site, ok, settings.redact(said))
+
+    # New sessions
+
+    def pool_here(adding: bool = False) -> Pool:
+        if place.pool is None or (adding and not place.pool.can_add):
+            raise HTTPException(404, "Not offered here")
+        return place.pool
+
+    def pool_view(pool: Pool, result: Added | None = None, problem: str = "") -> dict:
+        """The list of new sessions as its page shows it, with what an addition just did."""
+        candidate = next(iter(CANDIDATES.values()))
+        ready, queued = pool.ready(), tool_rows()
+        entries = [
+            {
+                "number": entry.number,
+                "month": entry.month,
+                "messages": entry.messages,
+                "human_turns": entry.human_turns,
+                "tokens": entry.tokens,
+                # Every reading reads the whole session: the input, at list price.
+                "cost_usd": len(READINGS) * candidate.cost(entry.tokens, 0)
+                if entry.tokens
+                else None,
+                "how": "Drawn" if entry.how == DRAWN else "By ID",
+                "added": place.when(_time(entry.added)),
+                "why": ready.get(entry.number)
+                or (IN_THE_QUEUE if entry.session_id in queued else ""),
+            }
+            for entry in pool.entries()
+        ]
+        done = None
+        if result is not None:
+            count = len(result.entries)
+            added = f"{count} session{'' if count == 1 else 's'} added to the list."
+            done = {"added": added, "notes": result.notes, "said": result.said}
+        return {
+            "release": pool.revision[:8],
+            "entries": entries,
+            "judge": candidate.name,
+            "can_add": pool.can_add,
+            "adding": pool.adding,
+            "where": pool.where,
+            "most_drawn": MOST_DRAWN,
+            "most_named": MOST_NAMED,
+            "result": done,
+            "problem": problem,
+        }
+
+    @router.get("/sessions", response_class=HTMLResponse)
+    def new_sessions(request: Request) -> str:
+        need_runner(at(request))
+        return pages.pool_page(site, pool_view(pool_here()), place.token(request))
+
+    async def add_sessions(
+        request: Request, add: Callable[[Pool, Mapping[str, Sequence[str]]], Added]
+    ) -> HTMLResponse:
+        """Put sessions on the list as `add` does, from a posted form, and show the list."""
+        need_runner(at(request))
+        fields = await form(request)
+        pool = pool_here(adding=True)
+        try:
+            view = pool_view(pool, await run_in_threadpool(add, pool, fields))
+        except PoolError as error:
+            problem = "Nothing was added: " + settings.redact(str(error)) + "."
+            page = pages.pool_page(site, pool_view(pool, problem=problem), place.token(request))
+            return HTMLResponse(page, status_code=409)
+        return HTMLResponse(pages.pool_page(site, view, place.token(request)))
+
+    @router.post("/sessions/draw")
+    async def draw_sessions(request: Request) -> HTMLResponse:
+        def add(pool: Pool, fields: Mapping[str, Sequence[str]]) -> Added:
+            count = str((fields.get("count") or [""])[0]).strip()
+            if not count.isdigit():
+                raise PoolError("say how many sessions to draw")
+            return pool.draw(int(count))
+
+        return await add_sessions(request, add)
+
+    @router.post("/sessions/add")
+    async def name_sessions(request: Request) -> HTMLResponse:
+        return await add_sessions(
+            request, lambda pool, fields: pool.name(str((fields.get("ids") or [""])[0]))
+        )
+
+    @router.post("/sessions/convert", response_class=HTMLResponse)
+    async def convert_new_sessions(request: Request) -> str:
+        need_runner(at(request))
+        await form(request)
+        pool = pool_here(adding=True)
+        try:
+            ok, said = await run_in_threadpool(pool.convert_again)
+        except PoolError as error:
+            ok, said = False, _capital(str(error)) + "."
+        return pages.convert_page(
+            site, ok, settings.redact(said), what="The new sessions", back="/sessions"
+        )
 
     app.include_router(router)
 
@@ -789,12 +994,18 @@ def create_app(
     token: str | None = None,
     jobs: Jobs | None = None,
     convert: Callable[[Sequence[str]], tuple[bool, str]] = run_converter,
+    new_release: str | None = NEW_RELEASE,
+    pool: Pool | None = None,
 ) -> FastAPI:
-    """The app for your own machine: the judge pages at the root, for whoever runs it."""
+    """The app for your own machine: the judge pages at the root, for whoever runs it.
+    `new_release` is the SWE-chat release new sessions come from, by its commit; None, or the
+    study's own release, leaves new sessions out."""
     app = FastAPI(title="Judge runs", docs_url=None, redoc_url=None)
     # Only this machine's own address is answered, so a page on another site can't reach the
     # app by pointing a name of its own at 127.0.0.1.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(hosts))
+    if pool is None and new_release and new_release != SWE_CHAT_REVISION:
+        pool = Pool(settings, new_release)
     place = Place(
         settings,
         all_sessions=all_sessions,
@@ -802,6 +1013,7 @@ def create_app(
         token=token,
         jobs=jobs,
         convert=convert,
+        pool=pool,
     )
     add_judge_routes(app, place)
     return app
@@ -822,11 +1034,26 @@ def main() -> None:
         default=DEFAULT_MAX_USD,
         help="refuse to send a run whose input costs more than this at list price",
     )
+    parser.add_argument(
+        "--new-release",
+        default=NEW_RELEASE,
+        metavar="COMMIT",
+        help="the SWE-chat release new sessions are taken from, by its commit on Hugging Face"
+        " (default: v2, of October 2026); an empty value leaves new sessions out",
+    )
     args = parser.parse_args()
 
     import uvicorn
 
-    app = create_app(load_settings(), all_sessions=args.all_sessions, max_usd=args.max_usd)
+    try:
+        app = create_app(
+            load_settings(),
+            all_sessions=args.all_sessions,
+            max_usd=args.max_usd,
+            new_release=args.new_release or None,
+        )
+    except PoolError as error:
+        parser.error(str(error))
     print(f"Judge runs: http://127.0.0.1:{args.port}/  (Ctrl-C to stop)")
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 

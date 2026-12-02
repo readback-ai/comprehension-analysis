@@ -788,6 +788,7 @@ def send_run(
         "episodes": plan.episodes,
         "readings": plan.readings or list(READINGS),
         "sessions": plan.session_ids,
+        "release": settings.swe_chat_revision,
         "converter": CONVERTER_VERSION,
         "collection_id": backend.collection_id,
         "collection_url": backend.url,

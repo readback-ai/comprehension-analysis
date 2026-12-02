@@ -58,6 +58,9 @@ table.wide { width: 100%; }
 pre.log { max-height: 260px; overflow: auto; }
 pre.score { font-size: 12px; overflow-x: auto; white-space: pre; }
 .hidden-labels { color: var(--muted); font-style: italic; }
+.sub { font-weight: 600; font-size: 13px; margin: 12px 0 2px; }
+textarea { font: inherit; width: 100%; max-width: 560px; box-sizing: border-box; }
+td label.pick { margin: 0; white-space: nowrap; }
 .explained { margin: 6px 0 10px; }
 main.judge table { margin: 6px 0 14px; }
 main.judge h3 { scroll-margin-top: 12px; }
@@ -76,11 +79,13 @@ MAIN_LABEL = re.compile(r"^T0B(\d{1,9})$")
 
 @dataclass(frozen=True)
 class Site:
-    """Where the pages sit: the path they are served under, and the other places their bar
-    links to, as (text, address): the app they are part of."""
+    """Where the pages sit: the path they are served under, the other places their bar
+    links to, as (text, address): the app they are part of; and whether there is a list of
+    new sessions to link to."""
 
     prefix: str = ""
     links: tuple[tuple[str, str], ...] = ()
+    new_sessions: bool = False
 
 
 def document(title: str, body: str, script: str = "") -> str:
@@ -95,10 +100,11 @@ def document(title: str, body: str, script: str = "") -> str:
 def page(title: str, content: str, site: Site, script: str = "") -> str:
     """A judge page: the bar with the places to go, then the content."""
     more = "".join(f'<a href="{escape(to)}">{escape(text)}</a>' for text, to in site.links)
+    new = f'<a href="{site.prefix}/sessions">New sessions</a>' if site.new_sessions else ""
     bar = (
         f"<header class=bar><h1>{escape(title)}</h1>"
         f'<a href="{site.prefix}/">All runs</a><a href="{site.prefix}/new">Start a run</a>'
-        f"{more}</header>"
+        f"{new}{more}</header>"
     )
     return document(title, f"{bar}<main class=judge>{content}</main>", script)
 
@@ -251,12 +257,28 @@ def new_page(site: Site, choices: Mapping, problem: str = "") -> str:
     locked = ""
     if choices.get("locked"):
         locked = f"<p class=note>{escape(choices['locked'])}</p>"
+    new = ""
+    if choices.get("new") is not None:  # the place has a list of new sessions
+        picks = "".join(
+            _pick("new", str(number), text, "checkbox", number in picked["new"], off)
+            for number, text, off in choices["new"]
+        )
+        if not picks:
+            picks = (
+                "<p class=note>None on the list yet:"
+                f' <a href="{site.prefix}/sessions">add some</a>.</p>'
+            )
+        sessions = f"<div class=sub>From the study: calibration</div>{sessions}"
+        new = (
+            f"<div class=sub>New sessions</div>{picks}"
+            f"<p class=note>{escape(choices['new_note'])}</p>"
+        )
     content = (
         f"{message(problem, 'bad')}"
         f'<form method=get action="{site.prefix}/cost">'
         "<div class=field><label for=judge>Judge and prompt version</label>"
         f"<select id=judge name=judge>{judges}</select></div>"
-        f"<fieldset><legend>Sessions</legend>{sessions}{locked}</fieldset>"
+        f"<fieldset><legend>Sessions</legend>{sessions}{locked}{new}</fieldset>"
         "<fieldset><legend>Episodes</legend>"
         f"{episodes}<p class=note>The judge's own: it finds the deliveries itself, then reads"
         " the metrics on what it found. The raters': it reads the metrics on the deliveries the"
@@ -505,6 +527,91 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
     return page(run["title"], content, site, script)
 
 
+# New sessions
+
+
+def pool_page(site: Site, pool: Mapping, token: str) -> str:
+    """The new sessions: the list, each by its number, and the ways to add to it. `pool`
+    also holds `result`, what an addition just did, and `problem`, why one wasn't made."""
+    result = ""
+    if pool.get("result"):
+        done = pool["result"]
+        notes = "".join(f"<li>{escape(note)}</li>" for note in done["notes"])
+        said = ""
+        if done["said"]:
+            said = (
+                "<details><summary>What the converter said</summary>"
+                f"<pre class=log>{escape(done['said'])}</pre></details>"
+            )
+        result = f"<div class=card><b>{escape(done['added'])}</b><ul>{notes}</ul>{said}</div>"
+    rows = []
+    for entry in pool["entries"]:
+        off = " disabled" if entry["why"] else ""
+        why = f" <span class=note>({escape(entry['why'])})</span>" if entry["why"] else ""
+        tokens = f"{entry['tokens']:,}" if entry["tokens"] else ""
+        cost = usd(entry["cost_usd"]) if entry["cost_usd"] is not None else ""
+        rows.append(
+            f"<tr><td><label class=pick><input type=checkbox name=new"
+            f' value="{entry["number"]}"{off}> New session {entry["number"]}</label>{why}</td>'
+            f"<td>{escape(entry['month'])}</td>"
+            f"<td class=num>{entry['messages']:,}</td><td class=num>{entry['human_turns']:,}</td>"
+            f"<td class=num>{tokens}</td><td class=num>{cost}</td>"
+            f"<td>{escape(entry['how'])}, {escape(entry['added'])}</td></tr>"
+        )
+    if rows:
+        again = ""
+        if pool["can_add"] and any(entry["why"] for entry in pool["entries"]):
+            again = (
+                f'<form method=post action="{site.prefix}/sessions/convert">{_token(token)}'
+                "<p><button class=plain>Convert the listed sessions again</button>"
+                " <span class=note>With the current converter, for the ones a run can't"
+                " read.</span></p></form>"
+            )
+        # The token stays out of this form: it is sent with GET, and would show in the address.
+        listed = (
+            f'<form method=get action="{site.prefix}/new">'
+            "<table class=wide><thead><tr><th>Session</th><th>Started</th>"
+            "<th class=num>Messages</th><th class=num>Human turns</th>"
+            '<th class=num title="As the judge is shown it">Tokens</th>'
+            f'<th class=num title="The input of all ten readings by {escape(pool["judge"])},'
+            ' at list price. The cost page works it out exactly.">All ten readings, about</th>'
+            f"<th>Added</th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
+            f"<p><button class=go>Start a run on the ticked ones</button></p></form>{again}"
+        )
+    else:
+        listed = "<p class=note>None yet.</p>"
+    add = ""
+    if pool["can_add"]:
+        add = (
+            "<h2>Add sessions</h2>"
+            f'<form method=post action="{site.prefix}/sessions/draw">{_token(token)}'
+            "<div class=field><label for=count>Draw at random</label>"
+            f"<input id=count type=number name=count min=1 max={pool['most_drawn']} value=5>"
+            " <button class=plain>Draw and convert</button>"
+            "<p class=note>From the release's sessions that are outside the study's release. A"
+            " drawn session that isn't a Claude Code log, or has no human turn the agent"
+            " answered, is left out and the next of the draw is taken.</p></div></form>"
+            f'<form method=post action="{site.prefix}/sessions/add">{_token(token)}'
+            "<div class=field><label for=ids>By ID</label>"
+            "<textarea id=ids name=ids rows=4 spellcheck=false></textarea>"
+            "<p><button class=plain>Add these</button></p>"
+            f"<p class=note>One to a line, at most {pool['most_named']}: a session ID of the"
+            " release, or the ID of an Entire.io checkpoint (12 characters, or a 26-character"
+            " ULID), which adds each session of that checkpoint. What is written here isn't"
+            " shown again: the result names each line by its place.</p></div></form>"
+            f"<p class=note>{escape(pool['adding'])}</p>"
+        )
+    content = (
+        f"{message(pool.get('problem') or '', 'bad')}{result}"
+        f"<p>Sessions of a newer SWE-chat release ({escape(pool['release'])}) that the study's"
+        " release doesn't hold. No rater is asked to label them, so the judge's labels on them"
+        " are shown to everyone here. A page names one by its number on this list, never by"
+        f" its ID. {escape(pool['where'])}</p>"
+        f"<h2>On the list</h2>{listed}{add}"
+    )
+    return page("New sessions", content, site)
+
+
 # Docent's catalog, and converting
 
 
@@ -535,14 +642,17 @@ def check_page(site: Site, model: str, entries: Sequence[Mapping], problem: str 
     return page("Docent check", content, site)
 
 
-def convert_page(site: Site, ok: bool, output: str) -> str:
+def convert_page(
+    site: Site, ok: bool, output: str, what: str = "The calibration sessions", back: str = "/"
+) -> str:
+    """What converting `what` did, with the way `back` to the page it was asked from."""
     head = (
-        message("The calibration sessions were converted.", "")
+        message(f"{what} were converted.", "")
         if ok
         else message("Converting didn't finish cleanly. What the converter said:", "bad")
     )
     content = (
         f"{head}<pre class=log>{escape(output)}</pre>"
-        f'<p><a class=go href="{site.prefix}/">Back to the runs</a></p>'
+        f'<p><a class=go href="{site.prefix}{back}">Back</a></p>'
     )
     return page("Converting sessions", content, site)

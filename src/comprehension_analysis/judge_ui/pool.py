@@ -1,0 +1,509 @@
+"""New sessions for the judge pages (docs/judge-ui.md): sessions of a newer SWE-chat release
+that the study's release doesn't hold.
+
+The study samples from its own release (spec §3), so no rater is asked to label these, and
+the judge's labels on them are open to whoever is at the pages. They are kept apart from the
+study's data: downloaded and converted under `new-sessions/<release>/` in the data folder,
+beside the list of them. The list numbers them in the order they were added, and a page
+calls one New session 7, never by its ID.
+
+A session gets on the list by a draw at random from the release, or by name: its session ID,
+or the ID of an Entire.io checkpoint it belongs to (12 characters, or a 26-character ULID).
+Either way it is converted first. It is left out when it is in the study's release or the
+rating queue, when it isn't a Claude Code log, and when it is outside the study population
+(no human turn that the agent answered): the readings would have nothing to ask.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections import Counter, defaultdict
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field, fields, replace
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pandas as pd
+
+from comprehension_analysis.config import SWE_CHAT_REPO_ID, SWE_CHAT_REVISION, Settings
+from comprehension_analysis.judge_runner import RunError, load_sessions
+from comprehension_analysis.judge_ui.runs import tool_rows
+
+# SWE-chat v2, published Oct 2, 2026: the release new sessions come from unless the page is
+# started with another (`judge-ui --new-release`).
+NEW_RELEASE = "df393df57195593d4227aefc31f691f01d4b81a5"
+FOLDER = "new-sessions"  # in the data folder: a folder per release
+LIST_FILE = "new-sessions.json"
+MOST_DRAWN = 20  # in one draw
+MOST_NAMED = 50  # lines in one list of IDs
+# A draw goes on past sessions that are left out, this many tries for each one asked for.
+TRIES_EACH = 4
+COMMIT = re.compile(r"^[0-9a-f]{40}$")  # how a release is named
+# Some session IDs carry the day the session started before the agent's own ID. A session is
+# looked for in the study's release by the agent's ID alone, in case a release writes the
+# same session's ID the other way.
+DATED = re.compile(r"^\d{4}-\d{2}-\d{2}-")
+# An Entire.io checkpoint's ID: twelve hex characters, or a ULID.
+CHECKPOINT_ID = re.compile(r"^(?:[0-9a-f]{12}|[0-9a-hjkmnp-tv-z]{26})$", re.IGNORECASE)
+
+DRAWN, NAMED = "drawn", "named"
+NOT_CONVERTED = "not converted: not a Claude Code log, or the converter failed on it"
+NOT_IN_POPULATION = "outside the study population: no human turn that the agent answered"
+IN_THE_STUDY = "in the study's release, where a rater may be asked to label it"
+# Whether a converted session can be read, kept while its file is unchanged: checking reads
+# the whole session.
+_READABLE: dict[tuple[str, int, int], str] = {}
+
+
+class PoolError(ValueError):
+    """Why sessions couldn't be added, in the page's words."""
+
+
+def run_converter(session_ids: Sequence[str], settings: Settings | None = None) -> tuple[bool, str]:
+    """Convert sessions with the current converter, in a process of its own: from the release
+    and into the data folder `settings` names, or this machine's usual ones. Returns whether
+    it finished cleanly and what it printed: counts, and a session that failed by its place
+    in the list, never an ID."""
+    environ = None
+    if settings is not None:
+        environ = {
+            **os.environ,
+            "CA_DATA_DIR": str(settings.data_dir),
+            "SWE_CHAT_REPO_ID": settings.swe_chat_repo_id,
+            "SWE_CHAT_REVISION": settings.swe_chat_revision,
+        }
+    with tempfile.TemporaryDirectory() as scratch:
+        listed = Path(scratch) / "sessions.txt"
+        listed.write_text("\n".join(session_ids), encoding="utf-8")
+        command = [sys.executable, "-m", "comprehension_analysis.converter", "--ids-file"]
+        try:
+            done = subprocess.run(
+                [*command, str(listed)], capture_output=True, text=True, timeout=1800, env=environ
+            )
+        except subprocess.TimeoutExpired:
+            return False, "The converter was stopped after 30 minutes."
+    said = "\n".join(part.strip() for part in (done.stdout, done.stderr) if part.strip())
+    return done.returncode == 0, said[-4000:]
+
+
+def readable(messages: Path, session_id: str) -> str:
+    """Why a run can't read the session converted in `messages`; empty when it can."""
+    path = messages / f"{session_id}.parquet"
+    if not path.exists():
+        return "not converted yet"
+    about = path.stat()
+    key = (str(path), about.st_mtime_ns, about.st_size)
+    if key not in _READABLE:
+        try:
+            load_sessions(messages, [session_id])
+            _READABLE[key] = ""
+        except RunError as error:
+            old = "convert it again" in str(error)
+            _READABLE[key] = "converted by an older converter" if old else "can't be read"
+    return _READABLE[key]
+
+
+def _bare(session_id: str) -> str:
+    """The agent's own ID for the session: its ID without the day in front, if it has one."""
+    return DATED.sub("", session_id)
+
+
+# What the releases hold. These ask Hugging Face, with the token in `.env`, and keep what
+# they download in the data folder.
+
+
+def release_ids(settings: Settings) -> list[str]:
+    """The sessions of `settings`' release that have a transcript."""
+    from comprehension_analysis.converter import release_sessions
+
+    table = release_sessions(settings)
+    has = table["transcript_path"].map(lambda path: isinstance(path, str) and bool(path))
+    return [str(session_id) for session_id in table.loc[has, "session_id"]]
+
+
+def study_ids(settings: Settings) -> set[str]:
+    """Every session of the study's release, read into `settings`' data folder."""
+    from comprehension_analysis.swe_chat import fetch_sessions_parquet
+
+    study = replace(
+        settings, swe_chat_repo_id=SWE_CHAT_REPO_ID, swe_chat_revision=SWE_CHAT_REVISION
+    )
+    table = pd.read_parquet(fetch_sessions_parquet(study), columns=["session_id"])
+    return {str(session_id) for session_id in table["session_id"]}
+
+
+def checkpoint_sessions(settings: Settings) -> dict[str, list[str]]:
+    """Each checkpoint's sessions in `settings`' release, by the checkpoint's own ID in
+    lower case. SWE-chat's key for a checkpoint is its repository, `#`, then that ID."""
+    from comprehension_analysis.converter import load_commit_links
+
+    found: dict[str, list[str]] = defaultdict(list)
+    for session_id, (checkpoints, _) in load_commit_links(settings).items():
+        for key in checkpoints:
+            found[str(key).rsplit("#", 1)[-1].lower()].append(session_id)
+    return found
+
+
+@dataclass(frozen=True)
+class Entry:
+    """A session on the list, with what the pages show of it."""
+
+    number: int
+    session_id: str
+    added: str  # when, as an ISO time
+    how: str  # drawn, or named
+    messages: int
+    human_turns: int
+    # As a judge is shown it: counted, or four characters a token where the converter's
+    # tokenizer didn't load.
+    tokens: int | None
+    month: str  # when the session started: 2026-09
+
+
+@dataclass
+class Added:
+    """What an addition did: the entries it added, what it left out and why (by line or by
+    count, never by ID), and what the converter printed."""
+
+    entries: list[Entry] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    said: str = ""
+
+
+def _numbers(entries: Sequence[Entry]) -> str:
+    """Entries by name: New session 7, or New sessions 7, 8 and 9."""
+    listed = [str(entry.number) for entry in entries]
+    if len(listed) == 1:
+        return f"New session {listed[0]}"
+    return f"New sessions {', '.join(listed[:-1])} and {listed[-1]}"
+
+
+class Pool:
+    """The list of new sessions on this machine, and how sessions get on it."""
+
+    can_add = True  # whether sessions are added from the pages here
+    adding = (
+        "Adding downloads each session from Hugging Face with the token in your .env and"
+        " converts it. The first time, the release's tables are downloaded too, which takes a"
+        " few minutes. Nothing goes to Docent or to a model until a run is started."
+    )
+
+    def __init__(
+        self,
+        settings: Settings,
+        revision: str = NEW_RELEASE,
+        *,
+        convert: Callable[[Sequence[str], Settings], tuple[bool, str]] = run_converter,
+        release: Callable[[Settings], Sequence[str]] = release_ids,
+        study: Callable[[Settings], Collection[str]] = study_ids,
+        checkpoints: Callable[[Settings], Mapping[str, Sequence[str]]] = checkpoint_sessions,
+    ) -> None:
+        if not COMMIT.match(revision):
+            raise PoolError("a release is named by its commit on Hugging Face: 40 hex characters")
+        # The release's own settings: its downloads and conversions go under its own folder.
+        self.settings = replace(
+            settings,
+            data_dir=settings.data_dir / FOLDER / revision[:8],
+            swe_chat_revision=revision,
+        )
+        self._main = settings
+        self._convert, self._release_of, self._study_of = convert, release, study
+        self._checkpoints_of = checkpoints
+        self._busy = threading.Lock()
+        self._read: tuple[tuple[int, int], list[Entry]] | None = None
+        self._release: list[str] | None = None
+        self._study: frozenset[str] | None = None
+
+    @property
+    def revision(self) -> str:
+        return self.settings.swe_chat_revision
+
+    @property
+    def folder(self) -> Path:
+        """Where the release's downloads, its converted sessions and the list are."""
+        return self.settings.data_dir
+
+    @property
+    def messages(self) -> Path:
+        """The converted new sessions."""
+        return self.settings.intermediate_dir / "messages"
+
+    @property
+    def where(self) -> str:
+        """Where the new sessions are kept, in a sentence."""
+        return f"They are kept in {self.folder}."
+
+    # The list
+
+    def entries(self) -> list[Entry]:
+        """The sessions on the list, in the order they were added."""
+        path = self.folder / LIST_FILE
+        try:
+            about = path.stat()
+        except OSError:
+            return []
+        key = (about.st_mtime_ns, about.st_size)
+        if self._read is None or self._read[0] != key:
+            names = [known.name for known in fields(Entry)]
+            listed = self._record().get("sessions") or []
+            try:
+                found = [Entry(**{name: row.get(name) for name in names}) for row in listed]
+            except (AttributeError, TypeError):
+                found = []
+            self._read = (key, [entry for entry in found if isinstance(entry.number, int)])
+        return list(self._read[1])
+
+    def numbers(self) -> dict[str, int]:
+        """Each listed session's number."""
+        return {entry.session_id: entry.number for entry in self.entries()}
+
+    def ready(self) -> dict[int, str]:
+        """Each listed session, with why a run can't read it yet (empty when it can)."""
+        return {entry.number: readable(self.messages, entry.session_id) for entry in self.entries()}
+
+    def _record(self, to_add: bool = False) -> dict:
+        """The list's file as it stands. Before adding to it (`to_add`), a file that can't be
+        read is an error: writing would replace the list it holds."""
+        path = self.folder / LIST_FILE
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            record = None
+        if isinstance(record, dict):
+            return record
+        if to_add:
+            raise PoolError(f"the list of new sessions can't be read: look at {path}")
+        return {}
+
+    def _write(self, record: dict) -> None:
+        path = self.folder / LIST_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        scratch = path.with_suffix(".writing")
+        scratch.write_text(json.dumps(record, indent=1), encoding="utf-8")
+        scratch.replace(path)
+
+    # Adding to it
+
+    def draw(self, count: int, seed: int | None = None) -> Added:
+        """Add `count` sessions drawn at random from the release's sessions that may be
+        taken. A drawn session that is left out is replaced by the next of the draw."""
+        if not 1 <= count <= MOST_DRAWN:
+            raise PoolError(f"draw between 1 and {MOST_DRAWN} sessions at a time")
+        with self._one_at_a_time():
+            self._record(to_add=True)
+            listed = self.numbers()
+            taken = self._taken()
+            open_ = sorted(s for s in self._sessions() if not taken(s) and s not in listed)
+            if not open_:
+                raise PoolError("no session of the release is left to draw")
+            seed = random.SystemRandom().randrange(1_000_000) if seed is None else seed
+            order = random.Random(seed).sample(open_, len(open_))
+            done, left, tried, said = Added(), Counter(), 0, []
+            most = min(len(order), count * TRIES_EACH)
+            while len(done.entries) < count and tried < most:
+                batch = order[tried : tried + min(count - len(done.entries), most - tried)]
+                tried += len(batch)
+                outcome, printed = self._convert_and_list(batch, DRAWN)
+                said.append(printed)
+                for result in outcome.values():
+                    if isinstance(result, Entry):
+                        done.entries.append(result)
+                    else:
+                        left[result] += 1
+            done.said = "\n\n".join(part for part in said if part)
+            done.notes.append(
+                f"Drawn with seed {seed} from the {len(open_):,} sessions of the release that"
+                " are outside the study's release and weren't on the list."
+            )
+            done.notes += [f"{number:,} drawn and left out: {why}." for why, number in left.items()]
+            if len(done.entries) < count:
+                done.notes.append(
+                    f"{len(done.entries)} of the {count} asked for were added: the draw stopped"
+                    f" after {tried} tries."
+                )
+            record = self._record(to_add=True)
+            record.setdefault("draws", []).append(
+                {
+                    "at": datetime.now(UTC).isoformat(timespec="seconds"),
+                    "seed": seed,
+                    "asked": count,
+                    "open": len(open_),
+                    "tried": tried,
+                    "added": [entry.number for entry in done.entries],
+                }
+            )
+            self._write(record)
+            return done
+
+    def name(self, text: str) -> Added:
+        """Add the sessions `text` names, one to a line: a session ID of the release, or a
+        checkpoint ID, which names each session of that checkpoint."""
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if not lines:
+            raise PoolError("write at least one session ID or checkpoint ID")
+        if len(lines) > MOST_NAMED:
+            raise PoolError(f"at most {MOST_NAMED} lines at a time")
+        with self._one_at_a_time():
+            self._record(to_add=True)
+            release = set(self._sessions())
+            listed, taken = self.numbers(), self._taken()
+            checkpoints: Mapping[str, Sequence[str]] | None = None
+            done = Added()
+            said: list[tuple[int, str]] = []  # what happened to each line, by its place
+            wanted: dict[str, int] = {}  # each session to convert, and the line that named it
+            for place, line in enumerate(lines, 1):
+                if line in release:
+                    named = [line]
+                elif CHECKPOINT_ID.match(line):
+                    if checkpoints is None:
+                        checkpoints = self._ask(self._checkpoints_of, self.settings)
+                    named = [s for s in checkpoints.get(line.lower(), []) if s in release]
+                    if not named:
+                        said.append((place, "no checkpoint of the release has this ID"))
+                else:
+                    named = []
+                    said.append(
+                        (
+                            place,
+                            "the release has no session with this ID and a transcript, and it"
+                            " isn't a checkpoint ID",
+                        )
+                    )
+                for session_id in named:
+                    if taken(session_id):
+                        said.append((place, f"left out, {IN_THE_STUDY}"))
+                    elif session_id in listed:
+                        said.append((place, f"already New session {listed[session_id]}"))
+                    else:
+                        wanted.setdefault(session_id, place)
+            if wanted:
+                outcome, done.said = self._convert_and_list(list(wanted), NAMED)
+                for place in sorted(set(wanted.values())):
+                    results = [outcome[s] for s, line in wanted.items() if line == place]
+                    added = [result for result in results if isinstance(result, Entry)]
+                    done.entries += added
+                    if added:
+                        said.append((place, _numbers(added)))
+                    for why, number in Counter(r for r in results if isinstance(r, str)).items():
+                        several = f"{number} sessions " if len(results) > 1 else ""
+                        said.append((place, f"{several}left out, {why}"))
+            said.sort(key=lambda line: line[0])
+            done.notes = [f"Line {place}: {what}." for place, what in said]
+            return done
+
+    def convert_again(self) -> tuple[bool, str]:
+        """Convert every listed session with the current converter."""
+        with self._one_at_a_time():
+            session_ids = [entry.session_id for entry in self.entries()]
+            if not session_ids:
+                return True, "No sessions on the list."
+            ok, said = self._convert(session_ids, self.settings)
+            return ok, self.settings.redact(said)
+
+    @contextmanager
+    def _one_at_a_time(self) -> Iterator[None]:
+        if not self._busy.acquire(blocking=False):
+            raise PoolError("sessions are being added: wait for that to finish")
+        try:
+            yield
+        finally:
+            self._busy.release()
+
+    def _ask(self, source: Callable, settings: Settings):
+        """What a source says of a release, or why it couldn't be asked."""
+        if not settings.hf_token:
+            raise PoolError(
+                "the release is read from Hugging Face: add a line HF_TOKEN=... to your .env,"
+                " from an account that has accepted the dataset's terms"
+            )
+        try:
+            return source(settings)
+        except Exception as error:  # whatever the download raises: the page says what to check
+            raise PoolError(
+                f"the release couldn't be read from Hugging Face ({type(error).__name__}):"
+                " check the connection, and that the HF_TOKEN in your .env is from an account"
+                " that has accepted the dataset's terms"
+            ) from error
+
+    def _sessions(self) -> list[str]:
+        """The release's sessions. A release is fixed, so it is asked once."""
+        if self._release is None:
+            self._release = list(self._ask(self._release_of, self.settings))
+        return self._release
+
+    def _taken(self) -> Callable[[str], bool]:
+        """Says whether a session is never added: one of the study's release, or one the
+        rating queue lists. Without the study's release to check against, nothing is added."""
+        if self._study is None:
+            study = self._ask(self._study_of, self._main)
+            self._study = frozenset(_bare(session_id) for session_id in study)
+        taken = self._study | {_bare(session_id) for session_id in tool_rows()}
+        return lambda session_id: _bare(session_id) in taken
+
+    def _convert_and_list(
+        self, session_ids: Sequence[str], how: str
+    ) -> tuple[dict[str, Entry | str], str]:
+        """Convert the sessions and list the ones that can be read on. Returns each session's
+        entry, or why it was left out, and what the converter printed."""
+        started = time.time()
+        _, said = self._convert(session_ids, self.settings)
+        record = self._record(to_add=True)
+        listed = [row for row in record.get("sessions") or [] if isinstance(row, dict)]
+        number = max((int(row.get("number") or 0) for row in listed), default=0)
+        now = datetime.now(UTC).isoformat(timespec="seconds")
+        outcome: dict[str, Entry | str] = {}
+        for session_id in session_ids:
+            found = self._converted(session_id, started)
+            if found is None:
+                outcome[session_id] = NOT_CONVERTED
+            elif not _known(found, "in_population"):
+                outcome[session_id] = NOT_IN_POPULATION
+            else:
+                number += 1
+                tokens = _known(found, "rendered_tokens")
+                if tokens is None and _known(found, "rendered_chars") is not None:
+                    tokens = int(found["rendered_chars"]) // 4
+                began = _known(found, "started_at")
+                entry = Entry(
+                    number=number,
+                    session_id=session_id,
+                    added=now,
+                    how=how,
+                    messages=int(_known(found, "messages") or 0),
+                    human_turns=int(_known(found, "human_turns") or 0),
+                    tokens=None if tokens is None else int(tokens),
+                    month="" if began is None else f"{began:%Y-%m}",
+                )
+                outcome[session_id] = entry
+                listed.append(asdict(entry))
+        self._write({**record, "release": self.revision, "sessions": listed})
+        return outcome, self.settings.redact(said)
+
+    def _converted(self, session_id: str, since: float) -> dict | None:
+        """The session's fields as the converter wrote them since `since`, or None when it
+        wrote none: an older file isn't this conversion's."""
+        about = self.settings.intermediate_dir / "sessions" / f"{session_id}.parquet"
+        try:
+            messages = self.messages / f"{session_id}.parquet"
+            if min(about.stat().st_mtime, messages.stat().st_mtime) < since - 2:
+                return None
+            return pd.read_parquet(about).iloc[0].to_dict()
+        except Exception:  # a file that isn't there, or isn't what the converter writes
+            return None
+
+
+def _known(fields: Mapping, name: str):
+    """A session field's value, or None when it isn't there or isn't set."""
+    value = fields.get(name)
+    return None if value is None or pd.isna(value) else value

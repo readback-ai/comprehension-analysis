@@ -5,13 +5,14 @@ is started and what one may cost.
 run sent by this process in the background, and whoever started the page looking at it. An
 app that hosts the pages gives `add_judge_routes` a place of its own, which says who is signed
 in and starts runs somewhere that can hold a key.
+
+A place may also hold new sessions (pool.py): sessions outside the study's release, which a
+run can read like the calibration sessions.
 """
 
 from __future__ import annotations
 
 import secrets
-import subprocess
-import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -25,18 +26,14 @@ from comprehension_analysis.judge_runner import (
     CANDIDATES,
     RUNS_FOLDER,
     Plan,
-    RunError,
-    load_sessions,
     run_folder,
 )
 from comprehension_analysis.judge_scoring import read_table
 from comprehension_analysis.judge_ui import pages
+from comprehension_analysis.judge_ui.pool import Pool, readable, run_converter
 from comprehension_analysis.judge_ui.runs import Job, Jobs, calibration_ids, calibration_rows
 
 DEFAULT_MAX_USD = 50.0
-# Whether a converted session can be read, kept while its file is unchanged: checking reads
-# the whole session, and the first page asks about every calibration session.
-_READABLE: dict[tuple[str, int, int], str] = {}
 HIDDEN_HERE = (
     "The judge's labels on this session aren't shown here: it is outside the calibration"
     " sessions, and a rater who hasn't finished labeling it mustn't see them. Someone who"
@@ -63,19 +60,6 @@ def local_viewer(all_sessions: bool = False) -> Viewer:
         return Viewer(sees=lambda session_id: True)
     calibration = set(calibration_ids())
     return Viewer(sees=lambda session_id: session_id in calibration)
-
-
-def run_converter(session_ids: Sequence[str]) -> tuple[bool, str]:
-    """Convert sessions with the current converter, in a process of its own. Returns whether
-    it finished cleanly and what it printed: counts, and a session that failed by its place
-    in the list, never an ID."""
-    command = [sys.executable, "-m", "comprehension_analysis.converter", *session_ids]
-    try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=1800)
-    except subprocess.TimeoutExpired:
-        return False, "The converter was stopped after 30 minutes."
-    said = "\n".join(part.strip() for part in (done.stdout, done.stderr) if part.strip())
-    return done.returncode == 0, said[-4000:]
 
 
 def prompt_versions(candidate: str) -> list[str]:
@@ -118,8 +102,9 @@ class Place:
     no_gold = "needs the label export"
     no_runs = "No runs yet. Start one, or make one with run-judge."
     locked = (
-        "Only the calibration sessions can be picked here: every rater has finished them."
-        " Other sessions come with the hosted version, which knows who has finished what."
+        "Of the study's sessions, only the calibration ones can be picked here: every rater has"
+        " finished them. The rest come with the hosted version, which knows who has finished"
+        " what."
     )
     sending = (
         "Sending uploads the sessions to a Docent collection in your account and asks the"
@@ -153,11 +138,13 @@ class Place:
         token: str | None = None,
         jobs: Jobs | None = None,
         convert: Callable[[Sequence[str]], tuple[bool, str]] | None = run_converter,
+        pool: Pool | None = None,
     ) -> None:
         self.settings = settings
         self.max_usd = max_usd
         self.jobs = jobs or Jobs()
         self.convert = convert  # converts the calibration sessions; None: not from here
+        self.pool = pool  # the new sessions a run can read here; None: there are none
         self._token = token or secrets.token_urlsafe(16)
         self._viewer = local_viewer(all_sessions)
 
@@ -187,23 +174,10 @@ class Place:
 
     def ready_rows(self) -> dict[int, str]:
         """Each calibration row, with why it can't be read yet (empty when it can)."""
-        found = {}
-        for row, session_id in calibration_rows().items():
-            path = self.messages / f"{session_id}.parquet"
-            if not path.exists():
-                found[row] = "not converted yet"
-                continue
-            about = path.stat()
-            key = (str(path), about.st_mtime_ns, about.st_size)
-            if key not in _READABLE:
-                try:
-                    load_sessions(self.messages, [session_id])
-                    _READABLE[key] = ""
-                except RunError as error:
-                    old = "convert it again" in str(error)
-                    _READABLE[key] = "converted by an older converter" if old else "can't be read"
-            found[row] = _READABLE[key]
-        return found
+        return {
+            row: readable(self.messages, session_id)
+            for row, session_id in calibration_rows().items()
+        }
 
     def when(self, moment: datetime | None) -> str:
         """A time as the pages write it: here, by this machine's clock."""
@@ -287,11 +261,14 @@ class Place:
 
     # Runs
 
-    def start(self, plan: Plan, collection: str, viewer: Viewer) -> str:
+    def start(
+        self, plan: Plan, collection: str, viewer: Viewer, settings: Settings | None = None
+    ) -> str:
         """Send `plan`, in the Docent collection `collection` (empty: a new one), and return
-        the run's name. Here this process sends it, in the background."""
+        the run's name. `settings` are the ones of the release the plan's sessions are from,
+        when that isn't the study's. Here this process sends it, in the background."""
         folder = run_folder(self.settings, plan.candidate, plan.version)
-        return self.jobs.start(plan, self.settings, folder, collection or None).name
+        return self.jobs.start(plan, settings or self.settings, folder, collection or None).name
 
     def job(self, name: str) -> Job | None:
         """What is known of the run called `name` beyond its folder: whether it is going,

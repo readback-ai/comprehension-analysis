@@ -3,7 +3,8 @@ process may have in progress.
 
 A run is a folder `run-judge` or the page wrote (docs/judge-runner.md): `run.json`, the three
 tables and `outputs.jsonl`. Nothing here names a session by its ID: a session goes by its row
-in the rater tool, or by its place in the run's list.
+in the rater tool, by its number on the list of new sessions, or by its place in the run's
+list.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import json
 import re
 import threading
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -68,15 +69,20 @@ def calibration_ids() -> list[str]:
     return list(calibration_rows().values())
 
 
-def session_names(session_ids: Sequence[str]) -> dict[str, str]:
+def session_names(
+    session_ids: Sequence[str], new: Mapping[str, int] | None = None
+) -> dict[str, str]:
     """What the pages call each of a run's sessions: its row in the rater tool, as the tool's
-    own pages name it, or its place in the run's list. Never its ID."""
+    own pages name it; its number on the list of new sessions (`new`); or its place in the
+    run's list. Never its ID."""
     rows = tool_rows()
     names = {}
     for place, session_id in enumerate(session_ids, 1):
         if session_id in rows:
             row, joint = rows[session_id]
             names[session_id] = f"Row {row} ({'calibration' if joint else 'queue'})"
+        elif new and session_id in new:
+            names[session_id] = f"New session {new[session_id]}"
         else:
             names[session_id] = f"Session {place} of this run"
     return names

@@ -2,7 +2,8 @@
 
 `run-judge` and `score-judge` in a browser: start a judge run from a form, watch it, and read
 what the judge said for each session, with its score against the raters when the label export
-is on the machine.
+is on the machine. A run reads the calibration sessions, or [new sessions](#new-sessions) from
+a newer SWE-chat release.
 
 ```sh
 uv run judge-ui
@@ -29,9 +30,9 @@ The first page checks each of these and says how to get what is missing:
 
 ## Starting a run
 
-**Start a run** asks for the judge and prompt version, which calibration sessions, where the
-episodes come from, which readings (all ten unless changed), and the Docent collection: a new
-one, or an earlier run's.
+**Start a run** asks for the judge and prompt version, which sessions (calibration sessions,
+or new sessions, not both in one run), where the episodes come from, which readings (all ten
+unless changed), and the Docent collection: a new one, or an earlier run's.
 
 **Work out the cost** sends nothing. It shows the calls, the tokens, and two figures in
 dollars at the model's list price: what to expect (the input, plus answers as long as on
@@ -62,6 +63,43 @@ that stopped early goes on from where it was and nothing is paid twice.
 Closing the page doesn't stop a run. Stopping the program (Ctrl-C) does: what was read is
 kept, and the run shows as interrupted.
 
+## New sessions
+
+The calibration sessions are five sessions of the study's release, there to try the judge
+against the raters. **New sessions** is where the judge reads anything else: sessions of a
+newer SWE-chat release that the study's release doesn't hold. The release is SWE-chat v2
+(October 2026) unless the page is started with another (`--new-release COMMIT`).
+
+The page keeps a list of them and adds to it in two ways:
+
+- **Draw at random**: up to 20 at a time, from the release's sessions that are outside the
+  study's release. The seed of each draw is kept with the list, so a draw can be made again.
+- **By ID**: a session ID of the release, or the ID of an Entire.io checkpoint (12
+  characters, or a 26-character ULID), which adds each session of that checkpoint.
+
+Either way the session is downloaded with the `HF_TOKEN` in your `.env` and converted, and it
+is left out when:
+
+- it is in the study's release, or the rating queue lists it: a rater may be asked to label
+  it. A session counts as the study's when the agent's own ID matches, with or without the
+  day some IDs carry in front;
+- it isn't a Claude Code log, or the converter fails on it;
+- it is outside the study population (no human turn that the agent answered): the readings
+  would have nothing to ask.
+
+A listed session is named by its number, New session 7, on every page. The list shows each
+one's size and roughly what all ten readings would cost; the cost page works that out
+exactly before anything is sent. Tick some and **Start a run on the ticked ones**. New
+sessions are read on the judge's own episodes, and their runs have no score: no rater has
+labeled them.
+
+New sessions are kept apart from the study's data, under `new-sessions/<release>/` in the
+data folder: the release's tables, the transcripts, the converted sessions, and the list
+(`new-sessions.json`). Their runs are kept with the other runs, and each run's `run.json`
+says which release its sessions are from.
+
+A file to upload, for a session that isn't in a SWE-chat release, isn't offered yet.
+
 ## Who sees the judge's labels
 
 A rater who hasn't finished labeling a session mustn't see the judge's labels on it, as they
@@ -71,7 +109,11 @@ mustn't see another rater's.
   (calibration) here is Row 2 (calibration) there. The rows are the rating queue's
   (`sampling/rating_queue.csv`), which are not in the order of the calibration pick. A
   session the queue doesn't list goes by its place in the run. No session ID is shown.
-- The form offers only the calibration sessions, which every rater has finished.
+- Of the study's sessions, the form offers only the calibration ones, which every rater has
+  finished.
+- New sessions are open to everyone at the pages: the study samples from its own release, so
+  no rater is asked to label them. If the rating queue ever comes to list one, it is treated
+  as a queue session from then on.
 - A run on other sessions, made with `run-judge`, is listed with its cost, but its labels,
   reasons, score and the link to its Docent collection are hidden. So are its progress, its
   cost by reading and what wasn't sent: a verifier that was sent says its detector found
@@ -87,7 +129,8 @@ signed in and what they have finished.
 `add_judge_routes(app, place, prefix=...)` puts these pages in another app. The app passes a
 place of its own (`judge_ui/place.py`), which says who is at a page and which sessions'
 labels they may see, where the runs are kept, how a run is started, and what one may cost.
-`Place` itself is your own machine, as above.
+`Place` itself is your own machine, as above. A place's `pool` is its list of new sessions
+(`judge_ui/pool.py`), or `None` where there are none.
 
 The app this is for is the hosted rater tool, which knows who is signed in and what they have
 finished. Its place, and what it needs in AWS, come with the tool's hosting (#107).
