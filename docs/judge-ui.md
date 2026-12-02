@@ -86,6 +86,11 @@ is left out when:
 - it is in the study's release, or the rating queue lists it: a rater may be asked to label
   it. A session counts as the study's when the agent's own ID matches, with or without the
   day some IDs carry in front;
+- its content is a study session's, in case a release holds the same transcript under two
+  IDs. SWE-chat gives each session a hash of its content, and a session is left out when its
+  hash is a study session's, in the study's release or in the newer one. A session that only
+  shares part of a study session's content, such as one that goes on from it, isn't caught
+  by this;
 - it isn't a Claude Code log, or the converter fails on it;
 - it is outside the study population (no human turn that the agent answered): the readings
   would have nothing to ask.

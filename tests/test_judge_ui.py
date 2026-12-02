@@ -49,6 +49,17 @@ NEWER = "ab" * 20
 STUDY = [*IDS, "drawn-one", "study-other", "2026-02-02-study-dated"]
 REKEYED = ["2026-03-01-study-other", "study-dated"]
 NEW_IDS = ["new-a", "new-b", "new-c", "new-codex", "new-empty"]
+# And it holds two study sessions a second time, under other IDs: the same content, by the
+# hash the study's release gives it, or by the one this release gives it.
+TWINS = ["new-twin", "new-twin-of-drawn"]
+STUDY_HASHES = {"hash-of-study-other", "hash-of-drawn-one-in-april"}
+NEWER_HASHES = {
+    "study-other": "hash-of-study-other",
+    "new-twin": "hash-of-study-other",
+    "drawn-one": "hash-of-drawn-one-now",
+    "new-twin-of-drawn": "hash-of-drawn-one-now",
+    "new-a": "hash-of-new-a",
+}
 HEX_CHECKPOINT, ULID_CHECKPOINT = "0123456789ab", "01HZY3K8QV9M2N4P6R8T0W1X2Z"
 CHECKPOINTS = {
     HEX_CHECKPOINT: ["new-a", "new-b"],
@@ -134,8 +145,11 @@ def _converter(
 def _pool(settings, convert=None, **sources) -> Pool:
     """The list of new sessions, with stand-ins for Hugging Face and the converter."""
     known = {
-        "release": lambda settings: [*STUDY, *REKEYED, *NEW_IDS],
-        "study": lambda settings: set(STUDY),
+        "release": lambda settings: {
+            session_id: NEWER_HASHES.get(session_id, "")
+            for session_id in [*STUDY, *REKEYED, *TWINS, *NEW_IDS]
+        },
+        "study": lambda settings: (set(STUDY), STUDY_HASHES),
         "checkpoints": lambda settings: CHECKPOINTS,
         **sources,
     }
@@ -169,7 +183,7 @@ def _text(response) -> str:
 
 
 def _no_id(page: str) -> bool:
-    named = [*STUDY, *NEW_IDS, *CHECKPOINTS, ULID_CHECKPOINT]
+    named = [*STUDY, *TWINS, *NEW_IDS, *CHECKPOINTS, ULID_CHECKPOINT]
     return not any(session_id in page for session_id in named) and KEY not in page
 
 
@@ -669,6 +683,7 @@ def test_new_sessions_are_named_by_session_or_checkpoint_id(settings):
         "ffffffffffff",
         "aaaaaaaaaaaa",  # a checkpoint of a session in the study's release
         "study-dated",  # in the study's release with the day in front of its ID
+        *TWINS,  # study sessions saved again under other IDs
     ]
 
     page = _text(client.post("/sessions/add", data={"token": TOKEN, "ids": "\n".join(lines)}))
@@ -678,6 +693,8 @@ def test_new_sessions_are_named_by_session_or_checkpoint_id(settings):
     assert "<li>Line 1: New session 1.</li><li>Line 2: New session 2.</li>" in page
     study = "left out, in the study's release, where a rater may be asked to label it."
     assert all(f"<li>Line {line}: {study}</li>" in page for line in (3, 8, 9))
+    again = "left out, the same content as a session of the study's release, which a rater"
+    assert f"<li>Line 10: {again}" in page and f"<li>Line 11: {again}" in page
     assert "Line 4: the release has no session with this ID and a transcript" in page
     assert "<li>Line 5: New session 3.</li>" in page
     assert "Line 6: left out, not converted: not a Claude Code log" in page
@@ -882,17 +899,33 @@ def test_what_the_releases_hold_is_read_with_the_converters_own_readers(
     monkeypatch.setattr(converter, "load_commit_links", lambda settings: links)
     asked = []
 
-    def fetch(study):
-        asked.append((study.swe_chat_revision, study.data_dir))
-        path = tmp_path / "sessions.parquet"
-        pd.DataFrame({"session_id": STUDY, "agent": "Claude Code"}).to_parquet(path, index=False)
+    def fetch(of):
+        """The sessions table of the release asked for: the study's, or the newer one's."""
+        asked.append((of.swe_chat_revision, of.data_dir))
+        study = of.swe_chat_revision == SWE_CHAT_REVISION
+        rows = {
+            "session_id": STUDY[:2] if study else ["new-a", "new-b"],
+            "content_hash": ["hash-one", "hash-two"] if study else ["hash-of-new-a", None],
+        }
+        path = tmp_path / f"sessions-{of.swe_chat_revision[:8]}.parquet"
+        pd.DataFrame(rows).to_parquet(path, index=False)
         return path
 
     monkeypatch.setattr(swe_chat, "fetch_sessions_parquet", fetch)
     pool = Pool(settings, NEWER)
 
-    assert pool_module.release_ids(pool.settings) == ["new-a", "new-b"]
+    assert pool_module.release_sessions_of(pool.settings) == {"new-a": "hash-of-new-a", "new-b": ""}
     assert pool_module.checkpoint_sessions(pool.settings) == {"0123456789ab": ["new-a", "new-b"]}
     # The study's release is the one the code pins, read into the study's own data folder.
-    assert pool_module.study_ids(settings) == set(STUDY)
-    assert asked == [(SWE_CHAT_REVISION, settings.data_dir)]
+    assert pool_module.study_sessions(settings) == (set(STUDY[:2]), {"hash-one", "hash-two"})
+    assert asked[-1] == (SWE_CHAT_REVISION, settings.data_dir)
+    assert asked[0] == (NEWER, settings.data_dir / "new-sessions" / NEWER[:8])
+
+    # A release whose table has no hashes: sessions are told apart by ID alone.
+    def bare(of):
+        path = tmp_path / "bare.parquet"
+        pd.DataFrame({"session_id": ["new-a"]}).to_parquet(path, index=False)
+        return path
+
+    monkeypatch.setattr(swe_chat, "fetch_sessions_parquet", bare)
+    assert pool_module.content_hashes(pool.settings) == {}

@@ -12,6 +12,10 @@ or the ID of an Entire.io checkpoint it belongs to (12 characters, or a 26-chara
 Either way it is converted first. It is left out when it is in the study's release or the
 rating queue, when it isn't a Claude Code log, and when it is outside the study population
 (no human turn that the agent answered): the readings would have nothing to ask.
+
+A release could hold a study session a second time under another ID: the same transcript,
+saved twice. SWE-chat gives each session a hash of its content, and a session whose hash is
+a study session's is left out with it. (In v2 none is: this guards releases to come.)
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
+import pyarrow.parquet as pq
 
 from comprehension_analysis.config import SWE_CHAT_REPO_ID, SWE_CHAT_REVISION, Settings
 from comprehension_analysis.judge_runner import RunError, load_sessions
@@ -59,6 +64,9 @@ DRAWN, NAMED = "drawn", "named"
 NOT_CONVERTED = "not converted: not a Claude Code log, or the converter failed on it"
 NOT_IN_POPULATION = "outside the study population: no human turn that the agent answered"
 IN_THE_STUDY = "in the study's release, where a rater may be asked to label it"
+A_STUDY_SESSION_AGAIN = (
+    "the same content as a session of the study's release, which a rater may be asked to label"
+)
 # Whether a converted session can be read, kept while its file is unchanged: checking reads
 # the whole session.
 _READABLE: dict[tuple[str, int, int], str] = {}
@@ -121,24 +129,41 @@ def _bare(session_id: str) -> str:
 # they download in the data folder.
 
 
-def release_ids(settings: Settings) -> list[str]:
-    """The sessions of `settings`' release that have a transcript."""
+def content_hashes(settings: Settings) -> dict[str, str]:
+    """The hash SWE-chat gives each session's content in `settings`' release: none for a
+    session it gives none, and none at all for a release without the column."""
+    from comprehension_analysis.swe_chat import fetch_sessions_parquet
+
+    path = fetch_sessions_parquet(settings)
+    if "content_hash" not in pq.ParquetFile(path).schema_arrow.names:
+        return {}
+    table = pd.read_parquet(path, columns=["session_id", "content_hash"]).dropna()
+    hashes = zip(table["session_id"].astype(str), table["content_hash"].astype(str), strict=True)
+    return {session_id: found for session_id, found in hashes if found}
+
+
+def release_sessions_of(settings: Settings) -> dict[str, str]:
+    """The sessions of `settings`' release that have a transcript, each with the hash of its
+    content (empty where the release gives none)."""
     from comprehension_analysis.converter import release_sessions
 
     table = release_sessions(settings)
     has = table["transcript_path"].map(lambda path: isinstance(path, str) and bool(path))
-    return [str(session_id) for session_id in table.loc[has, "session_id"]]
+    hashes = content_hashes(settings)
+    return {str(s): hashes.get(str(s), "") for s in table.loc[has, "session_id"]}
 
 
-def study_ids(settings: Settings) -> set[str]:
-    """Every session of the study's release, read into `settings`' data folder."""
+def study_sessions(settings: Settings) -> tuple[set[str], set[str]]:
+    """Every session of the study's release, read into `settings`' data folder: their IDs,
+    and the hashes of their content."""
     from comprehension_analysis.swe_chat import fetch_sessions_parquet
 
     study = replace(
         settings, swe_chat_repo_id=SWE_CHAT_REPO_ID, swe_chat_revision=SWE_CHAT_REVISION
     )
     table = pd.read_parquet(fetch_sessions_parquet(study), columns=["session_id"])
-    return {str(session_id) for session_id in table["session_id"]}
+    ids = {str(session_id) for session_id in table["session_id"]}
+    return ids, set(content_hashes(study).values())
 
 
 def checkpoint_sessions(settings: Settings) -> dict[str, list[str]]:
@@ -203,8 +228,8 @@ class Pool:
         revision: str = NEW_RELEASE,
         *,
         convert: Callable[[Sequence[str], Settings], tuple[bool, str]] = run_converter,
-        release: Callable[[Settings], Sequence[str]] = release_ids,
-        study: Callable[[Settings], Collection[str]] = study_ids,
+        release: Callable[[Settings], Mapping[str, str]] = release_sessions_of,
+        study: Callable[[Settings], tuple[Collection[str], Collection[str]]] = study_sessions,
         checkpoints: Callable[[Settings], Mapping[str, Sequence[str]]] = checkpoint_sessions,
     ) -> None:
         if not COMMIT.match(revision):
@@ -220,8 +245,8 @@ class Pool:
         self._checkpoints_of = checkpoints
         self._busy = threading.Lock()
         self._read: tuple[tuple[int, int], list[Entry]] | None = None
-        self._release: list[str] | None = None
-        self._study: frozenset[str] | None = None
+        self._release: dict[str, str] | None = None
+        self._study: tuple[frozenset[str], frozenset[str]] | None = None
 
     @property
     def revision(self) -> str:
@@ -356,7 +381,7 @@ class Pool:
             raise PoolError(f"at most {MOST_NAMED} lines at a time")
         with self._one_at_a_time():
             self._record(to_add=True)
-            release = set(self._sessions())
+            release = self._sessions()
             listed, taken = self.numbers(), self._taken()
             checkpoints: Mapping[str, Sequence[str]] | None = None
             done = Added()
@@ -381,8 +406,8 @@ class Pool:
                         )
                     )
                 for session_id in named:
-                    if taken(session_id):
-                        said.append((place, f"left out, {IN_THE_STUDY}"))
+                    if why := taken(session_id):
+                        said.append((place, f"left out, {why}"))
                     elif session_id in listed:
                         said.append((place, f"already New session {listed[session_id]}"))
                     else:
@@ -439,17 +464,32 @@ class Pool:
     def _sessions(self) -> list[str]:
         """The release's sessions. A release is fixed, so it is asked once."""
         if self._release is None:
-            self._release = list(self._ask(self._release_of, self.settings))
+            self._release = dict(self._ask(self._release_of, self.settings))
         return self._release
 
-    def _taken(self) -> Callable[[str], bool]:
-        """Says whether a session is never added: one of the study's release, or one the
-        rating queue lists. Without the study's release to check against, nothing is added."""
+    def _taken(self) -> Callable[[str], str]:
+        """Says why a session is never added, or nothing when it may be: it is one of the
+        study's release or one the rating queue lists, or its content is a study session's.
+        Without the study's release to check against, nothing is added."""
+        release = self._sessions()
         if self._study is None:
-            study = self._ask(self._study_of, self._main)
-            self._study = frozenset(_bare(session_id) for session_id in study)
-        taken = self._study | {_bare(session_id) for session_id in tool_rows()}
-        return lambda session_id: _bare(session_id) in taken
+            ids, hashes = self._ask(self._study_of, self._main)
+            self._study = (
+                frozenset(_bare(session_id) for session_id in ids),
+                frozenset(found for found in hashes if found),
+            )
+        ids, hashes = self._study
+        ids = ids | {_bare(session_id) for session_id in tool_rows()}
+        # A study session's content as this release holds it, too: its hash can differ from
+        # the one in the study's release.
+        hashes = hashes | {found for s, found in release.items() if found and _bare(s) in ids}
+
+        def why(session_id: str) -> str:
+            if _bare(session_id) in ids:
+                return IN_THE_STUDY
+            return A_STUDY_SESSION_AGAIN if release.get(session_id) in hashes else ""
+
+        return why
 
     def _convert_and_list(
         self, session_ids: Sequence[str], how: str
