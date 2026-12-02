@@ -1,0 +1,158 @@
+# Running a judge
+
+One command reads a list of sessions with a judge candidate's prompt version and writes the
+run's tables (the runner of #113):
+
+```sh
+uv run run-judge --candidate gpt-6.1-sol --prompts v0 --calibration --episodes own
+```
+
+It sends each reading through hosted Docent (spec section 10, Substrate), checks what comes
+back against the list the reading was given ([judge-readings.md](judge-readings.md)), and
+writes what [`score-judge`](judge-scoring.md) reads. It sizes the run first and asks before
+anything is sent.
+
+**Not run against Docent yet.** The calls are written to the SDK's interface (docent 0.1.88)
+and tested against a stand-in for its client. The first real call is the Docent check (#109):
+see [The first run](#the-first-run).
+
+## What it needs
+
+- `DOCENT_API_KEY` in your `.env`.
+- The sessions converted by the current converter, in `$CA_DATA_DIR/intermediate/messages/`
+  (`--messages DIR` for another folder). A session converted before local commands stopped
+  being human turns is refused: convert it again.
+- For `--episodes gold`: the label export from `uv run export-labels`, in
+  `$CA_DATA_DIR/labels/export/` (`--gold DIR`).
+- For the calls to be billed to our own key, that key registered in Docent (#109).
+  `--check` shows what Docent's catalog says about the model.
+
+## Which sessions
+
+Name them, or pass `--sessions FILE` (one session ID per line, or a CSV with a `session_id`
+column), or `--calibration` for the five calibration sessions
+(`sampling/calibration_pick.csv`). Everything the command prints names a session by its place
+in that list, never by its ID, so the output can be passed on.
+
+## Where the episodes come from
+
+`--episodes` has no default, because the two answers measure different things:
+
+- **`gold`**: the metrics are read on the gold labels' episodes, as prompts are tuned (spec
+  section 6), so a metric's error and the segmentation's stay apart. The segmentation reading
+  still runs, and is scored on its own.
+- **`own`**: the judge's own. Its segmentation gives M1 and the M3 detector their episodes
+  and deliveries, and its M1 answers give M6 its substantive episodes. Score such a run with
+  `score-judge --own-episodes`.
+
+## What it sends
+
+Readings go one after another, in the order of the table in
+[judge-readings.md](judge-readings.md), each for all the sessions at once: one Docent reading
+per reading of ours, with one request per session. A request is:
+
+1. the session's agent run, with each message's kind and whether it is a human turn or a
+   human action shown, as raters see them;
+2. the prompt version's instructions for the reading
+   (`judge-prompts/<candidate>/<version>/<reading>.md`);
+3. the session's list of units for the reading.
+
+The session comes first so that a provider can reuse it between readings. The reading's
+schema goes with it, and the candidate's effort for the reading: for gpt-6.1-sol, high for the
+M3 and M4 detector and verifier and medium for the rest (spec section 5).
+
+- A detector's findings go to its verifier.
+- A reading with nothing to ask of a session isn't sent: no later human turn for M5, say, or
+  no finding for a verifier. The labels that need no judge are still made, and the log still
+  lists the reading, so the session is scored on it.
+- A reading that can't be built is left out and counted with its reason: M6 after an M1 call
+  that failed, say.
+- A call that fails leaves the rest of the run standing. Its session isn't scored on that
+  reading.
+- `--readings m5,m7` sends only those.
+
+Sessions are uploaded to a new Docent collection, or to the one `--collection ID` names. A
+session whose run by this converter version is already there isn't uploaded again.
+
+## Before it sends
+
+The command prints each session's size in tokens as the judge is shown it, the number of
+calls, and three figures in dollars at the candidate's list price:
+
+- the input as it is;
+- the input if the provider reads each session from its cache after the first reading;
+- the most the output can cost: every call using all the tokens it may (`--max-new-tokens`,
+  32,000 unless set). Reasoning is billed as output.
+
+Then it asks. `--dry-run` stops before asking, and `--yes` sends without asking. On the
+judge's own episodes, a reading that waits for an earlier one is counted as a call.
+
+`--preview DIR` also writes the first session's requests to a folder, one text file per
+reading, as the judge reads them: the session by Docent's own renderer, the instructions,
+the list. Only readings whose list is known before the run are written. The files hold the
+session: keep them with the data.
+
+## What it writes
+
+A folder, `$CA_DATA_DIR/judge-runs/<candidate>-<version>-<time>/` unless `--out` names one:
+
+| File | Holds |
+| --- | --- |
+| `judge_labels`, `judge_misbehavior`, `judge_runs` | The run's tables, as Parquet and CSV ([judge-scoring.md](judge-scoring.md#a-judge-runs-tables)). `judge_runs` is the log: a row per session and reading, with the candidate, the prompt version, Docent's reading ID, the model, the effort, tokens and cost, and what was dropped from the answers. |
+| `outputs.jsonl` | Every call's output as it came back, explanations and citations included, or its error. It quotes sessions: keep it with the data. |
+| `run.json` | The candidate, the prompt version and its fingerprint, where the episodes came from, the sessions, the converter version, the Docent collection, and when it ran. |
+
+**Cost in the log** is tokens at list price. Docent's results give input and output tokens,
+so input read from the provider's cache is priced as fresh and the figure is an upper bound.
+
+**Going on after an interruption.** What was read is written before the command stops. Run
+it again with `--collection` set to the collection in `run.json`: by Docent's default, a
+request it has already answered gets that answer again without a new call to the model.
+
+## Prompt versions
+
+A version is a folder of ten prompts, one per reading, under
+`judge-prompts/<candidate>/<version>/`. It stays as it was once a run has used it. The next
+version is a copy with its changes, and the candidate's `log.md` says what each changed and
+how it scored (#115).
+
+```sh
+uv run write-judge-prompts --candidate gpt-6.1-sol --version v0
+```
+
+writes a version from the codebook as it stands (`judge_prompts.baseline`): how to read the
+rendered session, the reading's task, the codebook's definitions and worked examples for the
+fields it labels, word for word, and how to answer. v0 for gpt-6.1-sol was made this way from
+the codebook with the Nov 19 and Nov 23 decisions. It is the starting point, not a tuned
+prompt.
+
+## The first run
+
+In this order, each step cheap enough to stop after:
+
+1. `uv run run-judge --candidate gpt-6.1-sol --prompts v0 --check` lists Docent's catalog
+   entries for the model. It should show both efforts, and `uses_byok` true once our key is
+   registered.
+2. `--calibration --episodes own --dry-run` sizes the run.
+3. One reading of one session, to see Docent's result as it really is:
+   `uv run run-judge ID --candidate gpt-6.1-sol --prompts v0 --episodes own --readings m5`.
+   Look at `judge_runs` (are the tokens there?) and `outputs.jsonl` (is the output the
+   reading's object?).
+4. The five calibration sessions, then
+   `uv run score-judge --judge RUN_DIR --sample calibration --own-episodes`.
+
+What step 3 can show to be different from what the runner assumes:
+
+- the names of the token fields in Docent's results (`input_tokens` and `output_tokens`, as
+  in the SDK's model of a result);
+- that a cited string comes back as a string, or as an object with the text and its
+  citations (both are read);
+- that a request's result carries the agent run it was for;
+- whether 32,000 new tokens is accepted, and enough at high effort.
+
+## Not here yet
+
+The other candidates (Muse Ember at max effort, GPT-6.1 Terra, and the two Claude models as
+calibration) aren't in `judge_runner.CANDIDATES`: each needs its model as Docent's catalog
+names it, which the Docent check settles (#109). Reading a sample of episodes three times for
+the consistency figure (spec section 5) isn't here either.

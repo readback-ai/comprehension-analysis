@@ -72,6 +72,8 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
 | `uv run cluster-split` | Rebuild the cluster split (`sampling/cluster_split.csv`) from the pinned release and the committed seed, and print its report |
 | `uv run calibration-shortlist --sessions … --transcripts …` | Redraw the calibration shortlist (`sampling/calibration_shortlist.csv` and its note) from the pinned release and the Transluce export |
 | `uv run pilot-draw` | Check the calibration pick against the converter's frame, then draw the pilot sample's other 45 sessions (`sampling/pilot_sample.csv` and its note, with inclusion probabilities) |
+| `uv run run-judge --candidate NAME --prompts VERSION ... --episodes gold\|own` | Read sessions with a judge candidate's prompt version through Docent and write the run's tables; it sizes the run and asks first, and `--dry-run` stops there ([docs/judge-runner.md](docs/judge-runner.md)) |
+| `uv run write-judge-prompts --candidate NAME --version v0` | Write a prompt version for a judge candidate from the codebook as it stands (`judge-prompts/`) |
 | `uv run score-judge --judge RUN_DIR` | Score a judge run's labels against the gold labels from `uv run export-labels`: segmentation, each metric's kappa, the weighted kappa and cost per session ([docs/judge-scoring.md](docs/judge-scoring.md)) |
 | `uv add <package>` | Add a dependency (updates `pyproject.toml` and `uv.lock`; commit both) |
 
@@ -84,8 +86,10 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
 | `tests/` | Tests |
 | `sampling/cluster_split.csv` | The cluster split: hashed cluster IDs and their side (pilot or full) |
 | `sampling/calibration_shortlist.csv` | Candidates for the 5 calibration sessions, with the note beside it |
+| `judge-prompts/` | Each judge candidate's prompt versions, one prompt per reading, and its version log |
 | `$CA_DATA_DIR/swe-chat/f66cca95/` | Downloaded SWE-chat files |
 | `$CA_DATA_DIR/transluce/` | Transluce exports |
+| `$CA_DATA_DIR/judge-runs/` | Judge runs: a folder per run with its tables, raw outputs and record ([docs/judge-runner.md](docs/judge-runner.md)) |
 | `$CA_DATA_DIR/intermediate/` | Converter output: `messages/` and `sessions/`, one file per session each, and `manifest.parquet`; [docs/intermediate-format.md](docs/intermediate-format.md) describes them |
 
 Nothing from SWE-chat, Transluce or Docent is committed: data stays in `CA_DATA_DIR`, and
