@@ -125,6 +125,23 @@ def _bare(session_id: str) -> str:
     return DATED.sub("", session_id)
 
 
+def ask(source: Callable, settings: Settings):
+    """What a source says of a release, or why it couldn't be asked."""
+    if not settings.hf_token:
+        raise PoolError(
+            "the release is read from Hugging Face: add a line HF_TOKEN=... to your .env,"
+            " from an account that has accepted the dataset's terms"
+        )
+    try:
+        return source(settings)
+    except Exception as error:  # whatever the download raises: the page says what to check
+        raise PoolError(
+            f"the release couldn't be read from Hugging Face ({type(error).__name__}):"
+            " check the connection, and that the HF_TOKEN in your .env is from an account"
+            " that has accepted the dataset's terms"
+        ) from error
+
+
 # What the releases hold. These ask Hugging Face, with the token in `.env`, and keep what
 # they download in the data folder.
 
@@ -392,7 +409,7 @@ class Pool:
                     named = [line]
                 elif CHECKPOINT_ID.match(line):
                     if checkpoints is None:
-                        checkpoints = self._ask(self._checkpoints_of, self.settings)
+                        checkpoints = ask(self._checkpoints_of, self.settings)
                     named = [s for s in checkpoints.get(line.lower(), []) if s in release]
                     if not named:
                         said.append((place, "no checkpoint of the release has this ID"))
@@ -445,26 +462,10 @@ class Pool:
         finally:
             self._busy.release()
 
-    def _ask(self, source: Callable, settings: Settings):
-        """What a source says of a release, or why it couldn't be asked."""
-        if not settings.hf_token:
-            raise PoolError(
-                "the release is read from Hugging Face: add a line HF_TOKEN=... to your .env,"
-                " from an account that has accepted the dataset's terms"
-            )
-        try:
-            return source(settings)
-        except Exception as error:  # whatever the download raises: the page says what to check
-            raise PoolError(
-                f"the release couldn't be read from Hugging Face ({type(error).__name__}):"
-                " check the connection, and that the HF_TOKEN in your .env is from an account"
-                " that has accepted the dataset's terms"
-            ) from error
-
     def _sessions(self) -> list[str]:
         """The release's sessions. A release is fixed, so it is asked once."""
         if self._release is None:
-            self._release = dict(self._ask(self._release_of, self.settings))
+            self._release = dict(ask(self._release_of, self.settings))
         return self._release
 
     def _taken(self) -> Callable[[str], str]:
@@ -473,7 +474,7 @@ class Pool:
         Without the study's release to check against, nothing is added."""
         release = self._sessions()
         if self._study is None:
-            ids, hashes = self._ask(self._study_of, self._main)
+            ids, hashes = ask(self._study_of, self._main)
             self._study = (
                 frozenset(_bare(session_id) for session_id in ids),
                 frozenset(found for found in hashes if found),

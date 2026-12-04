@@ -2,8 +2,8 @@
 
 `run-judge` and `score-judge` in a browser: start a judge run from a form, watch it, and read
 what the judge said for each session, with its score against the raters when the label export
-is on the machine. A run reads the calibration sessions, or [new sessions](#new-sessions) from
-a newer SWE-chat release.
+is on the machine. A run reads the calibration sessions, [new sessions](#new-sessions) from a
+newer SWE-chat release, or sessions you bring in yourself, [as a file](#sessions-from-a-file).
 
 ```sh
 uv run judge-ui
@@ -31,8 +31,9 @@ The first page checks each of these and says how to get what is missing:
 ## Starting a run
 
 **Start a run** asks for the judge and prompt version, which sessions (calibration sessions,
-or new sessions, not both in one run), where the episodes come from, which readings (all ten
-unless changed), and the Docent collection: a new one, or an earlier run's. No session is
+new sessions, or sessions you brought in: one kind in a run), where the episodes come from,
+which readings (all ten unless changed), and the Docent collection: a new one, or an earlier
+run's. No session is
 ticked to begin with: which ones a run reads, and pays for, is yours to say. The judge is any
 candidate with a prompt version ([judge-runner.md](judge-runner.md#the-candidates)); the
 form says which are calibration only or a trial, and the cost is worked out at that
@@ -140,7 +141,53 @@ data folder: the release's tables, the transcripts, the converted sessions, and 
 (`new-sessions.json`). Their runs are kept with the other runs, and each run's `run.json`
 says which release its sessions are from.
 
-A file to upload, for a session that isn't in a SWE-chat release, isn't offered yet.
+**read**, beside a listed session, opens it as the rater tool shows a session, before any
+judge has read it.
+
+## Sessions from a file
+
+The same page has a second list, for sessions that are in no SWE-chat release. **Bring in a
+file** takes a Claude Code log from your own machine. Claude Code writes one `.jsonl` file a
+session under `~/.claude/projects/`, in a folder named for the project. Up to 20 files at a
+time, each up to 200 MB.
+
+A page names one by its number on the list: Uploaded session 3. The list shows the name of the
+file each came from, which no other page does.
+
+### What holds for every one of them
+
+**It stays on this machine until you say it may be sent.** A run goes through Docent, which
+keeps a copy of each session it reads, and on to the model provider. So a session brought in
+is listed as kept on this machine, and no run can read it, until you tick it and choose **They
+may be sent**, which takes ticking that the sessions are yours to send, or public under a
+license that allows it. **Keep them on this machine** takes that back for runs to come.
+
+The PI's rule for people's own sessions is that raw and converted sessions are never uploaded
+to Docent (#134). Leave those unmarked. They can still be read on the page. A run that goes
+straight to the model, without Docent, isn't built.
+
+**It is never one of the study's sessions.** A log is left out when the session it holds is in
+the study's release or the rating queue: a rater may be asked to label it, and mustn't find
+the judge's labels on it here. A log carries the agent's own ID for its session, which is what
+SWE-chat's session IDs are made of, with or without a day in front. The check needs the
+study's table of sessions, read with the `HF_TOKEN` in your `.env` the first time: without it
+nothing is brought in. If the rating queue comes to list a session later, it is treated as a
+queue session from then on.
+
+**Nothing is redacted, and none of it is study data.** What the file holds is what is kept, and
+what is sent if you allow it. Collecting sessions for the study is #31, and waits on the PI's
+ethics review, a license filter, redaction on the way in and a pinned, archived snapshot. This
+page does none of that.
+
+Also left out: a file that isn't a Claude Code log (another agent's log, or anything else),
+and a session outside the study population.
+
+**Remove from this machine** deletes a session's log and its conversion for good. A run already
+made keeps its labels, and Docent keeps what it was sent.
+
+These sessions are kept apart from everything else, under `own-sessions/` in the data folder:
+each log as it came (`logs/`), its conversion, and the list (`own-sessions.json`). A run's
+`run.json` gives `own-sessions` as their release.
 
 ## Who sees the judge's labels
 
@@ -156,6 +203,8 @@ mustn't see another rater's.
 - New sessions are open to everyone at the pages: the study samples from its own release, so
   no rater is asked to label them. If the rating queue ever comes to list one, it is treated
   as a queue session from then on.
+- So are sessions brought in from a file, by the same reasoning and with the same exception.
+  One that holds a session of the study isn't listed in the first place.
 - A run on other sessions, made with `run-judge`, is listed with its cost, but its labels,
   reasons, score and the link to its Docent collection are hidden. So are its progress, its
   cost by reading and what wasn't sent: a verifier that was sent says its detector found
@@ -174,9 +223,11 @@ signed in and what they have finished.
 place of its own (`judge_ui/place.py`), which says who is at a page and which sessions'
 labels they may see, where the runs are kept, how a run is started, and what one may cost.
 `Place` itself is your own machine, as above. A place's `pool` is its list of new sessions
-(`judge_ui/pool.py`), or `None` where there are none. Its `session_rows` hands back a
-session's converted messages, for the words beside the labels: a place that keeps them
-somewhere else reads them from there.
+(`judge_ui/pool.py`), or `None` where there are none. Its `own` is its list of sessions
+brought in (`judge_ui/own.py`): `None` unless the app gives one, since a hosted app would
+first have to say whose each session is. Its `session_rows` hands back a session's converted
+messages, for the words beside the labels: a place that keeps them somewhere else reads them
+from there.
 
 The app this is for is the hosted rater tool, which knows who is signed in and what they have
 finished. Its place, and what it needs in AWS, come with the tool's hosting (#107).

@@ -7,7 +7,8 @@ app that hosts the pages gives `add_judge_routes` a place of its own, which says
 in and starts runs somewhere that can hold a key.
 
 A place may also hold new sessions (pool.py): sessions outside the study's release, which a
-run can read like the calibration sessions.
+run can read like the calibration sessions; and sessions brought in from outside SWE-chat
+(own.py): a log uploaded as a file.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from comprehension_analysis.judge_runner import (
 )
 from comprehension_analysis.judge_scoring import read_table
 from comprehension_analysis.judge_ui import pages
+from comprehension_analysis.judge_ui.own import OwnSessions
 from comprehension_analysis.judge_ui.pool import Pool, readable, run_converter
 from comprehension_analysis.judge_ui.runs import Job, Jobs, calibration_ids, calibration_rows
 
@@ -153,12 +155,14 @@ class Place:
         jobs: Jobs | None = None,
         convert: Callable[[Sequence[str]], tuple[bool, str]] | None = run_converter,
         pool: Pool | None = None,
+        own: OwnSessions | None = None,
     ) -> None:
         self.settings = settings
         self.max_usd = max_usd
         self.jobs = jobs or Jobs()
         self.convert = convert  # converts the calibration sessions; None: not from here
         self.pool = pool  # the new sessions a run can read here; None: there are none
+        self.own = own  # the sessions brought in here; None: none are
         self._token = token or secrets.token_urlsafe(16)
         self._viewer = local_viewer(all_sessions)
 
@@ -181,9 +185,10 @@ class Place:
 
     def session_rows(self, session_id: str) -> pd.DataFrame | None:
         """A session's converted messages, for the words a run's page shows beside the
-        judge's labels: one of the study's sessions, or a new one. None when it isn't
-        converted here."""
-        folders = [self.messages, *([self.pool.messages] if self.pool is not None else [])]
+        judge's labels: one of the study's sessions, a new one, or one brought in. None when
+        it isn't converted here."""
+        folders = [self.messages]
+        folders += [kept.messages for kept in (self.pool, self.own) if kept is not None]
         for folder in folders:
             path = folder / f"{session_id}.parquet"
             try:

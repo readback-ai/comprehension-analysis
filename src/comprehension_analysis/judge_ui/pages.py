@@ -65,7 +65,7 @@ textarea { font: inherit; width: 100%; max-width: 560px; box-sizing: border-box;
 td label.pick { margin: 0; white-space: nowrap; }
 .explained { margin: 6px 0 10px; }
 main.judge table { margin: 6px 0 14px; }
-main.judge h3 { scroll-margin-top: 12px; }
+main.judge h3, main.judge h2 { scroll-margin-top: 12px; }
 /* A label's row, then the words it is about and the judge's reasons. */
 tr.unit.context td { border-bottom: 0; padding-bottom: 2px; }
 tr.about td { padding-top: 0; padding-bottom: 10px; }
@@ -323,12 +323,29 @@ def new_page(site: Site, choices: Mapping, problem: str = "") -> str:
             f"<div class=sub>New sessions</div>{picks}"
             f"<p class=note>{escape(choices['new_note'])}</p>"
         )
+    own = ""
+    if choices.get("own") is not None:  # the place has a list of sessions brought in
+        picks = "".join(
+            _pick("own", str(number), text, "checkbox", number in picked["own"], off)
+            for number, text, off in choices["own"]
+        )
+        if not picks:
+            picks = (
+                "<p class=note>None brought in yet:"
+                f' <a href="{site.prefix}/sessions#own">bring some in</a>.</p>'
+            )
+        if not new:
+            sessions = f"<div class=sub>From the study: calibration</div>{sessions}"
+        own = (
+            f"<div class=sub>{escape(choices['own_title'])}</div>{picks}"
+            f"<p class=note>{escape(choices['own_note'])}</p>"
+        )
     content = (
         f"{message(problem, 'bad')}"
         f'<form method=get action="{site.prefix}/cost">'
         "<div class=field><label for=judge>Judge and prompt version</label>"
         f"<select id=judge name=judge>{judges}</select></div>"
-        f"<fieldset><legend>Sessions</legend>{sessions}{locked}{new}</fieldset>"
+        f"<fieldset><legend>Sessions</legend>{sessions}{locked}{new}{own}</fieldset>"
         "<fieldset><legend>Episodes</legend>"
         f"{episodes}<p class=note>The judge's own: it finds the deliveries itself, then reads"
         " the metrics on what it found. The raters': it reads the metrics on the deliveries the"
@@ -588,11 +605,12 @@ def session_section(session: Mapping) -> str:
 
 
 def session_page(site: Site, view: Mapping) -> str:
-    """A run's session in full: the rater tool's view of it, with what the run's judge
-    said under the message it said it about. `view` holds the session's `rows`, what the
-    judge put `on` a message (name, value) and `why` (reading, what it said, its words), by
-    the message's reference."""
-    on, why = view["on"], view["why"]
+    """A session in full: the rater tool's view of it. For a run's session, what the run's
+    judge said is under the message it said it about: `view` holds what the judge put `on` a
+    message (name, value) and `why` (reading, what it said, its words), by the message's
+    reference. `view` also holds the session's `rows`, the page's `title`, the way `back`
+    and what `about` the session to say at the top."""
+    on, why = view.get("on"), view.get("why")
 
     def link(number: str) -> str:
         return f"#main-{number}"
@@ -615,20 +633,13 @@ def session_page(site: Site, view: Mapping) -> str:
     marks = " ".join(
         f"{escape(what)}: "
         + " ".join(f'<a class=ref href="#{escape(to)}">{escape(at)}</a>' for at, to in found)
-        for what, found in view["marks"]
+        for what, found in view.get("marks") or []
     )
-    title = f"{view['name']}: what the judge said"
-    labeled = (
-        "A box marked <b>Judge</b> under a message holds what the judge said about it."
-        if view["labeled"]
-        else "The run hasn't labeled this session yet."
-    )
+    back, words = view["back"]
     header = (
-        bar(title, site)
-        + f'<header><div class=head><a href="{escape(view["back"])}">Back to {escape(view["run"])}'
-        f"</a> · {escape(view['judge'])}, on {escape(view['episodes'])} episodes ·"
-        f" {escape(view['summary'])}. {labeled} This page quotes the session: keep it with the"
-        " data.</div>"
+        bar(view["title"], site)
+        + f'<header><div class=head><a href="{escape(back)}">{escape(words)}</a> ·'
+        f" {escape(view['about'])} This page quotes the session: keep it with the data.</div>"
         + (f"<div class=marks>{marks}</div>" if marks else "")
         + f"{legend()}</header>"
     )
@@ -636,11 +647,11 @@ def session_page(site: Site, view: Mapping) -> str:
         "",
         view["rows"],
         Proposal([], []),
-        controls=under,
+        controls=under if on is not None else None,
         header=header,
         part_url=view["part_url"],
     )
-    return document(title, body, LAZY_SCRIPT)
+    return document(view["title"], body, LAZY_SCRIPT)
 
 
 def run_page(site: Site, run: Mapping, token: str) -> str:
@@ -750,7 +761,7 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
 # New sessions
 
 
-def pool_page(site: Site, pool: Mapping, token: str) -> str:
+def _pool_part(site: Site, pool: Mapping, token: str) -> str:
     """The new sessions: the list, each by its number, and the ways to add to it. `pool`
     also holds `result`, what an addition just did, and `problem`, why one wasn't made."""
     result = ""
@@ -772,7 +783,8 @@ def pool_page(site: Site, pool: Mapping, token: str) -> str:
         cost = usd(entry["cost_usd"]) if entry["cost_usd"] is not None else ""
         rows.append(
             f"<tr><td><label class=pick><input type=checkbox name=new"
-            f' value="{entry["number"]}"{off}> New session {entry["number"]}</label>{why}</td>'
+            f' value="{entry["number"]}"{off}> New session {entry["number"]}</label>{why}'
+            f' <a class=note href="{site.prefix}/sessions/new/{entry["number"]}">read</a></td>'
             f"<td>{escape(entry['month'])}</td>"
             f"<td class=num>{entry['messages']:,}</td><td class=num>{entry['human_turns']:,}</td>"
             f"<td class=num>{tokens}</td><td class=num>{cost}</td>"
@@ -803,7 +815,7 @@ def pool_page(site: Site, pool: Mapping, token: str) -> str:
     add = ""
     if pool["can_add"]:
         add = (
-            "<h2>Add sessions</h2>"
+            "<h3>Add sessions</h3>"
             f'<form method=post action="{site.prefix}/sessions/draw">{_token(token)}'
             "<div class=field><label for=count>Draw at random</label>"
             f"<input id=count type=number name=count min=1 max={pool['most_drawn']} value=5>"
@@ -827,9 +839,157 @@ def pool_page(site: Site, pool: Mapping, token: str) -> str:
         " release doesn't hold. No rater is asked to label them, so the judge's labels on them"
         " are shown to everyone here. A page names one by its number on this list, never by"
         f" its ID. {escape(pool['where'])}</p>"
-        f"<h2>On the list</h2>{listed}{add}"
+        f"<h3>On the list</h3>{listed}{add}"
     )
-    return page("New sessions", content, site)
+    return f"<h2 id=release>From a newer SWE-chat release</h2>{content}"
+
+
+# Uploading sends each chosen file as it is, one at a time, and then shows the list again
+# with what happened to each. The file names stay in the browser.
+UPLOAD_SCRIPT = """
+(() => {
+  const form = document.getElementById('upload');
+  if (!form) return;
+  const card = document.getElementById('upload-said');
+  const show = lines => {
+    card.querySelector('ul').replaceChildren(...lines.map(text => {
+      const line = document.createElement('li'); line.textContent = text; return line;
+    }));
+    card.hidden = !lines.length;
+    if (lines.length) card.scrollIntoView({block: 'nearest'});
+  };
+  try {
+    const kept = sessionStorage.getItem('own-said');
+    if (kept) { show(JSON.parse(kept)); sessionStorage.removeItem('own-said'); }
+  } catch (error) {}
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const files = [...form.querySelector('input[type=file]').files];
+    const most = Number(form.dataset.most);
+    if (!files.length) { show(['Choose at least one file.']); return; }
+    if (files.length > most) { show(['At most ' + most + ' files at a time.']); return; }
+    const send = form.querySelector('input[name=send]').checked ? '1' : '';
+    form.querySelector('button').disabled = true;
+    const lines = [];
+    for (const [place, file] of files.entries()) {
+      show([...lines, 'File ' + (place + 1) + ' of ' + files.length + ': bringing it in…']);
+      let what;
+      try {
+        const reply = await fetch(
+          form.action + '?name=' + encodeURIComponent(file.name) + '&send=' + send,
+          {method: 'POST', body: file, headers: {
+            'X-Judge-Token': form.dataset.token, 'Content-Type': 'application/octet-stream'}});
+        what = (await reply.json()).what || 'refused (' + reply.status + ')';
+      } catch (error) { what = 'it could not be sent to the page'; }
+      lines.push(file.name + ': ' + what + '.');
+    }
+    try { sessionStorage.setItem('own-said', JSON.stringify(lines)); } catch (error) {}
+    location.replace(form.dataset.back + '?at=' + Date.now() + '#own');
+  });
+})();
+"""
+
+SENDING = (
+    "A run uploads the sessions it reads to Docent, which keeps a copy, and sends them on to"
+    " the model provider. So a session brought in is kept on this machine, and no run can"
+    " read it, until it is marked as one that may be sent. Mark only a session that is yours"
+    " to send, or that is public under a license that allows it. The PI's rule for people's"
+    " own sessions is that they never go to Docent (#134): leave those unmarked. Nothing is"
+    " redacted on the way in, and these are not study data: collecting sessions for the study"
+    " waits on the PI's review (#31)."
+)
+OWN_TITLE = "From a file of your own"
+
+
+def _own_part(site: Site, own: Mapping, token: str) -> str:
+    """The sessions brought in: the list, and the way to bring more: a file. `own` also
+    holds `result` (what was just done) and `problem` (why something wasn't)."""
+    notice = message(own.get("problem") or "", "bad")
+    if own.get("result"):
+        done = own["result"]
+        notes = "".join(f"<li>{escape(note)}</li>" for note in done["notes"])
+        notice += f"<div class=card><b>{escape(done['said'])}</b><ul>{notes}</ul></div>"
+    rows = []
+    for entry in own["entries"]:
+        why = f" <span class=note>({escape(entry['why'])})</span>" if entry["why"] else ""
+        tokens = f"{entry['tokens']:,}" if entry["tokens"] else ""
+        cost = usd(entry["cost_usd"]) if entry["cost_usd"] is not None else ""
+        rows.append(
+            f"<tr><td><label class=pick><input type=checkbox name=own"
+            f' value="{entry["number"]}"> {escape(entry["name"])}</label>{why}'
+            f' <a class=note href="{site.prefix}/sessions/own/{entry["number"]}">read</a></td>'
+            f"<td>{escape(entry['from'])}</td><td>{escape(entry['month'])}</td>"
+            f"<td class=num>{entry['messages']:,}</td><td class=num>{entry['human_turns']:,}</td>"
+            f"<td class=num>{tokens}</td><td class=num>{cost}</td>"
+            f"<td>{escape(entry['sending'])}</td><td>{escape(entry['added'])}</td></tr>"
+        )
+    if rows:
+        listed = (
+            f'<form method=post action="{site.prefix}/sessions/own#own">{_token(token)}'
+            "<table class=wide><thead><tr><th>Session</th><th>From</th><th>Started</th>"
+            "<th class=num>Messages</th><th class=num>Human turns</th>"
+            '<th class=num title="As the judge is shown it">Tokens</th>'
+            f'<th class=num title="The input of all ten readings by {escape(own["judge"])},'
+            ' at list price. The cost page works it out exactly.">All ten readings, about</th>'
+            f"<th>Sending</th><th>Added</th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
+            "<p><button class=go name=do value=run>Start a run on the ticked ones</button></p>"
+            "<p><label class=pick><input type=checkbox name=mine> The ticked ones are mine to"
+            " send, or public under a license that allows it, and none is a session that"
+            " must stay off Docent.</label>"
+            "<button class=plain name=do value=allow>They may be sent</button>"
+            " <button class=plain name=do value=keep>Keep them on this machine</button></p>"
+            "<p><label class=pick><input type=checkbox name=sure> Remove the ticked ones for"
+            " good: the log and its conversion. A run already made keeps its labels, and"
+            " Docent keeps what it was sent.</label>"
+            "<button class=plain name=do value=remove>Remove from this machine</button></p>"
+            "</form>"
+        )
+    else:
+        listed = "<p class=note>None yet.</p>"
+    add = ""
+    if own["can_add"]:
+        add = (
+            "<h3>Bring in a file</h3>"
+            f'<form id=upload action="{site.prefix}/sessions/upload"'
+            f' data-token="{escape(token)}" data-back="{site.prefix}/sessions"'
+            f' data-most="{own["most_files"]}">'
+            '<div class=field><input type=file multiple accept=".jsonl,.json,.txt,.log"></div>'
+            "<label class=pick><input type=checkbox name=send> These may be sent to Docent and"
+            " the model provider: they are mine to send.</label>"
+            "<p><button class=plain>Bring in and convert</button></p>"
+            "<p class=note>A Claude Code log: the .jsonl file Claude Code writes for each"
+            " session, under ~/.claude/projects/, in a folder named for the project. In the"
+            " Mac's file window, Cmd+Shift+G takes a typed path and Cmd+Shift+. shows hidden"
+            f" folders. Up to {own['most_files']} files at a time, each up to"
+            f" {own['most_mb']} MB. A file that isn't a Claude Code log, or holds a session of"
+            " the study, is left out.</p></form>"
+        )
+    return (
+        f"<h2 id=own>{escape(own['title'])}</h2>"
+        f"{notice}<div class=card id=upload-said hidden><b>Files brought in</b><ul></ul></div>"
+        "<p>Sessions that are in no SWE-chat release: a Claude Code log from your own"
+        " machine. No rater is asked to label them, so the judge's labels on them are"
+        " shown to everyone here. A page names one by its number on this list."
+        f" {escape(own['where'])}</p>"
+        f'<div class="card warn"><b>Kept on this machine until you say otherwise.</b>'
+        f" {escape(SENDING)}</div>"
+        f"<h3>On the list</h3>{listed}{add}"
+    )
+
+
+def pool_page(site: Site, pool: Mapping | None, token: str, own: Mapping | None = None) -> str:
+    """The sessions a run can read beside the study's: the new ones of a newer SWE-chat
+    release (`pool`) and the ones brought in from a file (`own`), each where
+    the place has them."""
+    content = (_pool_part(site, pool, token) if pool is not None else "") + (
+        _own_part(site, own, token) if own is not None else ""
+    )
+    if pool is not None and own is not None:
+        content = (
+            '<p class=note>On this page: <a href="#release">From a newer SWE-chat release</a>'
+            f' · <a href="#own">{escape(own["title"])}</a></p>' + content
+        )
+    return page("New sessions", content, site, UPLOAD_SCRIPT if own is not None else "")
 
 
 # Docent's catalog, and converting

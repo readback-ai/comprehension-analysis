@@ -1016,12 +1016,16 @@ def test_listed_sessions_a_run_cant_read_are_converted_again_from_the_list(setti
 
 def test_without_a_newer_release_there_are_no_new_sessions(settings):
     for release in (None, SWE_CHAT_REVISION):
-        client, _ = _client(settings, new_release=release)
+        client, _ = _client(settings, new_release=release, own=False)
         form = _text(client.get("/new"))
         assert "New sessions" not in form and "From the study" not in form
         assert client.get("/sessions").status_code == 404
         refused = client.post("/sessions/draw", data={"token": TOKEN, "count": "1"})
         assert refused.status_code == 404
+        # The page is still there for sessions brought in (test_judge_own.py), without a draw.
+        client, _ = _client(settings, new_release=release)
+        assert "From a newer SWE-chat release" not in _text(client.get("/sessions"))
+        assert client.post("/sessions/draw", data={"token": TOKEN, "count": "1"}).status_code == 404
 
 
 def test_the_converter_is_pointed_at_the_new_sessions_release_and_folder(
