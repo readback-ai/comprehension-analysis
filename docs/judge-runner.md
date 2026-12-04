@@ -81,6 +81,20 @@ M3 and M4 detector and verifier and medium for the rest (spec section 5).
 Sessions are uploaded to a new Docent collection, or to the one `--collection ID` names. A
 session whose run by this converter version is already there isn't uploaded again.
 
+### When a reading fails
+
+A call that fails is recorded with its error: Docent's or the provider's one line, cut to
+200 characters, since more can quote the session.
+
+Docent fails a reading as a whole when every result in it failed, which with one session is
+any failed call. Its SDK then raises an error that says how many results failed and not why.
+The runner asks Docent for the reading's results all the same and records each session's own
+error; a result that gives none gets the reading's. It finds the reading by the ID its handle
+holds or, failing that, by the step of the plan the error names. Where neither gives one, the
+error is recorded as it was raised: `the reading wasn't completed: ...`, with the plan's ID.
+The plan's page in Docent (`<the collection's page>/analysis-plan/<plan ID>`) shows each
+result.
+
 ## Before it sends
 
 The command prints each session's size in tokens as the judge is shown it, the number of
@@ -170,6 +184,31 @@ all ten readings of that session):
   input in tokens, so the "at most" figure for output is far above what a run costs.
 - With our key saved under the calling account, Docent's Usage page listed the spend under
   that key and the free allowance stayed untouched.
+
+## What the first run on a session brought in showed
+
+A session brought in from a file ([judge-ui.md](judge-ui.md#sessions-from-a-file)),
+about 358,000 tokens by our count, read by ergo-1.0 on Dec 3, 2026, after a run of the same
+judge on a new session of about 55,000:
+
+- The model counts tokens its own way. A call's input was 474,000 tokens where we count
+  358,000 for the session, and 76,000 where we count 55,000: about 1.3 times, the prompt's
+  few thousand aside. The estimate before sending is by OpenAI's tokenizer, so it was that
+  much low.
+- Its answers are long, since output tokens include reasoning. On the shorter session the
+  segmentation's answer took about 10,600 tokens and the M4 detector's about 22,700, of the
+  32,000 an answer may.
+- On the longer session those two readings failed, each as a whole, and Docent said only
+  that every result had failed. M5, M7 and M2 were answered, in 5,700 to 7,800 tokens each.
+  The five readings that build on the two weren't sent, so the run has no deliveries, no M1,
+  M6, M3 or M4. Why the two failed isn't known: an answer cut off at the cap, one that
+  doesn't parse (OpenRouter doesn't hold this model to the answer's shape) and a time limit
+  are the first to rule out. The runner now asks for each result's own error
+  ([above](#when-a-reading-fails)).
+- OpenRouter picked who served each call: four providers over the two runs, changing from
+  one reading to the next. A session read by such a judge goes to each of them.
+- The five calls took 18 minutes.
+- The log's cost counts answered calls. What the failed ones cost is on the provider's page.
 
 ## The candidates
 

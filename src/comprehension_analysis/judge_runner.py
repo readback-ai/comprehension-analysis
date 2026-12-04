@@ -34,6 +34,7 @@ import csv
 import io
 import json
 import os
+import re
 import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -75,6 +76,12 @@ DETECTOR_OF = {verifier: detector for detector, verifier in VERIFIER_OF.items()}
 MAX_NEW_TOKENS = 32_000
 RUN_ARGUMENT = "run"  # the name a request's session goes by in Docent's result rows
 RUNS_FOLDER = "judge-runs"  # in the data folder: a folder per run
+# How a failed call's error starts when its reading failed as a whole, with no reason of the
+# session's own: what follows is Docent's word on the reading.
+NOT_COMPLETED = "the reading wasn't completed"
+# The plan a reading failed in, as the error Docent's SDK raises names it: "... failed in
+# reading plan <ID>: ...", or "Reading plan <ID> failed: ..." when no one step did.
+PLAN_ID = re.compile(r"(?i)\breading plan ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\b")
 
 
 class RunError(ValueError):
@@ -413,7 +420,7 @@ def run_judge(
         try:
             replies = backend.read(calls)
         except Exception as error:  # one reading that fails doesn't take the others with it
-            replies = [Reply(None, f"the reading wasn't completed: {_brief(error)}")] * len(calls)
+            replies = [Reply(None, f"{NOT_COMPLETED}: {_brief(error)}")] * len(calls)
         if len(replies) != len(calls):
             raise RunError(f"{reading.name}: {len(replies)} replies for {len(calls)} calls")
         for call, reply in zip(calls, replies, strict=True):
@@ -735,20 +742,60 @@ class DocentBackend:
                 "reading": reading.name,
             },
         )
-        self.client.flush(open_in_browser=False, auto_approve=True)
-        reading_id = handle.id
+        failure = None
+        try:
+            self.client.flush(open_in_browser=False, auto_approve=True)
+        except RuntimeError as error:
+            # Docent fails a reading as a whole when every result in it failed, and what its
+            # SDK raises then says how many did, not why: each result says why (the first
+            # run on an uploaded session, Dec 3). So where the reading has an ID, its
+            # results are read all the same.
+            reading_id = self._failed_reading(handle, error)
+            if reading_id is None:
+                raise
+            failure = f"{NOT_COMPLETED}: {_brief(error)}"
+        else:
+            reading_id = handle.id
+        try:
+            results = self.client.get_reading_results(self.collection_id, reading_id)
+        except Exception:
+            if failure is None:
+                raise
+            results = []  # the reading's failure is what there is to say
         by_run: dict[str, dict] = {}
-        for row in self.client.get_reading_results(self.collection_id, reading_id):
+        for row in results:
             argument = (row.get("arguments_dict") or {}).get(RUN_ARGUMENT)
             run_id = argument.get("id") if isinstance(argument, dict) else argument
             by_run.setdefault(str(run_id), row)
         return [
-            self._reply(by_run.get(self.run_ids[call.session_id]), reading_id) for call in calls
+            self._reply(by_run.get(self.run_ids[call.session_id]), reading_id, failure)
+            for call in calls
         ]
 
-    def _reply(self, row: dict | None, reading_id: str) -> Reply:
+    def _failed_reading(self, handle, error: Exception) -> str | None:
+        """The ID of a reading that failed as a whole, where Docent gives it one: the one
+        its handle already holds, or the one its step holds in the plan the error names.
+        The handle's own `id` isn't asked: it waits on the reading again, and raises."""
+        held = getattr(handle, "_reading_id", None)
+        if held:
+            return str(held)
+        plan, alias = PLAN_ID.search(str(error)), getattr(handle, "alias", None)
+        if plan is None or alias is None:
+            return None
+        try:
+            steps = self.client.get_reading_plan(self.collection_id, plan.group(1)).get("steps")
+        except Exception:
+            return None  # the reading's failure stands as it was raised
+        for step in steps if isinstance(steps, list) else []:
+            if isinstance(step, dict) and step.get("alias") == alias and step.get("reading_id"):
+                return str(step["reading_id"])
+        return None
+
+    def _reply(self, row: dict | None, reading_id: str, failure: str | None = None) -> Reply:
+        """A session's result as a reply. `failure` is why the reading failed as a whole,
+        when it did: what a result that gives no reason of its own failed with."""
         if row is None:
-            return Reply(None, "Docent returned no result for this session")
+            return Reply(None, failure or "Docent returned no result for this session")
         record = {column: row.get(column) for column in LOG_COLUMNS if row.get(column) is not None}
         record["reading_id"] = reading_id
         served = record.get("model")
@@ -765,7 +812,7 @@ class DocentBackend:
         )
         output, error = row.get("output"), row.get("error")
         if error or not isinstance(output, dict):
-            return Reply(None, _brief(error) or "no output", record)
+            return Reply(None, _brief(error) or failure or "no output", record)
         return Reply(output, None, record)
 
 

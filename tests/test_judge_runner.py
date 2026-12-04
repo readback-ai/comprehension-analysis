@@ -29,6 +29,7 @@ from comprehension_analysis.judge_runner import (
     CALIBRATION,
     CANDIDATES,
     JUDGE,
+    NOT_COMPLETED,
     TRIAL,
     Call,
     DocentBackend,
@@ -49,6 +50,7 @@ from comprehension_analysis.judge_scoring import JudgeRun, score
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SOL = CANDIDATES["gpt-6.1-sol"]
+ERGO = CANDIDATES["ergo-1.0"]
 DETECTOR_OF = {verifier: detector for detector, verifier in VERIFIER_OF.items()}
 
 
@@ -520,6 +522,91 @@ def test_the_model_docent_names_as_an_object_is_logged_as_provider_and_model():
 
     assert reply.record["model"] == "openai/gpt-6.1-sol"
     assert reply.record["reasoning_effort"] == "medium"
+
+
+def test_a_reading_that_fails_as_a_whole_still_says_why_each_session_failed():
+    """Docent fails a reading when every result in it failed, and its SDK raises with how
+    many did, not why. The results say why (the first run on an uploaded session, Dec 3)."""
+    plan = "06c50ba6-0000-4000-8000-4fa1bae6f245"
+    raised = RuntimeError(
+        f"ergo-1.0 v0 m5 [$1] failed in reading plan {plan}: All 2 reading result(s) failed."
+        f" Open plan: https://docent.example/dashboard/collection-1/analysis-plan/{plan}"
+    )
+
+    def results(read):
+        return [
+            {
+                "arguments_dict": {"run": {"id": "run-a"}},
+                "output": None,
+                "error": {"message": "the answer was cut off at 32000 tokens"},
+                "input_tokens": 900,
+            },
+            # A result that failed with nothing said: the reading's failure is its reason.
+            {"arguments_dict": {"run": {"id": "run-b"}}, "output": None, "error": None},
+        ]
+
+    class Failing(Client):
+        def __init__(self, held=None, steps=None, **kwargs):
+            super().__init__(**kwargs)
+            self.held, self.steps, self.plans = held, steps, []
+
+        def read(self, **kwargs):
+            handle = super().read(**kwargs)
+            handle.alias, handle._reading_id = "1", self.held
+            return handle
+
+        def flush(self, **kwargs):
+            raise raised
+
+        def get_reading_plan(self, collection_id, plan_id):
+            self.plans.append((collection_id, plan_id))
+            if self.steps is None:
+                raise RuntimeError("no plan today")
+            return {"steps": self.steps}
+
+    m5 = READINGS["m5"]
+    calls = [
+        Call(sid, m5, "The instructions.", "The turns.", output_schema(m5), "medium")
+        for sid in "abc"
+    ]
+
+    def replies_of(client):
+        backend = DocentBackend(client, "collection-1", ERGO, "v0")
+        backend.run_ids = {"a": "run-a", "b": "run-b", "c": "run-c"}
+        return backend.read(calls)
+
+    # The handle holds the reading's ID: its results are read.
+    said, quiet, missing = replies_of(Failing(held="reading-9", results=results))
+    assert (said.output, said.error) == (None, "the answer was cut off at 32000 tokens")
+    assert said.record["reading_id"] == "reading-9" and said.record["input_tokens"] == 900
+    assert quiet.output is None and missing.output is None
+    for reply in (quiet, missing):
+        assert reply.error.startswith(f"{NOT_COMPLETED}: ergo-1.0 v0 m5 [$1] failed in reading")
+        assert "All 2 reading result(s) failed" in reply.error
+
+    # It doesn't: the plan the error names says which reading its step was.
+    steps = [{"alias": "0", "reading_id": "other"}, {"alias": "1", "reading_id": "reading-7"}]
+    client = Failing(steps=steps, results=results)
+    said, _, _ = replies_of(client)
+    assert said.error == "the answer was cut off at 32000 tokens"
+    assert said.record["reading_id"] == "reading-7"
+    assert client.plans == [("collection-1", plan)]
+
+    # No ID to be had (the plan can't be read, or lists no reading for the step): the
+    # failure is raised as it was, and the run records it for each session.
+    for client in (Failing(results=results), Failing(steps=[{"alias": "1"}], results=results)):
+        with pytest.raises(RuntimeError, match="All 2 reading result"):
+            replies_of(client)
+    backend = DocentBackend(Failing(results=results), "collection-1", ERGO, "v0")
+    backend.run_ids = {"s": "run-s"}
+    outcome = run_judge({"s": _rows()}, ERGO, "v0", backend, readings=["m5"])
+    ((number, reading, error),) = outcome.failed
+    assert (number, reading) == (1, "m5") and error.startswith(f"{NOT_COMPLETED}: ergo-1.0 v0 m5")
+
+    # Results that can't be read after the failure leave the failure as each one's reason.
+    client = Failing(held="reading-9")
+    client.get_reading_results = lambda collection_id, reading_id: 1 / 0
+    assert all(reply.error.startswith(NOT_COMPLETED) for reply in replies_of(client))
 
 
 def test_a_cited_string_docent_hands_back_as_an_object_is_read_as_its_text():
