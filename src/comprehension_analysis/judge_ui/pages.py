@@ -36,7 +36,8 @@ main.judge h3 { font-size: 14px; margin: 18px 0 6px; }
   border-radius: 9px; line-height: 20px; white-space: nowrap; }
 .state.running { background: #e4ecff; color: #1f4fae; }
 .state.finished { background: #e3f3e8; color: #1f6a3a; }
-.state.cut-short, .state.interrupted { background: #fff1d6; color: #8a5300; }
+.state.cut-short, .state.interrupted, .state.part-read { background: #fff1d6;
+  color: #8a5300; }
 .figures { display: flex; flex-wrap: wrap; gap: 10px 32px; margin: 10px 0; }
 .figure b { display: block; font-size: 20px; font-weight: 650;
   font-variant-numeric: tabular-nums; }
@@ -70,7 +71,7 @@ main.judge h3, main.judge h2 { scroll-margin-top: 12px; }
 tr.unit.context td { border-bottom: 0; padding-bottom: 2px; }
 tr.about td { padding-top: 0; padding-bottom: 10px; }
 .quote { display: flex; gap: 10px; margin: 3px 0; align-items: baseline; }
-.quote .who { flex: none; width: 104px; color: var(--muted); font-size: 12px; }
+.quote .who { flex: none; width: 132px; color: var(--muted); font-size: 12px; }
 .quote .words { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 2px 8px;
   border-left: 3px solid var(--tool); border-radius: 0 4px 4px 0; }
 .quote.human .words { border-left-color: var(--human); background: var(--human-tint); }
@@ -78,7 +79,8 @@ tr.about td { padding-top: 0; padding-bottom: 10px; }
 .quote.subagent .words { border-left-color: var(--subagent); }
 .why { margin: 4px 0 8px; }
 .why .text { color: #333; }
-details.reasons { margin: 2px 0 0 114px; font-size: 13px; }
+details.reasons { margin: 2px 0 0 142px; font-size: 13px; }
+.unread { color: #8a5300; }
 details.reasons > summary { color: var(--muted); }
 details.key { margin: 8px 0 14px; }
 details.key > p { margin: 4px 0; }
@@ -175,8 +177,10 @@ def when(moment: datetime | None, zone: tzinfo | None = None) -> str:
     return f"{local:%b} {local.day}, {hour}:{local:%M} {half}{named}"
 
 
-def state_badge(state: str, words: str) -> str:
-    return f'<span class="state {state.replace(" ", "-")}">{escape(words)}</span>'
+def state_badge(state: str, words: str, more: str = "") -> str:
+    """Where a run stands, as a badge; `more` is what to say when it is pointed at."""
+    title = f' title="{escape(more)}"' if more else ""
+    return f'<span class="state {state.replace(" ", "-")}"{title}>{escape(words)}</span>'
 
 
 def _token(token: str) -> str:
@@ -187,9 +191,11 @@ def _figure(value: str, label: str) -> str:
     return f"<div class=figure><b>{escape(value)}</b><span>{escape(label)}</span></div>"
 
 
-def message(text: str, kind: str = "") -> str:
-    """A notice at the top of a page. `kind` is warn or bad, or nothing."""
-    return f'<div class="card {kind}">{escape(text)}</div>' if text else ""
+def message(text: str, kind: str = "", lead: str = "") -> str:
+    """A notice at the top of a page. `kind` is warn or bad, or nothing; `lead` is what it
+    opens with, in bold."""
+    opening = f"<b>{escape(lead)}</b> " if lead else ""
+    return f'<div class="card {kind}">{opening}{escape(text)}</div>' if text else ""
 
 
 # The first page: what is set up, and the runs
@@ -222,6 +228,8 @@ def runs_table(rows: Sequence[Mapping], site: Site, no_runs: str) -> str:
         return f"<p class=note>{escape(no_runs)}</p>"
     body = []
     for row in rows:
+        # A run whose record doesn't list its readings has no number to be out of.
+        read = f"{row['read']:,} of {row['planned']:,}" if row["planned"] else f"{row['read']:,}"
         body.append(
             "<tr>"
             f'<td><a href="{site.prefix}/runs/{escape(row["name"])}">'
@@ -229,15 +237,16 @@ def runs_table(rows: Sequence[Mapping], site: Site, no_runs: str) -> str:
             f"<td>{escape(row['judge'])}</td>"
             f"<td>{escape(row['sessions'])}</td>"
             f"<td>{escape(row['episodes'])}</td>"
-            f"<td class=num>{row['calls']:,}</td>"
+            f"<td class=num>{read}</td>"
             f"<td class=num>{usd(row['cost_usd'])}</td>"
-            f"<td>{state_badge(row['state'], row['state_words'])}</td>"
+            f"<td>{state_badge(row['state'], row['state_words'], row.get('state_more', ''))}</td>"
             "</tr>"
         )
     return (
         "<table class=wide><thead><tr><th>Started</th><th>Judge and prompts</th><th>Sessions</th>"
-        "<th>Episodes</th><th class=num>Calls</th>"
-        '<th class=num title="Tokens at list price: an upper bound">Cost</th><th></th></tr>'
+        '<th>Episodes</th><th class=num title="The readings that came back, of the ones the'
+        ' run was to make: each of its readings, on each session">Readings</th>'
+        '<th class=num title="The answered calls\' tokens at list price">Cost</th><th></th></tr>'
         f"</thead><tbody>{''.join(body)}</tbody></table>"
     )
 
@@ -388,6 +397,12 @@ def cost_page(site: Site, plan: Mapping, token: str) -> str:
             f" long as on earlier runs here: about {plan['typical_tokens']:,} tokens a call"
             f" ({usd(likely)})."
         )
+    if plan.get("own_count"):
+        expected += (
+            " The tokens are counted as OpenAI's models count them. Another maker's model"
+            " counts in its own way and is billed by its own count, which can be well above"
+            " this one."
+        )
     over = ""
     button = "<button class=go>Send to the judge</button>"
     if plan.get("over_limit"):
@@ -483,7 +498,7 @@ def _labels_table(
         if row.get("href"):
             at = f'<a class=at href="{escape(row["href"])}">{at}</a>'
         about = "".join(
-            f'<div class="quote {escape(who.split()[0].lower())}">'
+            f'<div class="quote {escape(re.sub(r"[^a-z]", "", who.split()[0].lower()))}">'
             f"<span class=who>{escape(who)} "
             + (f'<a href="{escape(to)}">{escape(where)}</a>' if to else escape(where))
             + f"</span><span class=words>{escape(words) or '<i>no text</i>'}</span></div>"
@@ -558,6 +573,11 @@ def session_section(session: Mapping) -> str:
         return f"{base}#main-{number}" if base else ""
 
     parts = []
+    if session.get("unread"):
+        parts.append(
+            f"<p class=unread><b>{escape(session.get('unread_words') or 'Not read')}:</b>"
+            f" {escape('; '.join(session['unread']))}.</p>"
+        )
     if session.get("summary"):
         parts.append(f"<p>{escape(session['summary'])}</p>")
     if base:
@@ -675,11 +695,13 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
             " setTimeout(look, 2000); } setTimeout(look, 2000);"
         )
     script += KEY_SCRIPT
-    notices = "".join(message(text, kind) for text, kind in run["notices"])
+    notices = "".join(message(*notice) for notice in run["notices"])  # text, kind, a lead
     figures = (
         "<div class=figures>"
         + _figure(usd(run["cost_usd"]), "at list price")
         + _figure(f"{run['calls']:,}", "calls answered")
+        + (_figure(f"{run['failed']:,}", "failed") if run.get("failed") else "")
+        + (_figure(f"{run['not_sent']:,}", "not sent") if run.get("not_sent") else "")
         + _figure(f"{run['input_tokens']:,}", "tokens in")
         + _figure(f"{run['output_tokens']:,}", "tokens out")
         + "</div>"
@@ -690,23 +712,39 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
             f"<tr><td>{escape(row['reading'])}</td><td>{escape(row['effort'])}</td>"
             f"<td class=num>{row['sessions']:,}</td><td class=num>{row['calls']:,}</td>"
             f"<td class=num>{row['input_tokens']:,}</td><td class=num>{row['output_tokens']:,}</td>"
-            f"<td class=num>{usd(row['cost_usd'])}</td></tr>"
+            f"<td class=num>{row['longest']:,}</td>"
+            f"<td class=num>{usd(row['cost_usd'])}</td>"
+            f"<td>{escape(', '.join(row['served']))}</td></tr>"
             for row in run["readings"]
         )
+        cap = (
+            f" The cap on an answer in this run was {run['max_new_tokens']:,} tokens, the"
+            " model's reasoning included: one that reaches it is cut off."
+            if run.get("max_new_tokens")
+            else ""
+        )
+        routed = f"<p class=note>{escape(run['routed'])}</p>" if run.get("routed") else ""
         readings = (
             "<h2 id=readings>Cost by reading</h2><table><thead><tr><th>Reading</th><th>Effort</th>"
             '<th class=num title="Sessions the reading has a row for in the log">Sessions</th>'
             '<th class=num title="Of those, the ones the model was asked">Calls</th>'
-            "<th class=num>Tokens in</th><th class=num>Tokens out</th><th class=num>Cost</th>"
-            f"</tr></thead><tbody>{body}</tbody></table>"
+            "<th class=num>Tokens in</th><th class=num>Tokens out</th>"
+            f'<th class=num title="The most tokens one answer took.{escape(cap)}">Longest'
+            " answer</th><th class=num>Cost</th>"
+            '<th title="Who answered the calls, as Docent names them">Served by</th>'
+            f"</tr></thead><tbody>{body}</tbody></table>{routed}"
         )
     troubles = ""
     if run["troubles"]:
-        troubles = (
-            "<h2>What didn't go through</h2><ul>"
-            + "".join(f"<li>{escape(line)}</li>" for line in run["troubles"])
-            + "</ul>"
-        )
+        items = []
+        for trouble in run["troubles"]:  # a line, or a line and a way to more: (words, address)
+            line, link = (trouble, None) if isinstance(trouble, str) else trouble
+            more = ""
+            if link:
+                words, to = link
+                more = f' <a href="{escape(to)}" target=_blank rel=noopener>{escape(words)}</a>'
+            items.append(f"<li>{escape(line)}{more}</li>")
+        troubles = f"<h2 id=troubles>What didn't go through</h2><ul>{''.join(items)}</ul>"
     sessions = "".join(session_section(session) for session in run["sessions"])
     score = ""
     if run.get("score"):
@@ -891,12 +929,15 @@ UPLOAD_SCRIPT = """
 
 SENDING = (
     "A run uploads the sessions it reads to Docent, which keeps a copy, and sends them on to"
-    " the model provider. So a session brought in is kept on this machine, and no run can"
-    " read it, until it is marked as one that may be sent. Mark only a session that is yours"
-    " to send, or that is public under a license that allows it. The PI's rule for people's"
-    " own sessions is that they never go to Docent (#134): leave those unmarked. Nothing is"
-    " redacted on the way in, and these are not study data: collecting sessions for the study"
-    " waits on the PI's review (#31)."
+    " the model's provider: for a judge reached through OpenRouter, to OpenRouter and to"
+    " whichever provider it picks for each call, which the run's page names. So a session"
+    " brought in is kept on this machine, and no run can read it, until it is marked as one"
+    " that may be sent. Mark only a session that is yours to send, or that is public under a"
+    " license that allows it. The PI's rule for people's own sessions is that they never go"
+    " to Docent (#134): leave those unmarked. Nothing is redacted on the way in: a log holds"
+    " whatever passed through the session, a key or a sign-in code that was typed or printed"
+    " included. These are not study data: collecting sessions for the study waits on the"
+    " PI's review (#31)."
 )
 OWN_TITLE = "From a file of your own"
 

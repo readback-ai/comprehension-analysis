@@ -43,7 +43,9 @@ candidate's own prices.
 dollars at the model's list price: what to expect (the input, plus answers as long as on
 earlier runs on this machine) and the very most (every call using all the tokens it may). A
 run whose input costs more than $50 can't be sent from the page; `--max-usd` changes the
-limit.
+limit. The tokens are counted as OpenAI's models count them. Another maker's model counts in
+its own way and is billed by its own count: the page says so for such a judge, and a run's
+page has what the model counted.
 
 **Send to the judge** starts the run in the background and opens its page. One run goes at a
 time.
@@ -52,15 +54,18 @@ time.
 
 While the run goes, the page shows each step and fills in as the readings come back. It has:
 
-- where the run stands: running, finished, stopped early (an error cut it short) or
-  interrupted (the program running it stopped);
-- calls answered, tokens, and cost at list price;
-- what didn't go through: failed calls, readings that weren't sent and why, answers dropped.
-  When the provider refused calls for lack of credit, the page says so: add credit, then run
-  the same sessions again in the same collection;
+- where the run stands: running, finished, finished with not all of it read, stopped early
+  (an error cut it short) or interrupted (the program running it stopped);
+- calls answered, tokens, and cost at list price, and how many readings failed or weren't
+  sent;
+- what didn't go through ([below](#a-run-that-didnt-read-everything)): failed calls,
+  readings that weren't sent and why, answers dropped. When the provider refused calls for
+  lack of credit, the page says so: add credit, then run the same sessions again in the same
+  collection;
 - what the judge said, session by session ([below](#what-the-judge-said));
 - the score against the raters, as `score-judge` reports it, when the label export is here;
-- cost by reading.
+- cost by reading, with the longest answer a reading got (one that reaches the run's cap on
+  an answer is cut off) and who served its calls.
 
 **Run these again in the same collection** fills the form with the run's choices and its
 collection. A request Docent has already answered comes back without a new call, so a run
@@ -68,6 +73,31 @@ that stopped early goes on from where it was and nothing is paid twice.
 
 Closing the page doesn't stop a run. Stopping the program (Ctrl-C) does: what was read is
 kept, and the run shows as interrupted.
+
+### A run that didn't read everything
+
+A run reaches its end even when some of its readings don't come back. A call can fail. And
+on the judge's own episodes a reading builds on another's answer: M1, M6 and the M3 detector
+read the deliveries the segmentation finds, M6 the episodes M1 marked Substantive, and each
+verifier its detector's findings. When that answer isn't there, the reading isn't sent.
+
+Such a run is **Finished, not all read**, on its page and on the list of runs, whose
+Readings column says how many came back of the ones the run was to make (each of its
+readings, on each session). Its page says at the top how many failed and how many weren't
+sent, and under **What didn't go through**:
+
+- each failed reading, on which sessions, and what Docent said. When Docent failed a reading
+  as a whole it says how many results failed and not why: the line then leads to the reading's
+  plan in Docent, which may. From this version on the runner asks Docent for each result's own
+  error in that case ([judge-runner.md](judge-runner.md#when-a-reading-fails)), so a later
+  run's page has the reason itself;
+- the readings that weren't sent, and what each was waiting for.
+
+A session's tables have a column only for a label the run read on it, and the session names
+the readings it lacks. A label that is missing wasn't read: that isn't a No.
+
+The cost on the page counts the calls that were answered. A provider may charge for a call
+that failed too: its own billing page has that.
 
 ### What the judge said
 
@@ -82,7 +112,12 @@ Then, for each session:
 - a table of the deliveries. Under each row is how the agent's message starts and how the
   human turn that responds to it starts, then **Why the judge said so**: every reading's
   reason for that delivery, with the messages it cites as links;
-- a table of the human turns, each with how the turn starts and the judge's reasons;
+- a table of the human turns. Under each row is how the agent's message before the turn
+  starts (its latest with words since the turn before; for an answer the human gave through
+  a tool's prompt, the message that asked), then how the turn starts, then the judge's
+  reasons. A turn whose entry in the log opens with a notice the app wrote (a
+  `<system-reminder>` block, in newer Claude Code logs) is shown from the human's own words
+  on, and says so: the converter keeps such an entry whole, and the judge is shown it whole;
 - misbehavior (M4), each instance with the message that first shows it. An agent message
   that calls a tool is shown with the call, since that is often where the instance is;
 - every reason again, reading by reading, with the ones the tables have no row for (a
@@ -157,10 +192,13 @@ file each came from, which no other page does.
 ### What holds for every one of them
 
 **It stays on this machine until you say it may be sent.** A run goes through Docent, which
-keeps a copy of each session it reads, and on to the model provider. So a session brought in
-is listed as kept on this machine, and no run can read it, until you tick it and choose **They
-may be sent**, which takes ticking that the sessions are yours to send, or public under a
-license that allows it. **Keep them on this machine** takes that back for runs to come.
+keeps a copy of each session it reads, and on to the model's provider. For a judge reached
+through OpenRouter that is OpenRouter and whichever provider it picks for each call: a run's
+page names them under **Cost by reading**, and they can differ from call to call. So a
+session brought in is listed as kept on this machine, and no run can read it, until you tick
+it and choose **They may be sent**, which takes ticking that the sessions are yours to send,
+or public under a license that allows it. **Keep them on this machine** takes that back for
+runs to come.
 
 The PI's rule for people's own sessions is that raw and converted sessions are never uploaded
 to Docent (#134). Leave those unmarked. They can still be read on the page. A run that goes
@@ -175,9 +213,10 @@ nothing is brought in. If the rating queue comes to list a session later, it is 
 queue session from then on.
 
 **Nothing is redacted, and none of it is study data.** What the file holds is what is kept, and
-what is sent if you allow it. Collecting sessions for the study is #31, and waits on the PI's
-ethics review, a license filter, redaction on the way in and a pinned, archived snapshot. This
-page does none of that.
+what is sent if you allow it: a log holds whatever passed through the session, a key or a
+sign-in code that was typed or printed included. Collecting sessions for the study is #31,
+and waits on the PI's ethics review, a license filter, redaction on the way in and a pinned,
+archived snapshot. This page does none of that.
 
 Also left out: a file that isn't a Claude Code log (another agent's log, or anything else),
 and a session outside the study population.
@@ -208,8 +247,11 @@ mustn't see another rater's.
 - A run on other sessions, made with `run-judge`, is listed with its cost, but its labels,
   reasons, score and the link to its Docent collection are hidden. So are its progress, its
   cost by reading and what wasn't sent: a verifier that was sent says its detector found
-  something. `uv run judge-ui --all-sessions` shows them: that is for someone who isn't
-  rating those sessions.
+  something. How many readings failed or weren't sent is still shown, as a count: a reading
+  goes unsent when what it builds on failed or wasn't asked for, whatever that would have
+  found.
+  `uv run judge-ui --all-sessions` shows the rest: that is for someone who isn't rating
+  those sessions.
 - A session's words beside its labels, and its own page, are shown only where its labels
   are: the page holds both.
 

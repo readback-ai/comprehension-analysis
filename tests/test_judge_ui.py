@@ -18,12 +18,13 @@ from test_judge_runner import AsGold, Client, Scripted, _full
 from comprehension_analysis.config import SWE_CHAT_REVISION, load_settings
 from comprehension_analysis.judge_runner import (
     CANDIDATES,
+    NOT_COMPLETED,
     DocentBackend,
     Reply,
     plan_run,
     send_run,
 )
-from comprehension_analysis.judge_ui import pages, runs, said
+from comprehension_analysis.judge_ui import gaps, pages, runs, said
 from comprehension_analysis.judge_ui import pool as pool_module
 from comprehension_analysis.judge_ui.app import add_judge_routes, create_app
 from comprehension_analysis.judge_ui.pages import main_messages
@@ -241,6 +242,9 @@ def test_the_form_offers_the_calibration_rows_and_working_out_the_cost_sends_not
         "claude-sonnet-5.5 (calibration only: not eligible as the judge) with prompts v0" in other
     )
     assert "Send to the judge" in other and _no_id(other)
+    # Its tokens are counted as OpenAI's models count them, and the page says so.
+    own_count = "counts in its own way and is billed by its own count"
+    assert own_count in other and own_count not in page
     assert page.count("<b>20</b>") == 1 and _no_id(page)  # ten readings of two sessions
     # The choices travel with the button, and nothing was written.
     assert '<input type=hidden name="row" value="2">' in page
@@ -294,6 +298,10 @@ def test_a_run_is_sent_in_the_background_and_its_page_shows_what_the_judge_said(
     assert client.get(f"{where}/status").json()["running"] is False
     home = _text(client.get("/"))
     assert f'href="{where}"' in home and "Calibration rows 1, 2" in home and _no_id(home)
+    # All of it was read: ten readings on each of two sessions.
+    assert "<td class=num>20 of 20</td>" in home
+    assert '<span class="state finished">Finished</span>' in home
+    assert "Not read" not in page and "<span>failed</span>" not in page
     # The form filled as that run was, for its collection.
     again = _text(client.get("/new", params={**FORM, "collection": "collection-1"}))
     assert re.search(r'value="collection-1" selected>The collection of the', again)
@@ -374,9 +382,19 @@ def test_a_run_the_provider_refused_for_lack_of_credit_says_what_to_do(settings,
 
     page = _text(client.get(_send(client, jobs, row=["1"])))
 
-    assert "Failed: m7 on Row 1 (calibration): The model provider API key has insufficient" in page
+    assert (
+        "Failed: M7 Asks why or how, on Row 1 (calibration). The model provider API key has"
+        " insufficient credits.</li>" in page
+    )
     assert "the key Docent used has run out of credit, or reached its spending limit" in page
     assert "Run these again in the same collection" in page
+    # The run reached its end, and not with everything: it says so, with what is missing.
+    assert '<span class="state part-read">Finished, not all read</span>' in page
+    assert "8 of the run's 10 readings came back: 2 failed. A label that is missing below" in page
+    assert "<b>2</b><span>failed</span>" in page and "<span>not sent</span>" not in page
+    assert "the provider may have charged for the failed ones too" in page
+    home = _text(client.get("/"))
+    assert 'title="Of its 10 readings: 2 failed">Finished, not all read</span>' in home
     # A run that failed some other way doesn't say so.
     monkeypatch.setattr(
         DocentBackend, "connect", lambda settings, c, v, **more: StandIn(fail={"m5"})
@@ -392,8 +410,16 @@ def test_a_failed_reading_and_a_run_that_didnt_end_are_shown_as_such(settings, m
     where = _send(client, jobs, row=["2"])
 
     page = _text(client.get(where))
-    assert "Failed: m5 on Row 2 (calibration): the model returned nothing" in page
-    assert "Finished" in page
+    assert (
+        "Failed: M5 Direction versus delegation, on Row 2 (calibration). The model returned"
+        " nothing.</li>" in page
+    )
+    assert "Finished, not all read" in page
+    # The turns' table has no column for the label that wasn't read, and the session says
+    # which reading it lacks: an empty cell would read as a no.
+    assert "<b>Not read in this run:</b> M5 Direction versus delegation.</p>" in page
+    turns = page.split("Human turns: what the human asked for or said")[1].split("</thead>")[0]
+    assert "M7 Asks why or how" in turns and "M5 Direction" not in turns
 
     # A run whose program stopped before the end: its record has no end.
     (run,) = list_runs(settings.data_dir / "judge-runs")
@@ -404,6 +430,173 @@ def test_a_failed_reading_and_a_run_that_didnt_end_are_shown_as_such(settings, m
     assert "Run these again in the same collection" in page
     assert client.get("/runs/no-such-run").status_code == 404
     assert client.get("/runs/..%2F..%2Fsecrets").status_code == 404
+
+
+def test_a_run_whose_segmentation_failed_says_what_it_left_unread(settings, monkeypatch):
+    """The first run on an uploaded session (Dec 3). Its segmentation and its M4 detector
+    failed, each with its whole reading, so five readings that build on them weren't sent:
+    and its page said Finished, with a column of empty cells where the move-ons would be."""
+    plan = "06c50ba6-0000-4000-8000-4fa1bae6f245"
+
+    class Failing(StandIn):
+        def read(self, calls):
+            name = calls[0].reading.name
+            if name in ("segmentation", "m4_detector"):
+                # As the runner records it, cut at 200 characters: the address is cut too.
+                error = (
+                    f"{NOT_COMPLETED}: ergo-1.0 v0 {name} [$1] failed in reading plan {plan}:"
+                    " All 1 reading result(s) failed. Open plan: https://docent.example/dashb"
+                )
+                self.sent.append(list(calls))
+                return [Reply(None, error) for _ in calls]
+            return super().read(calls)
+
+    usage = {"input_tokens": 1000, "output_tokens": 200, "provider": "Some Host"}
+    backend = Failing(usage=usage)
+    monkeypatch.setattr(DocentBackend, "connect", lambda settings, c, v, **more: backend)
+    client, jobs = _client(settings)
+
+    where = _send(client, jobs, row=["2"], judge="ergo-1.0/v0")
+
+    assert backend.readings == ["segmentation", "m5", "m7", "m2", "m4_detector"]
+    page = _text(client.get(where))
+    assert '<span class="state part-read">Finished, not all read</span>' in page
+    assert (
+        '<div class="card warn"><b>Not everything was read.</b> 3 of the run\'s 10 readings came'
+        " back: 2 failed, and 5 weren't sent, because what they build on wasn't there. A label"
+        " that is missing below wasn't read, which isn't a No. Running these again in the same"
+        " collection asks for what is missing" in page
+    )
+    assert "<b>3</b><span>calls answered</span>" in page
+    assert "<b>2</b><span>failed</span>" in page and "<b>5</b><span>not sent</span>" in page
+    # What Docent said of each, and the way to its plan, whole though the record's is cut.
+    assert (
+        "<li>Failed: Segmentation: deliveries and move-ons, on Row 2 (calibration). Docent"
+        " said the reading failed, and not why (\u201cAll 1 reading result(s) failed\u201d)."
+        f' <a href="{backend.url}/analysis-plan/{plan}" target=_blank rel=noopener>Open its'
+        " plan in Docent</a></li>" in page
+    )
+    assert "Failed: M4 Misbehavior: the detector, on Row 2 (calibration). Docent said" in page
+    assert "Open plan:" not in page and "dashb<" not in page
+    # What each unsent reading was waiting for.
+    assert (
+        "<li>Not sent, for 1 session: M1 Response to delivery, M6 Expressed understanding and"
+        " M3 Overclaim: the detector. Each reads the session's deliveries, and the"
+        " segmentation, which finds them, gave no answer.</li>" in page
+    )
+    assert (
+        "<li>Not sent, for 1 session: M3 Overclaim: the verifier and M4 Misbehavior: the"
+        " verifier. Each checks what its detector found, and the detector gave no"
+        " answer.</li>" in page
+    )
+    # The session: what wasn't read is named, and no table has a column for it.
+    session = page.split('<h3 id="session-1">Row 2 (calibration)</h3>')[1]
+    assert session.startswith(
+        "<p class=unread><b>Not read in this run:</b> Segmentation: deliveries and move-ons;"
+        " M1 Response to delivery; M6 Expressed understanding; M3 Overclaim: the detector;"
+        " M3 Overclaim: the verifier; M4 Misbehavior: the detector; M4 Misbehavior: the"
+        " verifier.</p>"
+    )
+    turns = session.split("Human turns: what the human asked for or said")[1]
+    head = turns.split("</thead>")[0]
+    assert "Move-on" not in head and "M5 Direction versus delegation" in head
+    at = f'<td><a class=at href="{where}/sessions/1#main-4">[4]</a></td>'
+    assert at + "<td>Question</td><td>Yes</td><td>No</td></tr>" in turns
+    assert "Deliveries: what the agent handed back" not in session
+    assert "Misbehavior (M4)" not in session
+    # Who served the calls, and how long the longest answer was against the cap.
+    cost = page.split("Cost by reading")[1]
+    assert "The cap on an answer in this run was 32,000 tokens" in cost
+    assert "<td class=num>200</td><td class=num>$0.00</td><td>Some Host</td></tr>" in cost
+    assert "reached through OpenRouter, which picks who serves each call" in cost
+    home = _text(client.get("/"))
+    assert 'title="Of its 10 readings: 2 failed, 5 not sent">Finished, not all read' in home
+    assert "<td class=num>3 of 10</td>" in home
+    # The session's own page says what it lacks too.
+    whole = _text(client.get(f"{where}/sessions/1"))
+    assert "holds what the judge said about it. Not read in this run: Segmentation:" in whole
+    assert "M4 Misbehavior: the verifier. This page quotes the session" in whole
+
+    # While a run is going, what it hasn't reached yet is not read yet, and nothing failed.
+    job = jobs.of(where.rsplit("/", 1)[1])
+    job.done = False
+    going = _text(client.get(where))
+    job.done = True
+    assert "<b>Not read yet:</b> Segmentation" in going and gaps.NOT_ALL_READ not in going
+    assert "<span>failed</span>" not in going
+
+
+def test_what_didnt_go_through_is_said_in_words():
+    plan = "06c50ba6-0000-4000-8000-4fa1bae6f245"
+    whole = f"{NOT_COMPLETED}: sol v0 m5 [$4] failed in reading plan {plan}: %s. Open plan: htt"
+    assert gaps.failure_words(whole % "All 4 reading result(s) failed") == (
+        "Docent said the reading failed, and not why (\u201cAll 4 reading result(s) failed\u201d)."
+    )
+    assert gaps.failure_words(whole % "job failed: a worker died") == (
+        "Docent said the reading failed: \u201cjob failed: a worker died\u201d."
+    )
+    # A plan that failed with no one step to blame is named the other way round.
+    no_step = f"{NOT_COMPLETED}: Reading plan {plan} failed: job was cancelled. Open plan: htt"
+    assert gaps.failure_words(no_step) == (
+        "Docent said the reading failed: \u201cjob was cancelled\u201d."
+    )
+    assert gaps.plan_address(no_step, "https://docent.example/c").endswith(f"/analysis-plan/{plan}")
+    # Any other error is the call's own, as it was recorded.
+    assert gaps.failure_words("insufficient credits") == "Insufficient credits."
+    assert (
+        gaps.failure_words(f"{NOT_COMPLETED}: timed out")
+        == "The reading wasn't completed: timed out."
+    )
+    assert gaps.failure_words(None) == "No reason given."
+    # The plan's page is under the run's collection, for someone who may open that.
+    there = "https://docent.example/dashboard/collection-1"
+    assert gaps.plan_address(whole, there) == f"{there}/analysis-plan/{plan}"
+    assert gaps.plan_address(whole, "") == "" and gaps.plan_address("no plan named", there) == ""
+
+    about = {
+        "readings": ["m1", "m6", "m5"],
+        "failed": [
+            {"session": number, "reading": "m5", "error": "the model returned nothing"}
+            for number in range(1, 11)
+        ],
+        "not_sent": {
+            "m6: the session has no M1 answers yet, so its substantive episodes aren't known": 2,
+            "m1: the session has no deliveries yet: give its gold labels, or the run's own"
+            " segmentation": 1,
+            "m5: something this page doesn't know": "many",
+        },
+    }
+    names = {number: f"Row {number} (queue)" for number in range(1, 11)}
+    failed, m6, m1 = gaps.troubles(about, names)
+    # Sessions that failed the same way share a line, and past the first few are counted.
+    assert failed.text == (
+        "Failed: M5 Direction versus delegation, on "
+        + ", ".join(f"Row {number} (queue)" for number in range(1, 9))
+        + " and 2 more. The model returned nothing."
+    )
+    assert failed.link is None
+    assert m6.text == (
+        "Not sent, for 2 sessions: M6 Expressed understanding. It reads the episodes M1 marked"
+        " Substantive, and M1 gave no answer."
+    )
+    # A run that wasn't asked for the segmentation says so: it didn't fail.
+    assert m1.text.endswith(
+        "the segmentation, which finds them, wasn't one of this run's readings."
+    )
+    said_ = gaps.notice(about, 17, 10, can_go_on=False)
+    assert said_.startswith(
+        "17 of the run's 30 readings came back (3 on each of 10 sessions): 10 failed, and 3"
+        " weren't sent, because what they build on wasn't there."
+    )
+    assert "Running these again" not in said_
+    assert (
+        gaps.notice({"readings": ["m5"], "failed": [], "not_sent": {}}, 1, 1, can_go_on=True) == ""
+    )
+    one = gaps.notice(
+        {"readings": ["m1"], "not_sent": {"m1: no deliveries": 1}}, 0, 1, can_go_on=True
+    )
+    assert "0 of the run's 1 readings came back: 1 wasn't sent, because what it builds on" in one
+    assert "may have charged" not in one
 
 
 def test_labels_outside_the_calibration_sessions_are_shown_only_when_asked_for(settings, judge):
@@ -648,7 +841,10 @@ def test_a_label_is_shown_beside_the_words_it_is_about(settings, judge):
     # Deliveries 7 and 8 are one episode, which 9 responds to. Nothing follows 10.
     assert page.count(quote % ("Human reply", 9, 9) + said % 9) == 2
     assert page.count("No human turn follows: the session ends here.") == 1
-    # A human turn's row has the turn; a misbehavior instance's, the message that shows it.
+    # A human turn's row has what the agent said just before, then the turn; a misbehavior
+    # instance's, the message that shows it.
+    before = quote % ("Agent, just before", 5, 5) + said % 5
+    assert f'<div class="quote agent">{before}</div><div class="quote human">' in page
     assert quote % ("Human", 6, 6) + said % 6 in page
     assert quote % ("Tool result", 2, 2) + said % 2 in page
     # Under each, why the judge said so, its citations leading to the messages they name.
@@ -759,6 +955,54 @@ def test_an_excerpt_is_the_start_of_what_was_said():
     assert who == "Tool result" and len(start) == said.EXCERPT and start.endswith("\u2026")
     assert words.of("main:7") is None and words.response_to("main:1") is None
     assert not said.Words(None).here and said.Words(None).of("main:0") is None
+
+
+def test_a_human_turn_is_shown_after_what_the_agent_said_before_it():
+    # h a(words) a(a call alone) t h a t(the human's answer to the agent's question) h
+    rows = _full(_rows("haathath"))
+    calls = [{"id": "c1", "name": "AskUserQuestion", "input": {"question": "Which one?"}}]
+    rows["tool_calls"] = [None, None, json.dumps(calls), None, None, json.dumps(calls), None, None]
+    rows["text"] = rows["text"].where(~rows["position"].isin([2, 5]), None)
+    rows.loc[6, ["kind", "is_human_turn"]] = ["question_answer", True]
+    rows.loc[6, "text"] = "User has answered your questions: the second."
+    words = said.Words(rows)
+    # Nothing comes before the session's first turn. A typed turn follows the agent's latest
+    # words, though a call came after them; an answer follows the call that asked.
+    assert words.before("main:0") is None and words.before("main:4") == "main:1"
+    assert words.before("main:6") == "main:5"
+    assert words.of("main:5")[1].startswith("[Called AskUserQuestion: ")
+    # Nothing the agent said lies between an answer and the turn typed right after it.
+    assert words.before("main:7") is None and words.before("main:9") is None
+
+
+def test_a_notice_the_app_wrote_ahead_of_a_turn_isnt_shown_as_the_humans_words(settings, judge):
+    """Newer Claude Code logs can open a typed entry with a system-reminder block (the first
+    uploaded session, Dec 3: 2 of its 23 human turns). The converter keeps the entry whole."""
+    notice = "<system-reminder>\nThe app wrote this.\n</system-reminder>\n"
+    assert said.typed(notice + notice + "what I typed") == ("what I typed", True)
+    assert said.typed("what I typed, about <system-reminder>s") == (
+        "what I typed, about <system-reminder>s",
+        False,
+    )
+    assert said.typed(notice) == (notice, False) and said.typed(None) == ("", False)
+    assert said.typed(pd.NA) == ("", False)  # as a turn with no text comes from the file
+
+    messages = settings.intermediate_dir / "messages"
+    rows = pd.read_parquet(messages / "cal-two.parquet")
+    rows["text"] = rows["text"].where(rows["position"] != 4, notice + "why did it fail?")
+    rows.to_parquet(messages / "cal-two.parquet", index=False)
+    client, jobs = _client(settings)
+
+    page = _text(client.get(_send(client, jobs, row=["2"])))
+
+    turn = page.split('#main-4">[4]</a></td>')[1].split('</tr><tr class="unit')[0]
+    assert "<span class=words>why did it fail?</span>" in turn and "The app wrote" not in turn
+    assert "This turn's entry opens with a notice the app wrote, left out here. The judge" in turn
+    # And where the turn is a delivery's reply, its row says the same.
+    reply = page.split('#main-3">[3]</a></td>')[1].split('</tr><tr class="unit')[0]
+    assert "<span class=words>why did it fail?</span>" in reply
+    assert "The reply's entry opens with a notice the app wrote" in reply
+    assert page.count("opens with a notice the app wrote") == 2
 
 
 def test_a_judges_citations_lead_to_the_messages_they_name():

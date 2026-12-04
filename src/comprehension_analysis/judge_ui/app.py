@@ -56,7 +56,7 @@ from comprehension_analysis.judge_scoring import (
     report,
     score,
 )
-from comprehension_analysis.judge_ui import pages
+from comprehension_analysis.judge_ui import gaps, pages
 from comprehension_analysis.judge_ui.own import (
     KEPT_HERE,
     MOST_BYTES,
@@ -85,6 +85,7 @@ from comprehension_analysis.judge_ui.runs import (
     CUT_SHORT,
     INTERRUPTED,
     RUN_NAME,
+    RUNNING,
     STATE_WORDS,
     Jobs,
     Run,
@@ -119,6 +120,12 @@ DETAILS_HIDDEN = (
 )
 NOTHING_TICKED = "No session was ticked on the list. Tick the ones to read here."
 OUT_OF_CREDIT = "insufficient credits"  # in a call's error, as Docent passes the provider's on
+ROUTER = "openrouter/"  # how Docent's catalog names a model it reaches through OpenRouter
+ROUTED = (
+    "This judge's model is reached through OpenRouter, which picks who serves each call. The"
+    " sessions this run read went to OpenRouter and to each provider named above, as well as"
+    " to Docent."
+)
 NEW_NOTE = (
     "New sessions are outside the study's release, so no rater is asked to label them. A run"
     " reads calibration sessions or new sessions, not both."
@@ -375,6 +382,9 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         job = place.job(run.name)
         state = run.state(running=bool(job and job.running))
         totals = run.totals()
+        failed, not_sent = (0, 0) if state == RUNNING else run.unread()
+        counts = ((failed, "failed"), (not_sent, "not sent"))
+        missing = ", ".join(f"{count:,} {what}" for count, what in counts if count)
         return {
             "name": run.name,
             "started": place.when(run.started),
@@ -382,9 +392,13 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "sessions": capital(words(run.session_ids)),
             "episodes": EPISODE_WORDS.get(str(run.about.get("episodes")), ""),
             "calls": int(totals["calls"]),
+            "read": int(totals["read"]),
+            "planned": run.planned,
             "cost_usd": totals["cost_usd"],
             "state": state,
             "state_words": STATE_WORDS[state],
+            # Of the readings the run was to make, a reading of one session counting as one.
+            "state_more": f"Of its {run.planned:,} readings: {missing}" if missing else "",
         }
 
     def need_runner(viewer: Viewer) -> None:
@@ -598,6 +612,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 "max_new_tokens": plan.max_new_tokens,
                 "nothing_to_ask": sizes.nothing_to_ask,
                 "exact": sizes.exact,
+                # The tokenizer is OpenAI's: another maker's model has its own count.
+                "own_count": not candidate.model.startswith("openai/"),
                 "typical_tokens": round(price["typical"]) if price["typical"] else 0,
                 "likely_output": price["likely"],
                 "sessions": [
@@ -682,7 +698,9 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         """The page of a run's session, by its place in the run's list: never by its ID."""
         return f"{prefix}/runs/{name}/sessions/{number}"
 
-    def said_of(run: Run, number: int, name: str, tables: Mapping, viewer: Viewer) -> dict:
+    def said_of(
+        run: Run, number: int, name: str, tables: Mapping, viewer: Viewer, running: bool = False
+    ) -> dict:
         """The run's `number`th session as the run's page shows it: what the judge said,
         beside the words it said it about, or why that isn't shown."""
         session_id = run.session_ids[number - 1]
@@ -701,7 +719,10 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             return f"{base}#{message_anchor(reference)}" if reference else base
 
         words = Words(rows, judged.episode_refs)
-        return section(name, f"session-{number}", judged, words, link)
+        planned = [str(reading) for reading in run.about.get("readings") or []]
+        shown = section(name, f"session-{number}", judged, words, link, planned)
+        shown["unread_words"] = "Not read yet" if running else "Not read in this run"
+        return shown
 
     def run_session(request: Request, name: str, number: int) -> tuple[Run, str, pd.DataFrame]:
         """The run's `number`th session and its converted messages, for someone who may see
@@ -748,6 +769,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "readings": [],
             "troubles": [],
             "sessions": [],
+            "failed": 0,
+            "not_sent": 0,
             "files": place.files(name),
         }
         if job and job.error:
@@ -769,19 +792,23 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         if any(OUT_OF_CREDIT in str(failure.get("error")) for failure in about.get("failed") or []):
             view["notices"].append((place.out_of_credit, "warn"))
         tables = tables_of(run)
-        troubles = []
-        numbered = dict(enumerate(run.session_ids, 1))
-        for failure in about.get("failed") or []:
-            session = names.get(numbered.get(failure.get("session"), ""), "a session")
-            troubles.append(
-                f"Failed: {failure.get('reading')} on {session}: {failure.get('error')}"
-            )
-        for reason, count in (about.get("not_sent") or {}).items():
-            troubles.append(f"Not sent, {count} sessions: {reason}")
+        # The collection holds every session's answers, so its link goes with the labels.
+        collection = ""
+        if place.shows_collection and open_ and about.get("collection_id"):
+            collection = str(about.get("collection_url") or "")
+            if not collection.startswith("https://"):
+                collection = f"{DOCENT_DASHBOARD}/{quote(str(about['collection_id']), safe='')}"
+        numbered = {
+            number: names[session_id] for number, session_id in enumerate(run.session_ids, 1)
+        }
+        troubles: list = [
+            (trouble.text, trouble.link) for trouble in gaps.troubles(about, numbered, collection)
+        ]
         for what, count in sorted(run.problems().items()):
             troubles.append(f"Dropped or missing: {count} {what}")
         if troubles and not open_:
             troubles = [DETAILS_HIDDEN]
+        failed, not_sent = (0, 0) if running else run.unread()
         rows = {session_id: row for row, session_id in calibration_rows().items()}
         on_rows = all(session_id in rows for session_id in run.session_ids)
         queued = tool_rows()
@@ -831,12 +858,21 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 report_text, no_score = score_report(run, place)
             else:
                 no_score = f"Runs aren't scored here: the score {place.no_gold}."
-        # The collection holds every session's answers, so its link goes with the labels.
-        collection = ""
-        if place.shows_collection and open_ and about.get("collection_id"):
-            collection = str(about.get("collection_url") or "")
-            if not collection.startswith("https://"):
-                collection = f"{DOCENT_DASHBOARD}/{quote(str(about['collection_id']), safe='')}"
+        if not running:
+            # A run that ended without all of its readings says so before anything else.
+            unread = gaps.notice(
+                about,
+                len(tables["judge_runs"]),
+                len(run.session_ids),
+                can_go_on=bool(again and viewer.may_run),
+            )
+            if unread:
+                view["notices"].insert(0, (unread, "warn", gaps.NOT_ALL_READ))
+        by_reading = run.by_reading()
+        # A model reached through a router is served by whoever the router picked.
+        routed = str(about.get("model") or "").startswith(ROUTER) and any(
+            row["served"] for row in by_reading
+        )
         ended = f", ended {place.when(run.finished)}" if run.finished else ""
         by = place.started_by(name)
         view.update(
@@ -851,10 +887,14 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 "state": state,
                 "state_words": STATE_WORDS[state],
                 **run.totals(),
-                "readings": run.by_reading() if open_ else [],
+                "readings": by_reading if open_ else [],
+                "max_new_tokens": int(about.get("max_new_tokens") or 0),
+                "routed": ROUTED if routed else "",
                 "troubles": troubles,
+                "failed": failed,
+                "not_sent": not_sent,
                 "sessions": [
-                    said_of(run, number, names[session_id], tables, viewer)
+                    said_of(run, number, names[session_id], tables, viewer, running)
                     for number, session_id in enumerate(run.session_ids, 1)
                 ],
                 "key": key(),
@@ -883,6 +923,12 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             if judged.read
             else "The run hasn't labeled this session yet."
         )
+        # What the run was to read here and didn't: a label that is missing isn't a no.
+        unread = judged.unread([str(reading) for reading in about.get("readings") or []])
+        job = place.job(name)
+        if unread:
+            yet = "Not read yet" if job and job.running else "Not read in this run"
+            labeled += f" {yet}: {'; '.join(unread)}."
         view = {
             "title": f"{named(run.session_ids)[session_id]}: what the judge said",
             "back": (
