@@ -4,8 +4,10 @@
 - `/new` and `/cost`: the form for a run, then what it would send and cost. Nothing is sent
   by either;
 - `POST /runs`: send it, in the background. `/runs/<name>` shows a run while it goes and
-  after: what it cost, what the judge said for each session, and its score against the
-  raters when the label export is here;
+  after: what it cost, what the judge said for each session beside the words it said it
+  about, and its score against the raters when the label export is here;
+- `/runs/<name>/sessions/<n>`: the run's nth session in full, each of the judge's labels
+  under the message it is on (said.py);
 - `/check`: what Docent's catalog says about the judge's model;
 - `POST /convert`: convert the calibration sessions with the current converter;
 - `/sessions`: the new sessions a run can read beside the calibration ones (pool.py), with
@@ -27,7 +29,7 @@ from urllib.parse import parse_qs, quote, urlencode
 
 import pandas as pd
 from fastapi import APIRouter, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -80,25 +82,21 @@ from comprehension_analysis.judge_ui.runs import (
     tool_rows,
     typical_output,
 )
-from comprehension_analysis.rater_tool.codebook import FIELDS, M4_CATEGORIES
+from comprehension_analysis.judge_ui.said import (
+    READING_WORDS,
+    Judged,
+    Words,
+    capital,
+    key,
+    message_anchor,
+    ref_words,
+    section,
+)
+from comprehension_analysis.rater_tool.pages import message_part, session_summary
 from comprehension_analysis.rater_tool.rating_queue import CALIBRATION
 
 DOCENT_DASHBOARD = "https://docent.transluce.org/dashboard"
-READING_WORDS = {
-    "segmentation": "Segmentation: deliveries and move-ons",
-    "m1": "M1 Response to delivery",
-    "m6": "M6 Expressed understanding",
-    "m5": "M5 Direction versus delegation",
-    "m7": "M7 Asks why or how",
-    "m2": "M2 Verification action",
-    "m3_detector": "M3 Overclaim: the detector",
-    "m3_verifier": "M3 Overclaim: the verifier",
-    "m4_detector": "M4 Misbehavior: the detector",
-    "m4_verifier": "M4 Misbehavior: the verifier",
-}
 EPISODE_WORDS = {"own": "the judge's own", "gold": "the raters'"}
-EPISODE_FIELDS = ("m3_overclaim", "m3_visible", "m3_caught", "m1", "m6")
-TURN_FIELDS = ("move_on", "m5", "m7", "m2")
 # What a run's page leaves out for someone who may not see every session's labels: which
 # readings had something to ask says what the judge found.
 DETAILS_HIDDEN = (
@@ -223,176 +221,6 @@ def _new_words(entry: Entry) -> str:
     return f"New session {entry.number}: {size}"
 
 
-def _ref_words(reference: object) -> str:
-    """A message reference as the pages write it: main:11 is [11]."""
-    transcript, _, position = str(reference).rpartition(":")
-    return f"[{position}]" if transcript == "main" else f"[{reference}]"
-
-
-def _position(reference: object) -> tuple[str, int]:
-    transcript, _, position = str(reference).rpartition(":")
-    return (transcript, int(position)) if position.isdigit() else (str(reference), 0)
-
-
-def _capital(text: str) -> str:
-    """The text with its first letter a capital, and the rest as it was."""
-    return text[:1].upper() + text[1:]
-
-
-def _shown(field_: str, value: object) -> str:
-    """A label's value in the codebook's words; nothing for a value that isn't set."""
-    if value is None or (not isinstance(value, str | bool) and pd.isna(value)):
-        return ""
-    text = str(value)
-    if text in ("true", "True"):
-        return "Yes"
-    if text in ("false", "False"):
-        return "No"
-    known = FIELDS.get(field_)
-    return dict(known.options).get(text, text) if known else text
-
-
-def _text_of(value: object) -> str:
-    """A cited string as its text: Docent can hand it back with its citations."""
-    if isinstance(value, dict):
-        value = value.get("text")
-    return value if isinstance(value, str) else ""
-
-
-UNIT_WORDS = {"deliveries": "delivery", "move_ons": "move-on"}  # in the segmentation's answer
-
-
-def _label_words(key: str, value: object) -> str:
-    """One label of an answer, named as the codebook names it."""
-    if key == "category":
-        return dict(M4_CATEGORIES).get(str(value), str(value))
-    known = FIELDS.get(key)
-    return f"{known.label if known else _capital(key)}: {_shown(key, value)}"
-
-
-def _explained(reading: str, output: object) -> list[tuple[str, str, str, str]]:
-    """A call's answer as (reading, where, labels, reason) lines."""
-    lines = []
-    for unit, items in output.items() if isinstance(output, dict) else []:
-        for item in items if isinstance(items, list) else []:
-            if not isinstance(item, dict):
-                continue
-            where = pages.main_messages(str(item.get("delivery") or item.get("message") or ""))
-            if reading == "segmentation" and unit in UNIT_WORDS:
-                where = f"{UNIT_WORDS[unit]} {where}"
-            labels = [
-                (key, value)
-                for key, value in item.items()
-                if key not in ("delivery", "message", "explanation", "claims")
-                and isinstance(value, str | bool)
-            ]
-            order = list(FIELDS)  # as the codebook has them, whatever order the answer used
-            labels.sort(
-                key=lambda label: order.index(label[0]) if label[0] in order else len(order)
-            )
-            if len(labels) == 1 and labels[0][0] == reading:
-                said = _shown(reading, labels[0][1])  # the reading's one field: its value says it
-            else:
-                said = ", ".join(_label_words(key, value) for key, value in labels)
-            reason = _text_of(item.get("explanation")) or _text_of(item.get("claims"))
-            words = READING_WORDS.get(reading, reading)
-            lines.append((words, where, said, pages.main_messages(reason)))
-    return lines
-
-
-def _head(fields: Sequence[str], first: str) -> list[tuple[str, str]]:
-    """A labels table's columns: the unit, then each field by its metric and name, with the
-    question raters are asked as its tooltip."""
-    head = [(first, "")]
-    for name in fields:
-        known = FIELDS[name]
-        text = known.label if known.metric.startswith("Pass") else f"{known.metric} {known.label}"
-        head.append((text, known.question))
-    return head
-
-
-def _session_view(session_id: str, name: str, anchor: str, tables: Mapping, viewer: Viewer) -> dict:
-    """One session of a run as its section of the page shows it."""
-    if not viewer.sees(session_id):
-        return {
-            "name": name,
-            "anchor": anchor,
-            "visible": False,
-            "hidden_reason": viewer.hidden_reason,
-        }
-    labels: dict[tuple[str, str], str] = {}
-    table = tables["judge_labels"]
-    for row in table[table["session_id"] == session_id].to_dict("records") if len(table) else []:
-        labels[(str(row["field"]), str(row["ref"]))] = str(row["value"])
-    log = tables["judge_runs"]
-    mine = log[log["session_id"] == session_id] if len(log) else log
-    read = {
-        field_ for fields in (mine["fields"] if len(mine) else []) for field_ in str(fields).split()
-    }
-
-    def cell(field_: str, reference: str) -> str:
-        value = labels.get((field_, reference))
-        if value is None and field_ in read and FIELDS[field_].no_by_default:
-            return "No"  # a yes-or-no field the judge didn't set counts as no
-        return _shown(field_, value)
-
-    def yes(field_: str) -> list[str]:
-        found = [
-            ref for (name_, ref), value in labels.items() if name_ == field_ and value == "true"
-        ]
-        return sorted(found, key=_position)
-
-    deliveries, move_ons = yes("delivery"), yes("move_on")
-    episode_refs = sorted(
-        {ref for (field_, ref) in labels if field_ in EPISODE_FIELDS} | set(deliveries),
-        key=_position,
-    )
-    turn_refs = sorted({ref for (field_, ref) in labels if field_ in TURN_FIELDS}, key=_position)
-    summary = ""
-    if "delivery" in read:
-        found = ", ".join(_ref_words(ref) for ref in deliveries)
-        moved = ", ".join(_ref_words(ref) for ref in move_ons)
-        summary = (f"Deliveries at {found}." if found else "No deliveries.") + (
-            f" Move-ons at {moved}." if moved else " No move-ons."
-        )
-    instances = []
-    table = tables["judge_misbehavior"]
-    for row in table[table["session_id"] == session_id].to_dict("records") if len(table) else []:
-        instances.append(
-            [
-                dict(M4_CATEGORIES).get(str(row["category"]), str(row["category"])),
-                _ref_words(row["at"]),
-                _shown("", row.get("visible")),
-                _shown("", row.get("addressed")),
-            ]
-        )
-    explained = [
-        line
-        for output in tables["outputs"]
-        if output.get("session_id") == session_id
-        for line in _explained(str(output.get("reading")), output.get("output"))
-    ]
-    return {
-        "name": name,
-        "anchor": anchor,
-        "visible": True,
-        "summary": summary,
-        "episode_head": _head(EPISODE_FIELDS, "Delivery"),
-        "episode_rows": [
-            [_ref_words(ref), *(cell(field_, ref) for field_ in EPISODE_FIELDS)]
-            for ref in episode_refs
-        ],
-        "turn_head": _head(TURN_FIELDS, "Human turn"),
-        "turn_rows": [
-            [_ref_words(ref), *(cell(field_, ref) for field_ in TURN_FIELDS)] for ref in turn_refs
-        ],
-        "instances": instances,
-        "m4_read": "m4" in read,
-        "read": bool(read),
-        "explained": explained,
-    }
-
-
 def score_report(run: Run, place: Place) -> tuple[str, str]:
     """The run's score against the label export, as `score-judge` reports it, or why there is
     none: one of the two is empty."""
@@ -485,7 +313,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "name": run.name,
             "started": place.when(run.started),
             "judge": f"{run.about.get('candidate')}, prompts {run.about.get('prompt_version')}",
-            "sessions": _capital(_sessions_words(run.session_ids, numbers())),
+            "sessions": capital(_sessions_words(run.session_ids, numbers())),
             "episodes": EPISODE_WORDS.get(str(run.about.get("episodes")), ""),
             "calls": int(totals["calls"]),
             "cost_usd": totals["cost_usd"],
@@ -636,7 +464,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             price = priced(plan, found, used)
         except (RunError, PromptError, ScoringError) as error:
             problem = settings.redact(str(error))
-            return pages.new_page(site, choices(params, found), _capital(problem))
+            return pages.new_page(site, choices(params, found), capital(problem))
         candidate, sizes, figures = asked.candidate, price["sizes"], price["figures"]
         names = session_names(plan.session_ids, numbers())
         long = candidate.long_prompt
@@ -728,6 +556,55 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         """Whether the viewer may see the judge's labels on every session of the run."""
         return run is None or all(viewer.sees(session_id) for session_id in run.session_ids)
 
+    def tables_of(run: Run) -> dict:
+        """What the run's judge said, as its folder holds it."""
+        return {
+            "judge_labels": run.table("judge_labels"),
+            "judge_misbehavior": run.table("judge_misbehavior"),
+            "judge_runs": run.table("judge_runs"),
+            "outputs": run.outputs(),
+        }
+
+    def session_address(name: str, number: int) -> str:
+        """The page of a run's session, by its place in the run's list: never by its ID."""
+        return f"{prefix}/runs/{name}/sessions/{number}"
+
+    def said_of(run: Run, number: int, name: str, tables: Mapping, viewer: Viewer) -> dict:
+        """The run's `number`th session as the run's page shows it: what the judge said,
+        beside the words it said it about, or why that isn't shown."""
+        session_id = run.session_ids[number - 1]
+        if not viewer.sees(session_id):
+            return {
+                "name": name,
+                "anchor": f"session-{number}",
+                "visible": False,
+                "hidden_reason": viewer.hidden_reason,
+            }
+        rows = place.session_rows(session_id)
+        judged = Judged.of(session_id, tables, rows)
+        base = session_address(run.name, number)
+
+        def link(reference: str) -> str:
+            return f"{base}#{message_anchor(reference)}" if reference else base
+
+        words = Words(rows, judged.episode_refs)
+        return section(name, f"session-{number}", judged, words, link)
+
+    def run_session(request: Request, name: str, number: int) -> tuple[Run, str, pd.DataFrame]:
+        """The run's `number`th session and its converted messages, for someone who may see
+        the judge's labels on it."""
+        viewer = at(request)
+        run, _ = found_run(name)
+        if run is None or not 1 <= number <= len(run.session_ids):
+            raise HTTPException(404, "No such session in this run")
+        session_id = run.session_ids[number - 1]
+        if not viewer.sees(session_id):
+            raise HTTPException(403, viewer.hidden_reason)
+        rows = place.session_rows(session_id)
+        if rows is None:
+            raise HTTPException(404, "This session isn't converted on this machine.")
+        return run, session_id, rows
+
     @router.get("/runs/{name}/status")
     def status(request: Request, name: str) -> JSONResponse:
         run, job = found_run(name)
@@ -778,12 +655,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             view["notices"].append((place.interrupted, "warn"))
         if any(OUT_OF_CREDIT in str(failure.get("error")) for failure in about.get("failed") or []):
             view["notices"].append((place.out_of_credit, "warn"))
-        tables = {
-            "judge_labels": run.table("judge_labels"),
-            "judge_misbehavior": run.table("judge_misbehavior"),
-            "judge_runs": run.table("judge_runs"),
-            "outputs": run.outputs(),
-        }
+        tables = tables_of(run)
         troubles = []
         numbered = dict(enumerate(run.session_ids, 1))
         for failure in about.get("failed") or []:
@@ -858,18 +730,59 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 "readings": run.by_reading() if open_ else [],
                 "troubles": troubles,
                 "sessions": [
-                    _session_view(
-                        session_id, names[session_id], f"session-{number}", tables, viewer
-                    )
+                    said_of(run, number, names[session_id], tables, viewer)
                     for number, session_id in enumerate(run.session_ids, 1)
                 ],
+                "key": key(),
                 "score": report_text,
-                "no_score": _capital(no_score),
+                "no_score": capital(no_score),
                 "collection_url": collection,
                 "again_query": again if viewer.may_run else "",
             }
         )
         return pages.run_page(site, view, place.token(request))
+
+    @router.get("/runs/{name}/sessions/{number}", response_class=HTMLResponse)
+    def session_read(request: Request, name: str, number: int) -> str:
+        """A run's session in full, with each of the judge's labels under its message."""
+        run, session_id, rows = run_session(request, name, number)
+        judged = Judged.of(session_id, tables_of(run), rows)
+        about = run.about
+        marks = [
+            ("Deliveries", judged.episode_refs),
+            ("Move-ons", judged.move_ons),
+            ("Misbehavior", sorted({instance.at for instance in judged.instances})),
+        ]
+        view = {
+            "name": session_names(run.session_ids, numbers())[session_id],
+            "back": f"{prefix}/runs/{name}#session-{number}",
+            "run": f"the {place.when(run.started)} run",
+            "judge": f"{_named(about.get('candidate'))}, prompts {about.get('prompt_version')}",
+            "episodes": EPISODE_WORDS.get(str(about.get("episodes")), ""),
+            "summary": session_summary(rows),
+            "rows": rows,
+            "part_url": f"{session_address(name, number)}/part",
+            "on": judged.on,
+            "why": lambda reference: [
+                (reason.reading, reason.said, reason.text) for reason in judged.why(reference)
+            ],
+            "marks": [
+                (what, [(ref_words(found), message_anchor(found)) for found in refs])
+                for what, refs in marks
+                if refs
+            ],
+            "labeled": bool(judged.read),
+        }
+        return pages.session_page(site, view)
+
+    @router.get("/runs/{name}/sessions/{number}/part", response_class=PlainTextResponse)
+    def session_part(request: Request, name: str, number: int, ref: str, part: str) -> str:
+        """A collapsed part of the session's page, loaded when it is opened."""
+        _, _, rows = run_session(request, name, number)
+        text = message_part(rows, ref, part)
+        if text is None:
+            raise HTTPException(404, f"No {part} at {ref}")
+        return text
 
     @router.get("/check", response_class=HTMLResponse)
     def check(request: Request, judge: str = "") -> str:
@@ -882,7 +795,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             backend = DocentBackend.connect(settings, candidate, "", collection_id="")
             entries = backend.catalog()
         except RunError as error:
-            return pages.check_page(site, candidate.model, [], _capital(str(error)))
+            return pages.check_page(site, candidate.model, [], capital(str(error)))
         except Exception as error:
             problem = settings.redact(_brief(error) or type(error).__name__)
             return pages.check_page(
@@ -990,7 +903,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         try:
             ok, said = await run_in_threadpool(pool.convert_again)
         except PoolError as error:
-            ok, said = False, _capital(str(error)) + "."
+            ok, said = False, capital(str(error)) + "."
         return pages.convert_page(
             site, ok, settings.redact(said), what="The new sessions", back="/sessions"
         )

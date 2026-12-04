@@ -16,8 +16,10 @@ import secrets
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
+import pandas as pd
 from fastapi import Request
 
 from comprehension_analysis.config import Settings
@@ -60,6 +62,13 @@ def local_viewer(all_sessions: bool = False) -> Viewer:
         return Viewer(sees=lambda session_id: True)
     calibration = set(calibration_ids())
     return Viewer(sees=lambda session_id: session_id in calibration)
+
+
+@lru_cache(maxsize=8)
+def _rows(path: Path, mtime_ns: int) -> pd.DataFrame:
+    """A converted session's messages, kept while its file is unchanged (`mtime_ns` is part
+    of the key): a run's page and the session's own page read the same ones."""
+    return pd.read_parquet(path)
 
 
 def prompt_versions(candidate: str) -> list[str]:
@@ -169,6 +178,22 @@ class Place:
     def gold_dir(self) -> Path:
         """The label export, when it is here."""
         return self.settings.data_dir / "labels" / "export"
+
+    def session_rows(self, session_id: str) -> pd.DataFrame | None:
+        """A session's converted messages, for the words a run's page shows beside the
+        judge's labels: one of the study's sessions, or a new one. None when it isn't
+        converted here."""
+        folders = [self.messages, *([self.pool.messages] if self.pool is not None else [])]
+        for folder in folders:
+            path = folder / f"{session_id}.parquet"
+            try:
+                # A session is named by a run's own list, but a path is made of it.
+                if path.parent.resolve() != folder.resolve() or not path.is_file():
+                    continue
+                return _rows(path, path.stat().st_mtime_ns)
+            except (OSError, ValueError):
+                continue  # a file that isn't what the converter writes
+        return None
 
     def refresh(self, name: str | None = None) -> None:
         """Bring the runs under `runs_dir` up to date before they are read: all of them, or

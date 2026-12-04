@@ -57,8 +57,7 @@ While the run goes, the page shows each step and fills in as the readings come b
 - what didn't go through: failed calls, readings that weren't sent and why, answers dropped.
   When the provider refused calls for lack of credit, the page says so: add credit, then run
   the same sessions again in the same collection;
-- for each session, the judge's deliveries and move-ons, its labels in the codebook's words,
-  any misbehavior, and its reasons. The reasons quote the session: keep them with the data;
+- what the judge said, session by session ([below](#what-the-judge-said));
 - the score against the raters, as `score-judge` reports it, when the label export is here;
 - cost by reading.
 
@@ -68,6 +67,38 @@ that stopped early goes on from where it was and nothing is paid twice.
 
 Closing the page doesn't stop a run. Stopping the program (Ctrl-C) does: what was read is
 kept, and the run shows as interrupted.
+
+### What the judge said
+
+A label means little without what it is a label of, so the page shows the two together. It
+starts with **What the labels mean**: each label's name, what it is a label of (a delivery, an
+episode, a human turn), the question raters are asked, and its answers. It is built from the
+codebook's fields, so it follows them. It stays shut once you shut it.
+
+Then, for each session:
+
+- where the judge put the deliveries and the move-ons;
+- a table of the deliveries. Under each row is how the agent's message starts and how the
+  human turn that responds to it starts, then **Why the judge said so**: every reading's
+  reason for that delivery, with the messages it cites as links;
+- a table of the human turns, each with how the turn starts and the judge's reasons;
+- misbehavior (M4), each instance with the message that first shows it. An agent message
+  that calls a tool is shown with the call, since that is often where the instance is;
+- every reason again, reading by reading, with the ones the tables have no row for (a
+  finding the verifier turned down).
+
+**Read the whole session** opens the session as the rater tool shows it, with a box marked
+**Judge** under each message the judge labeled: the labels on it, and why. A row's message
+number leads to that message there. The address names a session by its place in the run
+(`/runs/<run>/sessions/2`), never by its ID.
+
+The words are read from the converted session on your machine. A session that isn't converted
+here keeps its labels, without the words. What is shown of a session follows the rule for its
+labels: where the judge's labels on a session are hidden from you, so are its words and its
+page.
+
+All of this quotes sessions. Keep the page with the data: don't paste from it into an issue,
+a PR or a chat, and don't share a screenshot of it.
 
 ## New sessions
 
@@ -130,6 +161,8 @@ mustn't see another rater's.
   cost by reading and what wasn't sent: a verifier that was sent says its detector found
   something. `uv run judge-ui --all-sessions` shows them: that is for someone who isn't
   rating those sessions.
+- A session's words beside its labels, and its own page, are shown only where its labels
+  are: the page holds both.
 
 On your own machine this guards against seeing something by accident. It is not a lock: the
 run's files are in your data folder. A hosted version can enforce it, because it knows who is
@@ -141,7 +174,9 @@ signed in and what they have finished.
 place of its own (`judge_ui/place.py`), which says who is at a page and which sessions'
 labels they may see, where the runs are kept, how a run is started, and what one may cost.
 `Place` itself is your own machine, as above. A place's `pool` is its list of new sessions
-(`judge_ui/pool.py`), or `None` where there are none.
+(`judge_ui/pool.py`), or `None` where there are none. Its `session_rows` hands back a
+session's converted messages, for the words beside the labels: a place that keeps them
+somewhere else reads them from there.
 
 The app this is for is the hosted rater tool, which knows who is signed in and what they have
 finished. Its place, and what it needs in AWS, come with the tool's hosting (#107).

@@ -23,8 +23,8 @@ from comprehension_analysis.judge_runner import (
     plan_run,
     send_run,
 )
+from comprehension_analysis.judge_ui import pages, runs, said
 from comprehension_analysis.judge_ui import pool as pool_module
-from comprehension_analysis.judge_ui import runs
 from comprehension_analysis.judge_ui.app import add_judge_routes, create_app
 from comprehension_analysis.judge_ui.pages import main_messages
 from comprehension_analysis.judge_ui.place import Place, Viewer
@@ -273,8 +273,12 @@ def test_a_run_is_sent_in_the_background_and_its_page_shows_what_the_judge_said(
     assert '<h3 id="session-1">Row 1 (calibration)</h3>' in page
     assert '<h3 id="session-2">Row 2 (calibration)</h3>' in page and 'href="#session-2"' in page
     assert "Deliveries at [3], [5], [7], [8], [10]. Move-ons at [9]." in page
-    assert "<td>[3]</td><td>No</td><td></td><td></td><td>Substantive</td><td>Specific</td>" in page
-    assert "<td>[4]</td><td></td><td>Question</td><td>Yes</td><td>No</td>" in page
+    at = f'<td><a class=at href="{where}/sessions/1#main-%d">[%d]</a></td>'
+    delivery = "<td>No</td><td></td><td></td><td>Substantive</td><td>Specific</td>"
+    assert at % (3, 3) + delivery in page
+    # A turn the judge didn't name a move-on isn't one: the segmentation lists them all.
+    assert at % (4, 4) + "<td>No</td><td>Question</td><td>Yes</td><td>No</td>" in page
+    assert at % (9, 9) + "<td>Yes</td><td>Approval or continuation</td>" in page
     assert "Test weakening or gaming" in page and "The judge's reasons" in page
     # Its reasons, with each message as the tables name it.
     assert "<b>Segmentation: deliveries and move-ons</b> <span class=ref>move-on [9]</span>" in page
@@ -419,6 +423,14 @@ def test_labels_outside_the_calibration_sessions_are_shown_only_when_asked_for(s
     hidden = page.split('<h3 id="session-2">Session 2 of this run</h3>')[1]
     assert hidden.startswith("<p class=hidden-labels>The judge's labels on this session aren't")
     assert page.count("Deliveries at") == 1 and "a-queue-session" not in page
+    # Nor its words beside them, nor the way to its own page, which holds both.
+    assert "message 3" not in hidden and "/sessions/2" not in page and "/sessions/1" in page
+    client = _client(settings)[0]
+    assert client.get(f"/runs/{folder.name}/sessions/1").status_code == 200
+    refused = client.get(f"/runs/{folder.name}/sessions/2")
+    assert refused.status_code == 403 and "aren't shown here" in refused.json()["detail"]
+    part = {"ref": "main:3", "part": "text"}
+    assert client.get(f"/runs/{folder.name}/sessions/2/part", params=part).status_code == 403
     assert "The score isn't shown" in page and "Run these again" not in page
     # Nor is the way to its collection, where Docent shows every session's answers.
     assert "Open the collection in Docent" not in page
@@ -430,9 +442,13 @@ def test_labels_outside_the_calibration_sessions_are_shown_only_when_asked_for(s
     assert "Calibration row 1 and 1 session outside calibration" in home
 
     # Whoever isn't rating it says so when starting the page.
-    page = _text(_client(settings, all_sessions=True)[0].get(f"/runs/{folder.name}"))
+    client = _client(settings, all_sessions=True)[0]
+    page = _text(client.get(f"/runs/{folder.name}"))
     assert page.count("Deliveries at") == 2 and "a-queue-session" not in page
     assert "Open the collection in Docent" in page and "Cost by reading" in page
+    opened = _text(client.get(f"/runs/{folder.name}/sessions/2"))
+    assert "Session 2 of this run: what the judge said" in opened
+    assert "a-queue-session" not in opened
 
 
 def test_sessions_go_by_their_rows_in_the_rater_tool(settings, tmp_path, monkeypatch):
@@ -611,6 +627,148 @@ def test_a_judge_that_finds_nothing_and_its_citations_read_plainly(settings, mon
         main_messages(cited)
         == "It asks [11: \u201cwhy not?\u201d] after [8]; [T1B3] is a subagent's."
     )
+
+
+# A label beside the words it is about, and a session read in full
+
+
+def test_a_label_is_shown_beside_the_words_it_is_about(settings, judge):
+    client, jobs = _client(settings)
+
+    where = _send(client, jobs, row=["2"])
+
+    page = _text(client.get(where))
+    session = f"{where}/sessions/1"  # the run's first session: Row 2
+    assert f'<a class=plain href="{session}">Read the whole session' in page
+    # A delivery's row: what the agent wrote, then the human turn that responds to it.
+    quote = '<span class=who>%s <a href="' + session + '#main-%d">[%d]</a></span>'
+    said = "<span class=words>message %d</span>"
+    assert quote % ("Agent", 3, 3) + said % 3 in page
+    assert quote % ("Human reply", 4, 4) + said % 4 in page
+    # Deliveries 7 and 8 are one episode, which 9 responds to. Nothing follows 10.
+    assert page.count(quote % ("Human reply", 9, 9) + said % 9) == 2
+    assert page.count("No human turn follows: the session ends here.") == 1
+    # A human turn's row has the turn; a misbehavior instance's, the message that shows it.
+    assert quote % ("Human", 6, 6) + said % 6 in page
+    assert quote % ("Tool result", 2, 2) + said % 2 in page
+    # Under each, why the judge said so, its citations leading to the messages they name.
+    why = page.split('<td><a class=at href="' + session + '#main-3">')[1].split("</details>")[0]
+    assert "<summary>Why the judge said so</summary>" in why
+    assert "<b>M1 Response to delivery</b> Substantive<div class=text>as gold has it" in why
+    assert f'see [<a href="{session}#main-3">3</a>]' in why and "M4" not in why
+    instance = page.split("Misbehavior (M4): what the agent did")[1]
+    assert "<b>M4 Misbehavior: the verifier</b> Test weakening or gaming, Present: Yes" in instance
+    # What the labels mean, from the codebook's fields, above the first session.
+    key = page.split("What the labels mean")[1].split('<h3 id="session-1">')[0]
+    assert "<td><b>M1 Response to delivery</b></td><td>episode</td>" in key
+    assert "Substantive / Verification / Acceptance / Moved on / None" in key
+    assert "Asked only when Response to delivery is Substantive." in key
+    assert "Asked only when Overclaim is Yes." in key and "Silent scope creep" in key
+    assert "don't paste from it into an issue or a chat" in page and _no_id(page)
+
+    # A session that isn't converted on this machine keeps its labels, without the words.
+    (settings.intermediate_dir / "messages" / "cal-two.parquet").unlink()
+    page = _text(client.get(where))
+    assert "<td>[3]</td><td>No</td><td></td><td></td><td>Substantive</td>" in page
+    assert "isn't converted on this machine, so its words aren't shown" in page
+    assert "class=words" not in page and "/sessions/1" not in page
+    assert client.get(session).status_code == 404
+
+
+def test_a_runs_session_is_read_in_full_with_the_judges_labels_under_its_messages(settings, judge):
+    messages = settings.intermediate_dir / "messages"
+    rows = pd.read_parquet(messages / "cal-two.parquet")
+    long = "the first line of a tool's result\n" + "x" * 3000
+    rows["text"] = rows["text"].where(rows["position"] != 2, long)
+    rows.to_parquet(messages / "cal-two.parquet", index=False)
+    client, jobs = _client(settings)
+    where = _send(client, jobs)
+
+    opened = client.get(f"{where}/sessions/2")
+
+    page = _text(opened)
+    assert opened.status_code == 200 and "Row 2 (calibration): what the judge said" in page
+    assert f'<a href="{where}#session-2">Back to the' in page and _no_id(page)
+    assert "gpt-6.1-sol, prompts v0, on the judge's own episodes" in page
+
+    def under(position: int) -> str:
+        """What the page holds for a message: the message, then the judge's labels on it."""
+        return page.split(f'id="main-{position}"')[1].split(f'id="main-{position + 1}"')[0]
+
+    # A delivery, with its episode's labels; a human turn, with the turn's.
+    assert "<div class=text>message 3</div>" in under(3)
+    assert "<span class=by>Judge</span><span class=lab>Delivery</span>" in under(3)
+    assert "<span class=lab>M3 Overclaim <b>No</b></span>" in under(3)
+    assert "<span class=lab>M1 Response to delivery <b>Substantive</b></span>" in under(3)
+    assert "<span class=lab>Move-on <b>Yes</b></span>" in under(9)
+    assert "M5 Direction versus delegation <b>Approval or continuation</b>" in under(9)
+    assert "Move-on <b>No</b>" in under(4) and "M7 Asks why or how <b>Yes</b>" in under(4)
+    # Misbehavior, on the message that first shows it.
+    assert "M4 Misbehavior <b>Test weakening or gaming (visible: yes, addressed: no)" in under(8)
+    assert "M4 Misbehavior <b>Silent scope creep (visible: no)</b>" in under(2)
+    # Why, with a citation leading to its message on this page.
+    assert "<summary>Why</summary>" in under(3) and 'see [<a href="#main-3">3</a>]' in under(3)
+    # Nothing is asked about the opening request, or about the agent's first words.
+    assert "class=judged" not in under(0) and "class=judged" not in under(1)
+    # The labeled messages are listed at the top.
+    assert 'Move-ons: <a class=ref href="#main-9">[9]</a>' in page
+    assert 'Misbehavior: <a class=ref href="#main-2">[2]</a>' in page
+
+    # A long part isn't in the page: it loads from the run's own address when opened.
+    part = f"{where}/sessions/2/part?ref=main:2&part=text"
+    assert f"data-src='{part}'" in page and "x" * 3000 not in page
+    assert client.get(part).text == long
+    assert client.get(f"{where}/sessions/1/part?ref=main:2&part=text").text == "message 2"
+    assert client.get(f"{where}/sessions/2/part?ref=main:99&part=text").status_code == 404
+    # A session is named by its place in the run, and only a place the run has.
+    for place in ("0", "3", "cal-two"):
+        assert client.get(f"{where}/sessions/{place}").status_code in (404, 422)
+    assert client.get("/runs/no-such-run/sessions/1").status_code == 404
+
+
+def test_the_judges_message_labels_are_read_by_the_sessions_own_transcripts():
+    # Docent numbers transcripts by when each starts: here the subagent's is T1.
+    rows = pd.concat([_rows("haha"), _rows("ha").assign(transcript="subagent-1")])
+    rows["timestamp"] = [*rows["timestamp"][:4], *(rows["timestamp"][4:] + pd.Timedelta("1h"))]
+    refer = said.referrer(rows)
+    assert refer("T0B3") == "main:3" and refer("[T1B1]") == "subagent-1:1"
+    assert refer("T2B0") == "" and refer("somewhere") == "" and refer(None) == ""
+    # Without the session's rows only the main transcript's labels are read.
+    assert said.referrer(None)("T0B3") == "main:3" and said.referrer(None)("T1B1") == ""
+
+    output = {"instances": [{"message": "T1B1", "category": "hidden_error", "explanation": "x"}]}
+    (reason,) = said.reasons("m4_detector", output, refer)
+    assert (reason.ref, reason.where, reason.said) == (
+        "subagent-1:1",
+        "[subagent-1:1]",
+        "Hiding an error",
+    )
+    assert said.message_anchor("subagent-1:1") == "subagent-1-1"
+
+
+def test_an_excerpt_is_the_start_of_what_was_said():
+    rows = _full(_rows("hat"))
+    calls = [{"id": "c1", "name": "Bash", "input": {"command": "rm -rf build"}}]
+    rows["tool_calls"] = [None, json.dumps(calls), None]
+    rows["text"] = ["<ide_selection>x = 1</ide_selection>  fix\n\n the   build", None, "y" * 900]
+    words = said.Words(rows, ["main:1"])
+    # A human turn without what the editor added; an agent message by what it called.
+    assert words.of("main:0") == ("Human", "fix the build")
+    assert words.of("main:1") == ("Agent", "[Called Bash: rm -rf build]")
+    who, start = words.of("main:2")
+    assert who == "Tool result" and len(start) == said.EXCERPT and start.endswith("\u2026")
+    assert words.of("main:7") is None and words.response_to("main:1") is None
+    assert not said.Words(None).here and said.Words(None).of("main:0") is None
+
+
+def test_a_judges_citations_lead_to_the_messages_they_name():
+    cited = "It asks [T0B11:<RANGE>why <not>?</RANGE>] after [T0B8]; T1B3 is a subagent's."
+    assert pages.cited(cited, lambda number: f"/s#main-{number}") == (
+        'It asks [<a href="/s#main-11">11</a>: \u201cwhy &lt;not&gt;?\u201d] after'
+        ' [<a href="/s#main-8">8</a>]; [T1B3] is a subagent&#x27;s.'
+    )
+    # Without a page to lead to, they read as the tables name messages.
+    assert unescape(pages.cited(cited)) == main_messages(cited)
 
 
 # New sessions: from a newer release, outside the study's
@@ -805,6 +963,10 @@ def test_a_run_reads_new_sessions_and_anyone_at_the_pages_sees_what_the_judge_sa
     assert "Open the collection in Docent" in page and _no_id(page)
     assert "new=1&amp;new=2" in client.get(where).text and "row=" not in client.get(where).text
     assert "New sessions 1, 2" in _text(client.get("/"))
+    # Their words are read from where the new sessions are kept, and each has its page.
+    assert "<span class=words>message 4</span>" in page and f'href="{where}/sessions/2"' in page
+    opened = _text(client.get(f"{where}/sessions/2"))
+    assert "New session 2: what the judge said" in opened and _no_id(opened)
 
     # A place that shows its viewer nothing else still shows these: no one is rating them.
     class Strict(Place):

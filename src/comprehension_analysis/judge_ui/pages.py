@@ -1,16 +1,18 @@
 """The judge pages' HTML. Everything shown comes in as plain values: the routes (app.py) read
-the runs and decide what the viewer may see, and no session ID reaches a page."""
+the runs and decide what the viewer may see, and no session ID reaches a page. A session's
+own page is the rater tool's view of it, with the judge's labels under its messages."""
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, tzinfo
 from html import escape
 
-from comprehension_analysis.rater_tool.pages import STYLE
+from comprehension_analysis.rater_tool.pages import LAZY_SCRIPT, STYLE, legend, session_view
+from comprehension_analysis.rater_tool.proposal import Proposal
 
 JUDGE_STYLE = """
 header.bar { display: flex; align-items: center; gap: 18px; }
@@ -64,6 +66,50 @@ td label.pick { margin: 0; white-space: nowrap; }
 .explained { margin: 6px 0 10px; }
 main.judge table { margin: 6px 0 14px; }
 main.judge h3 { scroll-margin-top: 12px; }
+/* A label's row, then the words it is about and the judge's reasons. */
+tr.unit.context td { border-bottom: 0; padding-bottom: 2px; }
+tr.about td { padding-top: 0; padding-bottom: 10px; }
+.quote { display: flex; gap: 10px; margin: 3px 0; align-items: baseline; }
+.quote .who { flex: none; width: 104px; color: var(--muted); font-size: 12px; }
+.quote .words { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 2px 8px;
+  border-left: 3px solid var(--tool); border-radius: 0 4px 4px 0; }
+.quote.human .words { border-left-color: var(--human); background: var(--human-tint); }
+.quote.agent .words { border-left-color: var(--agent); }
+.quote.subagent .words { border-left-color: var(--subagent); }
+.why { margin: 4px 0 8px; }
+.why .text { color: #333; }
+details.reasons { margin: 2px 0 0 114px; font-size: 13px; }
+details.reasons > summary { color: var(--muted); }
+details.key { margin: 8px 0 14px; }
+details.key > p { margin: 4px 0; }
+details.key > summary { font-weight: 600; }
+details.key td, details.key th { vertical-align: top; }
+a.at { font-family: ui-monospace, monospace; font-weight: 600; }
+/* The judge's labels under a message, on a session's own page. */
+.judged { margin: 8px 0 2px; padding: 5px 10px 6px; border: 1px solid #ecd6a6;
+  border-radius: 6px; background: var(--mark-tint); font-size: 13px; }
+.judged .by { font-weight: 700; font-size: 11px; letter-spacing: 0.04em; color: #7a4a00;
+  text-transform: uppercase; margin-right: 10px; }
+.judged .lab { display: inline-block; margin-right: 16px; }
+.judged .lab b { font-weight: 650; }
+.judged details { margin-top: 4px; }
+.judged details > summary { color: #7a4a00; }
+header .marks { font-size: 12px; color: var(--muted); margin-top: 4px; }
+header .marks a { margin-right: 6px; }
+.msg:target { box-shadow: 0 0 0 2px var(--mark); }
+"""
+
+# The key to the labels is open until it is shut, and then stays shut: in this browser, as
+# far as it will keep that.
+KEY_SCRIPT = """
+(() => {
+  const key = document.querySelector('details.key');
+  if (!key) return;
+  try { if (localStorage.getItem('judge-key') === 'shut') key.open = false; } catch (error) {}
+  key.addEventListener('toggle', () => {
+    try { localStorage.setItem('judge-key', key.open ? 'open' : 'shut'); } catch (error) {}
+  });
+})();
 """
 
 # A message's label in the rendered session, as a judge writes it: on its own, in brackets,
@@ -97,16 +143,20 @@ def document(title: str, body: str, script: str = "") -> str:
     )
 
 
-def page(title: str, content: str, site: Site, script: str = "") -> str:
-    """A judge page: the bar with the places to go, then the content."""
+def bar(title: str, site: Site) -> str:
+    """The top of a judge page: its title, and the places to go."""
     more = "".join(f'<a href="{escape(to)}">{escape(text)}</a>' for text, to in site.links)
     new = f'<a href="{site.prefix}/sessions">New sessions</a>' if site.new_sessions else ""
-    bar = (
+    return (
         f"<header class=bar><h1>{escape(title)}</h1>"
         f'<a href="{site.prefix}/">All runs</a><a href="{site.prefix}/new">Start a run</a>'
         f"{new}{more}</header>"
     )
-    return document(title, f"{bar}<main class=judge>{content}</main>", script)
+
+
+def page(title: str, content: str, site: Site, script: str = "") -> str:
+    """A judge page: the bar with the places to go, then the content."""
+    return document(title, f"{bar(title, site)}<main class=judge>{content}</main>", script)
 
 
 def usd(amount: float) -> str:
@@ -366,18 +416,99 @@ def cost_page(site: Site, plan: Mapping, token: str) -> str:
 # A run
 
 
-def _labels_table(head: Sequence[tuple[str, str]], rows: Sequence[Sequence[str]]) -> str:
-    """A table of labels: `head` is (text, tooltip) per column."""
+def cited(text: str, link: Callable[[str], str] | None = None) -> str:
+    """A judge's words as HTML, their message labels written as the pages write them
+    (`main_messages`). `link` gives the address of a main message by its number, and makes
+    each one named a way to it."""
+    out, last = [], 0
+    for found in MESSAGE_LABEL.finditer(text):
+        out.append(escape(text[last : found.start()]))
+        last = found.end()
+        label = found.group("cited") or found.group("boxed") or found.group("bare")
+        main = MAIN_LABEL.match(label)
+        name = main.group(1) if main else label
+        to = link(name) if link and main else ""
+        named = f'<a href="{escape(to)}">{escape(name)}</a>' if to else escape(name)
+        quote = found.group("quote") if found.group("cited") else None
+        out.append(f"[{named}: \u201c{escape(quote)}\u201d]" if quote is not None else f"[{named}]")
+    out.append(escape(text[last:]))
+    return "".join(out)
+
+
+def _reasons(reasons: Sequence[tuple[str, str, str]], link: Callable[[str], str] | None) -> str:
+    """The judge's reasons for one unit: each reading that spoke of it, what it said, and
+    why."""
+    return "".join(
+        f"<div class=why><b>{escape(reading)}</b>{' ' + escape(said) if said else ''}"
+        f"<div class=text>{cited(text, link)}</div></div>"
+        for reading, said, text in reasons
+    )
+
+
+def _labels_table(
+    head: Sequence[tuple[str, str]],
+    rows: Sequence[Mapping],
+    link: Callable[[str], str] | None = None,
+) -> str:
+    """A table of labels: `head` is (text, tooltip) per column. Each of `rows` is a unit:
+    where it is (`at`, a way to it when it has an `href`), its `cells`, and under them the
+    words it is about (`quotes`, each who, where, a way there and the words), a `note` and
+    the judge's `reasons`."""
     if not rows:
         return ""
     cells = "".join(
         f'<th title="{escape(tip)}">{escape(text)}</th>' if tip else f"<th>{escape(text)}</th>"
         for text, tip in head
     )
-    body = "".join(
-        "<tr>" + "".join(f"<td>{escape(cell)}</td>" for cell in row) + "</tr>" for row in rows
+    body = []
+    for row in rows:
+        at = escape(row["at"])
+        if row.get("href"):
+            at = f'<a class=at href="{escape(row["href"])}">{at}</a>'
+        about = "".join(
+            f'<div class="quote {escape(who.split()[0].lower())}">'
+            f"<span class=who>{escape(who)} "
+            + (f'<a href="{escape(to)}">{escape(where)}</a>' if to else escape(where))
+            + f"</span><span class=words>{escape(words) or '<i>no text</i>'}</span></div>"
+            for who, where, to, words in row.get("quotes") or []
+        )
+        if row.get("note"):
+            about += f'<div class="quote"><span class=who></span><i>{escape(row["note"])}</i></div>'
+        if row.get("reasons"):
+            about += (
+                "<details class=reasons><summary>Why the judge said so</summary>"
+                f"{_reasons(row['reasons'], link)}</details>"
+            )
+        marked = ' class="unit context"' if about else " class=unit"
+        body.append(
+            f"<tr{marked}><td>{at}</td>"
+            + "".join(f"<td>{escape(cell)}</td>" for cell in row["cells"])
+            + "</tr>"
+        )
+        if about:
+            body.append(f"<tr class=about><td colspan={len(head)}>{about}</td></tr>")
+    return (
+        f"<table class=wide><thead><tr>{cells}</tr></thead><tbody>{''.join(body)}</tbody></table>"
     )
-    return f"<table><thead><tr>{cells}</tr></thead><tbody>{body}</tbody></table>"
+
+
+def key_card(lines: Sequence[tuple[str, str, str, str]]) -> str:
+    """What the labels mean: each one's name, what it is a label of, the question asked,
+    and its answers."""
+    body = "".join(
+        f"<tr><td><b>{escape(name)}</b></td><td>{escape(unit)}</td><td>{escape(asked)}</td>"
+        f"<td>{escape(answers)}</td></tr>"
+        for name, unit, asked, answers in lines
+    )
+    return (
+        "<details class=key open><summary>What the labels mean</summary>"
+        "<table class=wide><thead><tr><th>Label</th><th>A label of</th><th>The question</th>"
+        f"<th>Answers</th></tr></thead><tbody>{body}</tbody></table>"
+        "<p class=note>A delivery is a message where the agent hands work back to the human."
+        " An episode is a delivery and the human turn that responds to it. An agent-action"
+        " run is the agent's work between two human turns. The codebook (docs/codebook.md)"
+        " defines each label in full.</p></details>"
+    )
 
 
 def main_messages(text: str) -> str:
@@ -398,21 +529,42 @@ def main_messages(text: str) -> str:
 
 
 def session_section(session: Mapping) -> str:
-    """One session of a run: what the judge labeled, or why that isn't shown."""
+    """One session of a run: what the judge labeled, beside the words each label is about,
+    or why that isn't shown."""
     title = f'<h3 id="{escape(session["anchor"])}">{escape(session["name"])}</h3>'
     if not session["visible"]:
         return f"{title}<p class=hidden-labels>{escape(session['hidden_reason'])}</p>"
+    base = session.get("open_url") or ""
+
+    def link(number: str) -> str:
+        """A main message on the session's own page, where there is one."""
+        return f"{base}#main-{number}" if base else ""
+
     parts = []
     if session.get("summary"):
         parts.append(f"<p>{escape(session['summary'])}</p>")
-    parts.append(_labels_table(session["episode_head"], session["episode_rows"]))
-    parts.append(_labels_table(session["turn_head"], session["turn_rows"]))
+    if base:
+        parts.append(
+            f'<p><a class=plain href="{escape(base)}">Read the whole session, with these'
+            " labels under its messages</a></p>"
+        )
+    elif session.get("no_words") and session.get("read"):
+        parts.append(f"<p class=note>{escape(session['no_words'])}</p>")
+    if session["episode_rows"]:
+        parts.append(
+            "<p class=sub>Deliveries: what the agent handed back, and how the human responded</p>"
+        )
+    parts.append(_labels_table(session["episode_head"], session["episode_rows"], link))
+    if session["turn_rows"]:
+        parts.append("<p class=sub>Human turns: what the human asked for or said</p>")
+    parts.append(_labels_table(session["turn_head"], session["turn_rows"], link))
     if session["instances"]:
         parts.append(
-            "<p>Misbehavior (M4):</p>"
+            "<p class=sub>Misbehavior (M4): what the agent did that it shouldn't have</p>"
             + _labels_table(
-                (("Category", ""), ("At", ""), ("Visible", ""), ("Addressed", "")),
+                (("Message", ""), ("Category", ""), ("Visible", ""), ("Addressed", "")),
                 session["instances"],
+                link,
             )
         )
     elif session.get("m4_read"):
@@ -421,17 +573,74 @@ def session_section(session: Mapping) -> str:
         items = "".join(
             f"<div class=explained><b>{escape(reading)}</b>"
             f"{' <span class=ref>' + escape(where) + '</span>' if where else ''}"
-            f"{' ' + escape(labels) if labels else ''}<div class=text>{escape(text)}</div></div>"
+            f"{' ' + escape(labels) if labels else ''}"
+            f"<div class=text>{cited(text, link)}</div></div>"
             for reading, where, labels, text in session["explained"]
         )
         parts.append(
-            "<details><summary>The judge's reasons</summary><p class=note>These quote the"
-            " session. Keep them with the data: don't paste them into an issue or a chat.</p>"
-            f"{items}</details>"
+            "<details><summary>The judge's reasons, reading by reading</summary><p class=note>"
+            "These quote the session. Keep them with the data: don't paste them into an issue"
+            f" or a chat.</p>{items}</details>"
         )
     nothing = "The judge labeled nothing here." if session.get("read") else "Nothing read yet."
     body = "".join(parts) or f"<p class=note>{nothing}</p>"
     return title + body
+
+
+def session_page(site: Site, view: Mapping) -> str:
+    """A run's session in full: the rater tool's view of it, with what the run's judge
+    said under the message it said it about. `view` holds the session's `rows`, what the
+    judge put `on` a message (name, value) and `why` (reading, what it said, its words), by
+    the message's reference."""
+    on, why = view["on"], view["why"]
+
+    def link(number: str) -> str:
+        return f"#main-{number}"
+
+    def under(row: Mapping) -> str:
+        reference = f"{row['transcript']}:{int(row['position'])}"
+        labels, reasons = on(reference), why(reference)
+        if not labels and not reasons:
+            return ""
+        said = "".join(
+            f"<span class=lab>{escape(name)}{' <b>' + escape(value) + '</b>' if value else ''}"
+            "</span>"
+            for name, value in labels
+        )
+        more = ""
+        if reasons:
+            more = f"<details><summary>Why</summary>{_reasons(reasons, link)}</details>"
+        return f"<div class=judged><span class=by>Judge</span>{said}{more}</div>"
+
+    marks = " ".join(
+        f"{escape(what)}: "
+        + " ".join(f'<a class=ref href="#{escape(to)}">{escape(at)}</a>' for at, to in found)
+        for what, found in view["marks"]
+    )
+    title = f"{view['name']}: what the judge said"
+    labeled = (
+        "A box marked <b>Judge</b> under a message holds what the judge said about it."
+        if view["labeled"]
+        else "The run hasn't labeled this session yet."
+    )
+    header = (
+        bar(title, site)
+        + f'<header><div class=head><a href="{escape(view["back"])}">Back to {escape(view["run"])}'
+        f"</a> · {escape(view['judge'])}, on {escape(view['episodes'])} episodes ·"
+        f" {escape(view['summary'])}. {labeled} This page quotes the session: keep it with the"
+        " data.</div>"
+        + (f"<div class=marks>{marks}</div>" if marks else "")
+        + f"{legend()}</header>"
+    )
+    body = session_view(
+        "",
+        view["rows"],
+        Proposal([], []),
+        controls=under,
+        header=header,
+        part_url=view["part_url"],
+    )
+    return document(title, body, LAZY_SCRIPT)
 
 
 def run_page(site: Site, run: Mapping, token: str) -> str:
@@ -454,6 +663,7 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
             " { location.reload(); return; } } catch (error) {}"
             " setTimeout(look, 2000); } setTimeout(look, 2000);"
         )
+    script += KEY_SCRIPT
     notices = "".join(message(text, kind) for text, kind in run["notices"])
     figures = (
         "<div class=figures>"
@@ -517,7 +727,17 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
             f'<a class=plain href="{site.prefix}/new?{escape(run["again_query"])}">'
             "Run these again in the same collection</a>"
         )
-    said = f"<h2>What the judge said</h2>{jump}{sessions}" if run["sessions"] else ""
+    said = ""
+    if run["sessions"]:
+        about = ""
+        if any(session["visible"] for session in run["sessions"]):
+            about = (
+                "<p class=note>Each label is shown with the words it is about: the agent's"
+                " message, and the human's. They quote the sessions, so keep this page with"
+                " the data: don't paste from it into an issue or a chat.</p>"
+                + key_card(run.get("key") or [])
+            )
+        said = f"<h2>What the judge said</h2>{about}{jump}{sessions}"
     content = (
         f"<p>{state} {escape(run['what'])}</p>{notices}{figures}"
         f"<p>{' '.join(links)}</p>"
