@@ -208,6 +208,13 @@ def _sessions_words(session_ids: Sequence[str], new: Mapping[str, int] | None = 
     return " and ".join(parts) or "no sessions"
 
 
+def _named(candidate: object) -> str:
+    """A candidate's name as a page writes it: with what it is here for, when it isn't one
+    of the spec's candidates for the judge."""
+    known = CANDIDATES.get(str(candidate))
+    return f"{candidate} ({known.note})" if known and known.note else str(candidate)
+
+
 def _new_words(entry: Entry) -> str:
     """A new session as the form lists it: by number, with its size."""
     size = f"{entry.messages:,} messages"
@@ -494,7 +501,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         """What the form offers, and what is picked: `params` when it names anything, the
         usual run otherwise."""
         judges = [
-            (f"{name}/{version}", f"{name}, prompts {version}")
+            (f"{name}/{version}", f"{_named(name)}, prompts {version}")
             for name in CANDIDATES
             for version in prompt_versions(name)
         ]
@@ -639,7 +646,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             site,
             {
                 "what": (
-                    f"{candidate.name} with prompts {asked.version}"
+                    f"{_named(candidate.name)} with prompts {asked.version}"
                     f" ({version_hash(candidate.name, asked.version)}), reading"
                     f" {_sessions_words(plan.session_ids, numbers())} on"
                     f" {EPISODE_WORDS[asked.episodes]}"
@@ -840,7 +847,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             {
                 "title": f"The {place.when(run.started)} run",
                 "what": (
-                    f"{about.get('candidate')} with prompts {version}"
+                    f"{_named(about.get('candidate'))} with prompts {version}"
                     f" ({about.get('prompts')}), on {_sessions_words(run.session_ids, new)},"
                     f" {EPISODE_WORDS.get(str(about.get('episodes')), '')} episodes."
                     f" Started {place.when(run.started)}{f' by {by}' if by else ''}{ended}."

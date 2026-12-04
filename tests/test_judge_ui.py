@@ -194,7 +194,7 @@ def test_the_first_page_says_what_a_run_needs(settings, tmp_path):
 
     assert "A Docent key is in your .env." in page
     assert "The 3 calibration sessions are converted and current." in page
-    assert "Prompt versions here: gpt-6.1-sol: v0." in page
+    assert "Prompt versions here: gpt-6.1-sol: v0; gpt-6.1-terra: v0; muse-ember: v0;" in page
     assert "No label export on this machine." in page and "No runs yet." in page
     assert "Convert the calibration sessions now" not in page and _no_id(page)
 
@@ -218,6 +218,11 @@ def test_the_form_offers_the_calibration_rows_and_working_out_the_cost_sends_not
     form = _text(client.get("/new"))
     assert all(f"Row {row} (calibration)" in form for row in (1, 2, 3))
     assert "only the calibration ones can be picked here" in form
+    # Every candidate with a prompt version can be picked, and the form says which of them
+    # can't become the judge.
+    assert ">gpt-6.1-sol, prompts v0<" in form and ">muse-ember, prompts v0<" in form
+    assert ">claude-opus-5.5 (calibration only: not eligible as the judge), prompts v0<" in form
+    assert ">ergo-1.0 (a trial: not one of the spec's candidates), prompts v0<" in form
     # The list of new sessions is empty, and the way to it is on every page.
     assert 'None on the list yet: <a href="/sessions">add some</a>' in form
     assert '<a href="/new">Start a run</a><a href="/sessions">New sessions</a>' in form
@@ -230,6 +235,12 @@ def test_the_form_offers_the_calibration_rows_and_working_out_the_cost_sends_not
     assert "Expected is the input at list price. Answers add little" in page
     assert "calibration rows 1, 2 on the judge's own episodes: all ten readings" in page
     assert "Row 1 (calibration)" in page and "Row 3 (calibration)" not in page
+    # Another candidate is priced at its own rates, and the page says what it is here for.
+    other = _text(client.get("/cost", params={**FORM, "judge": "claude-sonnet-5.5/v0"}))
+    assert (
+        "claude-sonnet-5.5 (calibration only: not eligible as the judge) with prompts v0" in other
+    )
+    assert "Send to the judge" in other and _no_id(other)
     assert page.count("<b>20</b>") == 1 and _no_id(page)  # ten readings of two sessions
     # The choices travel with the button, and nothing was written.
     assert '<input type=hidden name="row" value="2">' in page

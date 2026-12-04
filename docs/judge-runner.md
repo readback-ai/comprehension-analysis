@@ -171,9 +171,36 @@ all ten readings of that session):
 - With our key saved under the calling account, Docent's Usage page listed the spend under
   that key and the free allowance stayed untouched.
 
+## The candidates
+
+`judge_runner.CANDIDATES` holds each candidate under the name Docent's catalog gives its
+model, with its efforts and list prices. The names are the catalog's of Dec 3, 2026 (#109):
+
+| Candidate | Model in Docent | Effort | What it is here for |
+| --- | --- | --- | --- |
+| `gpt-6.1-sol` | `openai/gpt-6.1-sol` | high for the M3 and M4 detector and verifier, medium for the rest | The default judge |
+| `gpt-6.1-terra` | `openai/gpt-6.1-terra` | medium | The fallback cheap challenger |
+| `muse-ember` | `openrouter/meta/muse-ember` | high | The first cheap challenger |
+| `ergo-1.0` | `openrouter/amazon/ergo-1.0` | as gpt-6.1-sol | A trial: not one of the spec's candidates |
+| `claude-sonnet-5.5` | `openrouter/anthropic/claude-sonnet-5.5` | as gpt-6.1-sol | Calibration only |
+| `claude-opus-5.5` | `openrouter/anthropic/claude-opus-5.5` | as gpt-6.1-sol | Calibration only |
+
+- A model reached through OpenRouter is paid with the OpenRouter key saved in Docent
+  (Settings, Model Providers). Docent's catalog also lists the two Claude models under
+  `anthropic/`, which would need an Anthropic key there.
+- **Muse Ember's effort.** The spec sets max. Docent's catalog offers the model at low,
+  medium and high only, so it runs at high here. Whether that will do, or MiMo-V2.6-Pro
+  takes its place (the catalog has `openrouter/xiaomi/mimo-v2.6-pro`), is the PI's to say.
+- **Amazon Ergo** was released on Dec 1, 2026 and isn't in the spec. OpenRouter says the
+  model takes no response format there, so the shape of an answer isn't enforced: a reading
+  whose answer doesn't parse is logged as failed. Amazon Bedrock does enforce a shape for it,
+  but Docent has no Bedrock provider, so that would take a backend of our own.
+- Every candidate's `v0` is the same text, the baseline written from the codebook, so first
+  runs differ by the model alone. Each is then tuned in its own versions and its own `log.md`.
+- The first read of a new candidate is one session, one reading:
+  `uv run run-judge ID --candidate NAME --prompts v0 --episodes own --readings m5`, after
+  `--check` shows its catalog entries.
+
 ## Not here yet
 
-The other candidates (Muse Ember at max effort, GPT-6.1 Terra, and the two Claude models as
-calibration) aren't in `judge_runner.CANDIDATES`: each needs its model as Docent's catalog
-names it, which the Docent check settles (#109). Reading a sample of episodes three times for
-the consistency figure (spec section 5) isn't here either.
+Reading a sample of episodes three times for the consistency figure (spec section 5).

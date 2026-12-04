@@ -33,7 +33,10 @@ The first page checks each of these and says how to get what is missing:
 **Start a run** asks for the judge and prompt version, which sessions (calibration sessions,
 or new sessions, not both in one run), where the episodes come from, which readings (all ten
 unless changed), and the Docent collection: a new one, or an earlier run's. No session is
-ticked to begin with: which ones a run reads, and pays for, is yours to say.
+ticked to begin with: which ones a run reads, and pays for, is yours to say. The judge is any
+candidate with a prompt version ([judge-runner.md](judge-runner.md#the-candidates)); the
+form says which are calibration only or a trial, and the cost is worked out at that
+candidate's own prices.
 
 **Work out the cost** sends nothing. It shows the calls, the tokens, and two figures in
 dollars at the model's list price: what to expect (the input, plus answers as long as on

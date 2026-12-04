@@ -83,13 +83,23 @@ class RunError(ValueError):
 
 # Candidates
 
+# What a candidate is here for (spec §5 and §10, Judge choice).
+JUDGE = "judge"  # one of the spec's candidates for the study's judge
+CALIBRATION = "calibration"  # read on the pilot only: a Claude model can't judge Claude's sessions
+TRIAL = "trial"  # not among the spec's candidates: here to be tried
+ROLE_NOTES = {
+    JUDGE: "",
+    CALIBRATION: "calibration only: not eligible as the judge",
+    TRIAL: "a trial: not one of the spec's candidates",
+}
+
 
 @dataclass(frozen=True)
 class Candidate:
     """A judge candidate and its fixed settings (spec §5)."""
 
     name: str
-    model: str  # as Docent names it: provider/model
+    model: str  # as Docent's catalog names it: provider/model
     effort: str  # reasoning effort for most readings
     high_effort: str  # for the M3 and M4 detector and verifier
     # List prices, in USD per million tokens, for the estimates: Docent's results give
@@ -102,6 +112,12 @@ class Candidate:
     long_prompt: int | None = None
     long_input: float = 1.0
     long_output: float = 1.0
+    role: str = JUDGE
+
+    @property
+    def note(self) -> str:
+        """What to say of the candidate wherever it is picked; empty for a spec candidate."""
+        return ROLE_NOTES[self.role]
 
     def effort_for(self, reading: Reading) -> str:
         return self.high_effort if reading.high_effort else self.effort
@@ -135,6 +151,81 @@ CANDIDATES = {
             long_prompt=272_000,
             long_input=2.0,
             long_output=1.5,
+        ),
+        # The other candidates, each under the name Docent's catalog gave it on Dec 3, 2026
+        # (#109), with list prices read that day. The models reached through OpenRouter are
+        # paid with the OpenRouter key saved in Docent.
+        #
+        # GPT-6.1 Terra, the fallback cheap challenger: medium effort throughout (spec §5).
+        # OpenAI lists $1 input, $0.05 cached input, $1.25 cache writes and $5 output, and
+        # above 272,000 tokens $2 and $7.50.
+        Candidate(
+            "gpt-6.1-terra",
+            "openai/gpt-6.1-terra",
+            effort="medium",
+            high_effort="medium",
+            input_usd=1.00,
+            cached_usd=0.05,
+            cache_write_usd=1.25,
+            output_usd=5.00,
+            long_prompt=272_000,
+            long_input=2.0,
+            long_output=1.5,
+        ),
+        # Muse Ember, the first cheap challenger. The spec sets it at max effort, and Docent's
+        # catalog offers it at low, medium and high only: high is the nearest, until the PI
+        # says whether that will do or MiMo-V2.6-Pro takes its place (#109). OpenRouter lists
+        # $0.10 input, $0.004 cache reads, $0.125 cache writes and $0.50 output.
+        Candidate(
+            "muse-ember",
+            "openrouter/meta/muse-ember",
+            effort="high",
+            high_effort="high",
+            input_usd=0.10,
+            cached_usd=0.004,
+            cache_write_usd=0.125,
+            output_usd=0.50,
+        ),
+        # Amazon Ergo 1.0, released Dec 1, 2026 and not in the spec: gpt-6.1-sol's efforts
+        # until the PI sets its own. OpenRouter lists $1 input, $0.03 cache reads and $3
+        # output, and no price for cache writes, which are counted as input here. It also
+        # says the model doesn't take a response format there, so an answer's shape isn't
+        # enforced: expect answers that don't parse.
+        Candidate(
+            "ergo-1.0",
+            "openrouter/amazon/ergo-1.0",
+            effort="medium",
+            high_effort="high",
+            input_usd=1.00,
+            cached_usd=0.03,
+            cache_write_usd=1.00,
+            output_usd=3.00,
+            role=TRIAL,
+        ),
+        # The two Claude models, read on the pilot as calibration at gpt-6.1-sol's efforts
+        # (spec §5). Anthropic lists $2 input, $0.10 cache reads, $2.50 cache writes and $10
+        # output for Sonnet 5.5, and twice each for Opus 5.5.
+        Candidate(
+            "claude-sonnet-5.5",
+            "openrouter/anthropic/claude-sonnet-5.5",
+            effort="medium",
+            high_effort="high",
+            input_usd=2.00,
+            cached_usd=0.10,
+            cache_write_usd=2.50,
+            output_usd=10.00,
+            role=CALIBRATION,
+        ),
+        Candidate(
+            "claude-opus-5.5",
+            "openrouter/anthropic/claude-opus-5.5",
+            effort="medium",
+            high_effort="high",
+            input_usd=4.00,
+            cached_usd=0.20,
+            cache_write_usd=5.00,
+            output_usd=20.00,
+            role=CALIBRATION,
         ),
     )
 }
