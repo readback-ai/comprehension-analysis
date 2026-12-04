@@ -133,6 +133,15 @@ here keeps its labels, without the words. What is shown of a session follows the
 labels: where the judge's labels on a session are hidden from you, so are its words and its
 page.
 
+**How it is set.** What was said in a session, and what the judge wrote about it, is in a
+serif: the record. The pages' own words and controls are in the system's sans. Every voice
+has a rule of its color down its left side: blue for the human, green for the agent and
+purple for a subagent, as in the rater tool, and yellow for the judge. A yes the judge gave is
+marked in the same yellow and a no is quiet, so a column can be read down for where
+something was found. The dark bar at the top is these pages' alone: the rater tool's is
+white, so a rater can tell at a glance which of the two they are on. Nothing is loaded from
+outside the page: the faces are ones the machine has.
+
 All of this quotes sessions. Keep the page with the data: don't paste from it into an issue,
 a PR or a chat, and don't share a screenshot of it.
 

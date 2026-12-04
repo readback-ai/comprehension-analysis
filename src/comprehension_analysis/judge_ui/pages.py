@@ -15,90 +15,212 @@ from comprehension_analysis.rater_tool.pages import LAZY_SCRIPT, STYLE, legend, 
 from comprehension_analysis.rater_tool.proposal import Proposal
 
 JUDGE_STYLE = """
-header.bar { display: flex; align-items: center; gap: 18px; }
-header.bar h1 { flex: 1; }
-header.bar a { font-size: 13px; }
-main.judge { max-width: 980px; margin: 0 auto; padding: 14px 24px 80px; flex: none; }
-main.judge h2 { font-size: 15px; margin: 26px 0 8px; }
-main.judge h3 { font-size: 14px; margin: 18px 0 6px; }
-.note { color: var(--muted); font-size: 13px; }
-.card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; margin: 12px 0;
+/* The judge pages' own look, over the rater tool's (STYLE).
+   - The record is set in a reading serif: what was said in a session, and what the judge
+     wrote about it. The pages' own words and controls are in the system's sans.
+   - Every voice has a rule of its color down its left side: the human's blue, the agent's
+     green and a subagent's purple, as in the rater tool, and yellow for the judge. A yes
+     the judge gave is marked in the same yellow, as with a highlighter.
+   - The dark bar is these pages' alone. The rater tool's is white: a rater can tell at a
+     glance which of the two they are on. */
+body.judge-pages { --serif: Charter, "Bitstream Charter", "Iowan Old Style", Cambria, Georgia,
+    serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --bar: #1e2430; --rule: #cfd4dc; --hush: #f4f5f7; --judge: #f2cb4e; --judge-tint: #fff9df;
+  --judge-ink: #5c4300; --caution: #d98a12;
+  font-size: 15px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
+body.judge-pages :focus-visible { outline: 2px solid var(--caution); outline-offset: 2px;
+  border-radius: 3px; }
+
+header.bar { display: flex; align-items: center; gap: 20px; padding: 0 28px; min-height: 50px;
+  background: var(--bar); border-bottom: 0; }
+header.bar .brand { color: #fff; font-weight: 650; font-size: 15px; text-decoration: none;
+  letter-spacing: 0.01em; padding: 2px 0; box-shadow: inset 0 -3px 0 var(--judge); }
+header.bar nav { display: flex; flex-wrap: wrap; gap: 2px; margin-left: auto; }
+header.bar nav a { color: #c5ccd8; font-size: 14px; text-decoration: none; padding: 6px 12px;
+  border-radius: 6px; }
+header.bar nav a:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
+header.bar nav a[aria-current] { color: #fff; background: rgba(255, 255, 255, 0.15); }
+
+main.judge { max-width: 1020px; margin: 0 auto; padding: 30px 28px 96px; flex: none; }
+main.judge > h1 { font: 600 30px/1.2 var(--serif); letter-spacing: -0.012em;
+  margin: 0 0 10px; }
+main.judge h2 { font-size: 20px; font-weight: 650; line-height: 1.3; margin: 44px 0 10px;
+  padding-top: 18px; border-top: 1px solid var(--line); scroll-margin-top: 12px; }
+main.judge > h2:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+main.judge h3 { font: 600 19px/1.3 var(--serif); margin: 30px 0 8px;
+  scroll-margin-top: 12px; }
+main.judge p { margin: 10px 0; max-width: 78ch; }
+main.judge a { color: inherit; text-decoration-color: #aab1bd; text-decoration-thickness: 1px;
+  text-underline-offset: 2px; }
+main.judge a:hover { text-decoration-color: currentColor; }
+.note { color: var(--muted); font-size: 13.5px; }
+.lede { font-size: 15.5px; }
+.lede .state { margin-right: 6px; vertical-align: 1px; }
+.jump { color: var(--muted); font-size: 13.5px; display: flex; flex-wrap: wrap; gap: 6px 8px;
+  align-items: center; max-width: none; }
+main.judge .jump a { color: var(--ink); text-decoration: none; padding: 2px 10px;
+  border: 1px solid var(--rule); border-radius: 999px; }
+main.judge .jump a:hover { border-color: var(--ink); }
+.sub { font-weight: 600; font-size: 13.5px; color: #3d434c; margin: 20px 0 4px; }
+button + .note, a.go + .note, a.plain + .note { margin-left: 10px; }
+/* A session's own header, under the bar: not the bar, whose links are light on dark. */
+body.judge-pages > header:not(.bar) a { color: inherit; text-decoration-color: #aab1bd; }
+.hidden-labels { color: var(--muted); font-style: italic; }
+
+/* Notices. A caution has an amber rule; something that went wrong, a red one. */
+.card { border: 1px solid var(--line); border-radius: 10px; padding: 14px 18px; margin: 16px 0;
   background: var(--paper); }
-.card.warn { border-color: #ecd6a6; background: var(--mark-tint); }
-.card.bad { border-color: #f1b9b7; background: #fdf1f0; }
-.checks { list-style: none; padding: 0; margin: 6px 0; }
-.checks li { padding: 3px 0 3px 24px; position: relative; }
+.card.warn, .card.bad { border: 0; border-left: 4px solid var(--caution);
+  border-radius: 0 8px 8px 0; background: var(--mark-tint); padding: 12px 18px; }
+.card.bad { border-left-color: #c8372d; background: #fdf1f0; }
+.card ul { margin: 6px 0 2px; padding-left: 20px; }
+.checks { list-style: none; padding: 0; margin: 8px 0 10px; }
+.checks li { padding: 3px 0 3px 26px; position: relative; }
 .checks li::before { position: absolute; left: 2px; font-weight: 700; }
 .checks li.ok::before { content: "\\2713"; color: #2d6a3e; }
 .checks li.missing::before { content: "\\2717"; color: var(--alert); }
 .checks li.optional::before { content: "\\2013"; color: var(--muted); }
-.state { display: inline-block; font-size: 12px; font-weight: 600; padding: 0 8px;
-  border-radius: 9px; line-height: 20px; white-space: nowrap; }
+
+/* Where a run stands. */
+.state { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px;
+  font-weight: 600; padding: 2px 10px 2px 9px; border-radius: 999px; line-height: 18px;
+  white-space: nowrap; }
+.state::before { content: ""; width: 7px; height: 7px; border-radius: 50%;
+  background: currentColor; }
 .state.running { background: #e4ecff; color: #1f4fae; }
 .state.finished { background: #e3f3e8; color: #1f6a3a; }
 .state.cut-short, .state.interrupted, .state.part-read { background: #fff1d6;
   color: #8a5300; }
-.figures { display: flex; flex-wrap: wrap; gap: 10px 32px; margin: 10px 0; }
-.figure b { display: block; font-size: 20px; font-weight: 650;
+@media (prefers-reduced-motion: no-preference) {
+  .state.running::before { animation: going 1.4s ease-in-out infinite; }
+  @keyframes going { 50% { opacity: 0.25; } } }
+
+/* What a run cost: the money first, the counts after it. */
+.figures { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 40px;
+  margin: 20px 0 16px; padding: 16px 0 14px; border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line); }
+.figure b { display: block; font-size: 22px; font-weight: 600; line-height: 1.2;
   font-variant-numeric: tabular-nums; }
-.figure span { font-size: 12px; color: var(--muted); }
-form .field { margin: 16px 0; }
-form .field > label, form legend { font-weight: 600; display: block; margin-bottom: 4px;
-  padding: 0; }
-fieldset { border: 0; padding: 0; margin: 16px 0; }
-label.pick { display: block; font-weight: 400; margin: 3px 0; }
-label.pick.off { color: var(--muted); }
-select, input { font: inherit; }
-button.go, a.go { background: var(--human); color: #fff; border: 0; border-radius: 6px;
-  padding: 7px 14px; cursor: pointer; text-decoration: none; display: inline-block; }
-button.go[disabled] { background: #b8c2d6; cursor: not-allowed; }
-button.plain, a.plain { background: var(--shade); border: 1px solid var(--line);
-  border-radius: 6px; padding: 5px 12px; cursor: pointer; color: var(--ink);
-  text-decoration: none; display: inline-block; }
+.figure:first-child b { font-size: 32px; letter-spacing: -0.01em; }
+.figure span { font-size: 12.5px; color: var(--muted); }
+
+/* Forms. */
+form .field { margin: 20px 0; }
+form .field > label, form legend { font-weight: 650; font-size: 16px; display: block;
+  margin-bottom: 6px; padding: 0; }
+fieldset { border: 0; padding: 0; margin: 22px 0; }
+label.pick { display: block; width: fit-content; min-width: min(340px, 100%);
+  box-sizing: border-box; font-weight: 400; margin: 1px -10px; padding: 5px 10px;
+  border-radius: 7px; cursor: pointer; }
+label.pick:hover { background: var(--hush); }
+label.pick:has(input:checked) { background: #eceff3; }
+label.pick.off { color: var(--muted); cursor: default; }
+label.pick.off:hover { background: none; }
+td label.pick { margin: 0; padding: 0; min-width: 0; white-space: nowrap; }
+td label.pick:hover, td label.pick:has(input:checked) { background: none; }
+tr:has(td input:checked) td { background: #f3f5f8; }
+p > label.pick { margin-bottom: 6px; }
+input[type=checkbox], input[type=radio] { accent-color: var(--ink); width: 15px; height: 15px;
+  margin: 0 7px 0 0; vertical-align: -2px; }
+select, input, textarea { font: inherit; }
+select, input[type=text], input[type=number], textarea { border: 1px solid var(--rule);
+  border-radius: 7px; padding: 6px 10px; background: var(--paper); color: var(--ink); }
+select { max-width: 100%; }
+textarea { width: 100%; max-width: 560px; box-sizing: border-box; }
+input[type=file]::file-selector-button { font: inherit; color: var(--ink);
+  background: var(--paper); border: 1px solid var(--rule); border-radius: 7px;
+  padding: 6px 13px; margin-right: 12px; cursor: pointer; }
+button.go, a.go, main.judge a.go { background: var(--ink); color: #fff;
+  border: 1px solid var(--ink); border-radius: 7px; padding: 8px 17px; font-weight: 600;
+  cursor: pointer; text-decoration: none; display: inline-block; }
+button.go:hover, a.go:hover { background: #000; }
+button.go[disabled] { background: #c3c8d0; border-color: #c3c8d0; cursor: not-allowed; }
+button.plain, a.plain, main.judge a.plain { background: var(--paper);
+  border: 1px solid var(--rule); border-radius: 7px; padding: 6px 13px; cursor: pointer;
+  color: var(--ink); text-decoration: none; display: inline-block; }
+button.plain:hover, a.plain:hover { border-color: var(--ink); }
 form.inline { display: inline; }
+
+/* Tables: flush with the text's edge, quiet headings, figures in line. */
+main.judge table { margin: 8px 0 18px; }
+main.judge th, main.judge td { padding: 9px 22px 9px 0; vertical-align: top;
+  border-bottom-color: var(--line); font-size: 14px; }
+main.judge th { font-size: 12.5px; font-weight: 600; color: var(--muted);
+  vertical-align: bottom; border-bottom-color: var(--rule); padding-top: 4px;
+  padding-bottom: 6px; }
+main.judge th:last-child, main.judge td:last-child { padding-right: 0; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 table.wide { width: 100%; }
-pre.log { max-height: 260px; overflow: auto; }
-pre.score { font-size: 12px; overflow-x: auto; white-space: pre; }
-.hidden-labels { color: var(--muted); font-style: italic; }
-.sub { font-weight: 600; font-size: 13px; margin: 12px 0 2px; }
-textarea { font: inherit; width: 100%; max-width: 560px; box-sizing: border-box; }
-td label.pick { margin: 0; white-space: nowrap; }
-.explained { margin: 6px 0 10px; }
-main.judge table { margin: 6px 0 14px; }
-main.judge h3, main.judge h2 { scroll-margin-top: 12px; }
-/* A label's row, then the words it is about and the judge's reasons. */
-tr.unit.context td { border-bottom: 0; padding-bottom: 2px; }
-tr.about td { padding-top: 0; padding-bottom: 10px; }
-.quote { display: flex; gap: 10px; margin: 3px 0; align-items: baseline; }
-.quote .who { flex: none; width: 132px; color: var(--muted); font-size: 12px; }
-.quote .words { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 2px 8px;
-  border-left: 3px solid var(--tool); border-radius: 0 4px 4px 0; }
-.quote.human .words { border-left-color: var(--human); background: var(--human-tint); }
+pre.log { max-height: 260px; overflow: auto; background: var(--hush);
+  border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px;
+  font: 12.5px/1.65 var(--mono); }
+pre.score { font: 12px/1.5 var(--mono); overflow-x: auto; white-space: pre; padding: 12px 14px;
+  border-radius: 8px; }
+.explained { margin: 8px 0 12px; padding-left: 12px; border-left: 3px solid var(--judge); }
+.explained .text, .why .text { font: 14.5px/1.55 var(--serif); color: #26282c; }
+
+/* A label's row: its values, then the words it is about, each voice with its rule, and the
+   judge's reasons. */
+main.judge tr.unit td { border-bottom: 0; border-top: 1px solid var(--rule); padding-top: 13px;
+  padding-bottom: 5px; }
+main.judge tbody tr.unit:first-child td { border-top: 0; }
+main.judge tr.about td { padding-top: 0; padding-bottom: 16px; border-bottom: 0; }
+mark { background: var(--judge); color: var(--judge-ink); font-weight: 650; padding: 1px 8px;
+  border-radius: 4px; }
+td.no { color: var(--muted); }
+a.at, main.judge a.at { font: 600 13px/1 var(--mono); text-decoration: none;
+  background: #eceff3; padding: 3px 7px; border-radius: 5px; white-space: nowrap; }
+main.judge a.at:hover { background: var(--ink); color: #fff; }
+.quote { display: grid; grid-template-columns: 136px minmax(0, 1fr); gap: 12px; margin: 7px 0;
+  align-items: baseline; }
+.quote .who { color: var(--muted); font-size: 12.5px; text-align: right; }
+.quote .words { font: 15.5px/1.55 var(--serif); overflow-wrap: anywhere; padding: 3px 12px;
+  border-left: 3px solid var(--tool); }
+.quote.human .words { border-left-color: var(--human); background: var(--human-tint);
+  border-radius: 0 6px 6px 0; }
 .quote.agent .words { border-left-color: var(--agent); }
 .quote.subagent .words { border-left-color: var(--subagent); }
-.why { margin: 4px 0 8px; }
-.why .text { color: #333; }
-details.reasons { margin: 2px 0 0 142px; font-size: 13px; }
-.unread { color: #8a5300; }
+.quote > i { color: var(--muted); font-size: 13.5px; }
+details.reasons { margin: 6px 0 0 148px; font-size: 13.5px; }
 details.reasons > summary { color: var(--muted); }
-details.key { margin: 8px 0 14px; }
+details.reasons > summary:hover { color: var(--ink); }
+.why { margin: 8px 0 10px; padding-left: 12px; border-left: 3px solid var(--judge); }
+.unread { color: #6b4200; background: var(--mark-tint); border-left: 3px solid var(--caution);
+  padding: 6px 14px; border-radius: 0 6px 6px 0; }
+main.judge p.unread { max-width: none; }
+details.key { margin: 12px 0 18px; border: 1px solid var(--line); border-radius: 10px;
+  padding: 10px 16px; }
+details.key > summary { font-weight: 650; }
+details.key[open] > summary { margin-bottom: 6px; }
 details.key > p { margin: 4px 0; }
-details.key > summary { font-weight: 600; }
 details.key td, details.key th { vertical-align: top; }
-a.at { font-family: ui-monospace, monospace; font-weight: 600; }
+main.judge details > summary { cursor: pointer; }
+
 /* The judge's labels under a message, on a session's own page. */
-.judged { margin: 8px 0 2px; padding: 5px 10px 6px; border: 1px solid #ecd6a6;
-  border-radius: 6px; background: var(--mark-tint); font-size: 13px; }
-.judged .by { font-weight: 700; font-size: 11px; letter-spacing: 0.04em; color: #7a4a00;
-  text-transform: uppercase; margin-right: 10px; }
+.judged { margin: 9px 0 2px; padding: 6px 12px 7px; border: 0;
+  border-left: 3px solid var(--judge); border-radius: 0 6px 6px 0;
+  background: var(--judge-tint); font-size: 13.5px; }
+.judged .by { font-weight: 700; font-size: 12.5px; color: var(--judge-ink);
+  margin-right: 12px; }
 .judged .lab { display: inline-block; margin-right: 16px; }
 .judged .lab b { font-weight: 650; }
 .judged details { margin-top: 4px; }
-.judged details > summary { color: #7a4a00; }
+.judged details > summary { color: var(--judge-ink); }
 header .marks { font-size: 12px; color: var(--muted); margin-top: 4px; }
 header .marks a { margin-right: 6px; }
 .msg:target { box-shadow: 0 0 0 2px var(--mark); }
+
+@media (max-width: 820px) {
+  header.bar { padding: 6px 14px; gap: 10px; }
+  main.judge { padding: 22px 16px 72px; }
+  main.judge > h1 { font-size: 25px; }
+  main.judge th, main.judge td { padding-right: 12px; }
+  .quote { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .quote .who { text-align: left; }
+  details.reasons { margin-left: 0; }
+  .figures { gap: 10px 26px; }
+}
 """
 
 # The key to the labels is open until it is shut, and then stays shut: in this browser, as
@@ -141,24 +263,40 @@ def document(title: str, body: str, script: str = "") -> str:
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width, initial-scale=1">'
         f"<title>{escape(title)}</title><style>{STYLE}{JUDGE_STYLE}</style></head>"
-        f"<body>{body}" + (f"<script>{script}</script>" if script else "") + "</body></html>"
+        f"<body class=judge-pages>{body}"
+        + (f"<script>{script}</script>" if script else "")
+        + "</body></html>"
     )
 
 
-def bar(title: str, site: Site) -> str:
-    """The top of a judge page: its title, and the places to go."""
-    more = "".join(f'<a href="{escape(to)}">{escape(text)}</a>' for text, to in site.links)
-    new = f'<a href="{site.prefix}/sessions">New sessions</a>' if site.new_sessions else ""
+HOME = "Judge runs"  # the first page's title, and the name on every page's bar
+
+
+def bar(site: Site, current: str = "") -> str:
+    """The top of a judge page: the pages' name, and the places to go, with the one the page
+    belongs to (`current`: runs, new or sessions) marked."""
+
+    def to(place: str, address: str, text: str) -> str:
+        here = " aria-current=page" if place == current else ""
+        return f'<a href="{escape(address)}"{here}>{escape(text)}</a>'
+
+    places = to("runs", f"{site.prefix}/", "All runs")
+    places += to("new", f"{site.prefix}/new", "Start a run")
+    if site.new_sessions:
+        places += to("sessions", f"{site.prefix}/sessions", "New sessions")
+    places += "".join(to("", address, text) for text, address in site.links)
     return (
-        f"<header class=bar><h1>{escape(title)}</h1>"
-        f'<a href="{site.prefix}/">All runs</a><a href="{site.prefix}/new">Start a run</a>'
-        f"{new}{more}</header>"
+        f'<header class=bar><a class=brand href="{site.prefix}/">{HOME}</a>'
+        f"<nav>{places}</nav></header>"
     )
 
 
-def page(title: str, content: str, site: Site, script: str = "") -> str:
-    """A judge page: the bar with the places to go, then the content."""
-    return document(title, f"{bar(title, site)}<main class=judge>{content}</main>", script)
+def page(title: str, content: str, site: Site, script: str = "", current: str = "") -> str:
+    """A judge page: the bar with the places to go, the page's title, then the content. The
+    first page's title is the name on the bar."""
+    heading = "" if title == HOME else f"<h1>{escape(title)}</h1>"
+    body = f"{bar(site, current)}<main class=judge>{heading}{content}</main>"
+    return document(title, body, script)
 
 
 def usd(amount: float) -> str:
@@ -272,7 +410,7 @@ def home_page(
         f"<h2>Runs</h2>{runs_table(rows, site, setup['no_runs'])}"
         f"<p class=note>{escape(setup['charged'])}</p>"
     )
-    return page("Judge runs", content, site)
+    return page(HOME, content, site, current="runs")
 
 
 # Starting a run
@@ -368,7 +506,7 @@ def new_page(site: Site, choices: Mapping, problem: str = "") -> str:
         "<p><button class=go>Work out the cost</button>"
         " <span class=note>Nothing is sent yet.</span></p></form>"
     )
-    return page("Start a run", content, site)
+    return page("Start a run", content, site, current="new")
 
 
 def cost_page(site: Site, plan: Mapping, token: str) -> str:
@@ -442,7 +580,7 @@ def cost_page(site: Site, plan: Mapping, token: str) -> str:
         "Change it</a></p>"
         f"<p class=note>{escape(plan['sending'])}</p></form>"
     )
-    return page("What this run would cost", content, site)
+    return page("What this run would cost", content, site, current="new")
 
 
 # A run
@@ -512,16 +650,20 @@ def _labels_table(
                 f"{_reasons(row['reasons'], link)}</details>"
             )
         marked = ' class="unit context"' if about else " class=unit"
-        body.append(
-            f"<tr{marked}><td>{at}</td>"
-            + "".join(f"<td>{escape(cell)}</td>" for cell in row["cells"])
-            + "</tr>"
-        )
+        body.append(f"<tr{marked}><td>{at}</td>" + "".join(map(_value, row["cells"])) + "</tr>")
         if about:
             body.append(f"<tr class=about><td colspan={len(head)}>{about}</td></tr>")
     return (
         f"<table class=wide><thead><tr>{cells}</tr></thead><tbody>{''.join(body)}</tbody></table>"
     )
+
+
+def _value(cell: str) -> str:
+    """A label's value in its table: a yes is marked, as with a highlighter, and a no is
+    quiet, so a column can be read down for where something was found."""
+    if cell == "Yes":
+        return "<td><mark>Yes</mark></td>"
+    return f"<td class=no>{escape(cell)}</td>" if cell == "No" else f"<td>{escape(cell)}</td>"
 
 
 def key_card(lines: Sequence[tuple[str, str, str, str]]) -> str:
@@ -657,8 +799,9 @@ def session_page(site: Site, view: Mapping) -> str:
     )
     back, words = view["back"]
     header = (
-        bar(view["title"], site)
-        + f'<header><div class=head><a href="{escape(back)}">{escape(words)}</a> ·'
+        bar(site, "runs" if on is not None else "sessions")
+        + f"<header><h1>{escape(view['title'])}</h1>"
+        f'<div class=head><a href="{escape(back)}">{escape(words)}</a> ·'
         f" {escape(view['about'])} This page quotes the session: keep it with the data.</div>"
         + (f"<div class=marks>{marks}</div>" if marks else "")
         + f"{legend()}</header>"
@@ -764,7 +907,7 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
         ]
         places += ['<a href="#score">Score</a>'] if score else []
         places += ['<a href="#readings">Cost by reading</a>'] if readings else []
-        jump = f"<p class=note>Jump to: {' · '.join(places)}</p>"
+        jump = f"<p class=jump>Jump to {' '.join(places)}</p>"
     links = []
     if run.get("collection_url"):
         links.append(
@@ -788,12 +931,12 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
             )
         said = f"<h2>What the judge said</h2>{about}{jump}{sessions}"
     content = (
-        f"<p>{state} {escape(run['what'])}</p>{notices}{figures}"
+        f"<p class=lede>{state} {escape(run['what'])}</p>{notices}{figures}"
         f"<p>{' '.join(links)}</p>"
         f"{progress}{troubles}{said}{score}{readings}"
         f"<p class=note>{escape(run['files'])}</p>"
     )
-    return page(run["title"], content, site, script)
+    return page(run["title"], content, site, script, current="runs")
 
 
 # New sessions
@@ -1027,10 +1170,11 @@ def pool_page(site: Site, pool: Mapping | None, token: str, own: Mapping | None 
     )
     if pool is not None and own is not None:
         content = (
-            '<p class=note>On this page: <a href="#release">From a newer SWE-chat release</a>'
-            f' · <a href="#own">{escape(own["title"])}</a></p>' + content
+            '<p class=jump>On this page <a href="#release">From a newer SWE-chat release</a>'
+            f' <a href="#own">{escape(own["title"])}</a></p>' + content
         )
-    return page("New sessions", content, site, UPLOAD_SCRIPT if own is not None else "")
+    script = UPLOAD_SCRIPT if own is not None else ""
+    return page("New sessions", content, site, script, current="sessions")
 
 
 # Docent's catalog, and converting
