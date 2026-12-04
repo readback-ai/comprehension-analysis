@@ -3,7 +3,8 @@
 `run-judge` and `score-judge` in a browser: start a judge run from a form, watch it, and read
 what the judge said for each session, with its score against the raters when the label export
 is on the machine. A run reads the calibration sessions, [new sessions](#new-sessions) from a
-newer SWE-chat release, or sessions you bring in yourself, [as a file](#sessions-from-a-file).
+newer SWE-chat release, or sessions you bring in yourself: [a file, or a public GitHub
+repo](#sessions-from-a-file-or-from-github).
 
 ```sh
 uv run judge-ui
@@ -189,7 +190,7 @@ says which release its sessions are from.
 **read**, beside a listed session, opens it as the rater tool shows a session, before any
 judge has read it.
 
-## Sessions from a file
+## Sessions from a file or from GitHub
 
 The same page has a second list, for sessions that are in no SWE-chat release:
 
@@ -202,13 +203,24 @@ The same page has a second list, for sessions that are in no SWE-chat release:
   Nothing is copied, converted or sent until a session is brought in.
 - **Or choose a file yourself**: the same log, picked in the file window. Up to 20 files at a
   time, each up to 200 MB.
+- **Pull from a public GitHub repo**, when the page is started with `uv run judge-ui
+  --github`: the sessions [Entire.io](https://entire.io) saved in the repo, for a repo that
+  uses it. **Look at the repo** reads none of them: it lists the repo's refs with git and asks
+  GitHub once for the repo's license. Then **Pull and convert** fetches the latest few
+  checkpoints, or the ones you name by ID, at most 20 at a time.
 
-A page names one by its number on the list: Uploaded session 3. The list shows the name of the
-file each came from, which no other page does.
+Pulling from GitHub is off unless the page is started with `--github`. A repo's sessions are
+other people's work, and whose sessions we may collect, and how, is the PI's open decision
+(#31). The switch is there so that using it is a choice someone made, for a repo they have a
+reason to read: their own, or one whose owner agreed.
+
+A page names one by its number on the list: Uploaded session 3, GitHub session 4. The list
+shows where each is from (the file's name, or the repo and the checkpoint), which no other page
+does.
 
 The page opens with the ways to add a session, each a link to its part, and says how many
-sessions are on each list. Bringing one in comes first on the page: the search, then the
-file. The list of the ones brought in follows, and the newer release's sessions come
+sessions are on each list. Bringing one in comes first on the page: the search, then the file,
+then the repo. The list of the ones brought in follows, and the newer release's sessions come
 last. **Start a run** has **Add a session** where its sessions are picked. And once sessions
 are brought in as ones that may be sent, **Start a run on these** opens the form with them
 ticked. One kept on this machine has no such button: no run can read it until it is marked on
@@ -230,29 +242,63 @@ it and choose **They may be sent**, which takes ticking that the sessions are yo
 or public under a license that allows it. **Keep them on this machine** takes that back for
 runs to come.
 
-The PI's rule for people's own sessions is that raw and converted sessions are never uploaded
-to Docent (#134). Leave those unmarked. They can still be read on the page. A run that goes
-straight to the model, without Docent, isn't built.
+- The PI's rule for people's own sessions is that raw and converted sessions are never
+  uploaded to Docent (#134). Leave those unmarked. They can still be read on the page. A run
+  that goes straight to the model, without Docent, isn't built.
+- A session pulled from a repo whose license doesn't allow passing its content on can't be
+  marked at all. That is a repo with no license, with one GitHub can't name, or whose license
+  couldn't be asked for when it was pulled. The licenses that count are listed in
+  `judge_ui/github.py`.
 
 **It is never one of the study's sessions.** A log is left out when the session it holds is in
 the study's release or the rating queue: a rater may be asked to label it, and mustn't find
 the judge's labels on it here. A log carries the agent's own ID for its session, which is what
-SWE-chat's session IDs are made of, with or without a day in front. The check needs the
-study's table of sessions, read with the `HF_TOKEN` in your `.env` the first time: without it
-nothing is brought in. If the rating queue comes to list a session later, it is treated as a
-queue session from then on.
+SWE-chat's session IDs are made of, with or without a day in front; a repo's checkpoint also
+gives the hash of the session's content, which is compared with the study's. The check needs
+the study's table of sessions, read with the `HF_TOKEN` in your `.env` the first time: without
+it nothing is brought in. If the rating queue comes to list a session later, it is treated as
+a queue session from then on.
 
-**Nothing is redacted, and none of it is study data.** What the file holds is what is kept, and
-what is sent if you allow it: a log holds whatever passed through the session, a key or a
-sign-in code that was typed or printed included. Collecting sessions for the study is #31,
-and waits on the PI's ethics review, a license filter, redaction on the way in and a pinned,
-archived snapshot. This page does none of that.
+**Nothing is redacted, and none of it is study data.** What the file or the repo holds is what
+is kept, and what is sent if you allow it: a log holds whatever passed through the session,
+a key or a sign-in code that was typed or printed included. Collecting sessions for the study
+is #31, and waits on the PI's ethics review, a license filter, redaction on the way in and a
+pinned, archived snapshot. This page does none of that: it reads what one named repo
+published, a few checkpoints at a time. What it records of a pull is the repo, the
+checkpoint, the ref and the commit it was read at, the license, and when.
 
-Also left out: a file that isn't a Claude Code log (another agent's log, or anything else),
-and a session outside the study population.
+Also left out: a file that isn't a Claude Code log (another agent's log, or anything else), a
+session outside the study population, and a log Entire split over several files, which would
+be read short. A subagent's transcript that Entire keeps in a file of its own isn't read
+either: the converter reads the main log.
 
 **Remove from this machine** deletes a session's log and its conversion for good. A run already
 made keeps its labels, and Docent keeps what it was sent.
+
+### How a repo is asked
+
+Only public repos on github.com, over HTTPS, without the sign-ins git has saved on your
+machine, and never at a prompt: a private repo reads as not there. Entire keeps checkpoints in
+two ways, and both are read:
+
+- as refs of their own, `refs/entire/checkpoints/<shard>/<ID>`, the way of repos enabled with
+  Entire 0.10 or later. The ID is a ULID, which starts with when it was made, so the latest
+  are known without fetching anything;
+- on the branch `entire/checkpoints/v1`, each checkpoint in a folder named by its ID. Here the
+  latest are the ones the branch's last 60 commits wrote. Of this branch only the files of the
+  checkpoints asked for are downloaded.
+
+**Pull the latest** takes the refs first, then the branch. A session that went on over several
+checkpoints is in each of them as far as it had got: of one pull's copies, the fullest is
+kept. A pull takes at most 60 sessions and 500 MB, and leaves the rest for another.
+
+Between those two ways Entire used a third, which isn't read: a store of refs named
+`refs/entire/checkpoints/v2/...`, with each session's log under another name. A look says when
+a repo has it, so its checkpoints aren't taken for all there are.
+
+The layout was checked against one public repo by its refs and by the names of the files in
+one checkpoint. No file of any real repo was read to build or test this: the tests pull from a
+made-up repo laid out the same way.
 
 These sessions are kept apart from everything else, under `own-sessions/` in the data folder:
 each log as it came (`logs/`), its conversion, and the list (`own-sessions.json`). A run's
@@ -272,8 +318,8 @@ mustn't see another rater's.
 - New sessions are open to everyone at the pages: the study samples from its own release, so
   no rater is asked to label them. If the rating queue ever comes to list one, it is treated
   as a queue session from then on.
-- So are sessions brought in from a file, by the same reasoning and with the same exception.
-  One that holds a session of the study isn't listed in the first place.
+- So are sessions brought in from a file or from GitHub, by the same reasoning and with the
+  same exception. One that holds a session of the study isn't listed in the first place.
 - A run on other sessions, made with `run-judge`, is listed with its cost, but its labels,
   reasons, score and the link to its Docent collection are hidden. So are its progress, its
   cost by reading and what wasn't sent: a verifier that was sent says its detector found
@@ -296,10 +342,10 @@ place of its own (`judge_ui/place.py`), which says who is at a page and which se
 labels they may see, where the runs are kept, how a run is started, and what one may cost.
 `Place` itself is your own machine, as above. A place's `pool` is its list of new sessions
 (`judge_ui/pool.py`), or `None` where there are none. Its `own` is its list of sessions
-brought in (`judge_ui/own.py`): `None` unless the app gives one, since a hosted app would
-first have to say whose each session is. Its `session_rows` hands back a session's converted
-messages, for the words beside the labels: a place that keeps them somewhere else reads them
-from there.
+brought in (`judge_ui/own.py`) and its `github` where repos are asked (`judge_ui/github.py`):
+both `None` unless the app gives them, since a hosted app would first have to say whose each
+session is. Its `session_rows` hands back a session's converted messages, for the words beside
+the labels: a place that keeps them somewhere else reads them from there.
 
 The app this is for is the hosted rater tool, which knows who is signed in and what they have
 finished. Its place, and what it needs in AWS, come with the tool's hosting (#107).

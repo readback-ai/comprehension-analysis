@@ -1135,11 +1135,13 @@ SENDING = (
     " PI's review (#31)."
 )
 OWN_TITLE = "From a file of your own"
+OWN_TITLE_WITH_GITHUB = "From a file, or from a public GitHub repo"
 
 
 def _own_part(site: Site, own: Mapping, token: str) -> str:
-    """The sessions brought in: the list, and the way to bring more: a file. `own` also
-    holds `result` (what was just done) and `problem` (why something wasn't)."""
+    """The sessions brought in: the list, and the ways to bring more: a file, or a public
+    GitHub repo. `own` also holds `result` (what was just done), `problem` (why something
+    wasn't) and `found` (what a look at a repo found)."""
     notice = message(own.get("problem") or "", "bad")
     if own.get("result"):
         done = own["result"]
@@ -1221,12 +1223,54 @@ def _own_part(site: Site, own: Mapping, token: str) -> str:
             f" {own['most_mb']} MB. A file that isn't a Claude Code log, or holds a session of"
             " the study, is left out.</p></form>"
         )
+        if own.get("github"):
+            add += (
+                "<h3 id=github>Pull from a public GitHub repo</h3>"
+                f'<form method=post action="{site.prefix}/sessions/github#own">{_token(token)}'
+                "<div class=field><label for=repo>The repo</label>"
+                '<input id=repo type=text name=repo placeholder="owner/name" spellcheck=false'
+                f' value="{escape(own.get("repo") or "")}">'
+                " <button class=plain>Look at the repo</button>"
+                "<p class=note>For a repo whose sessions Entire.io saves with the code."
+                " Looking reads none of them: only whether there are any, and the repo's"
+                " license. Only public repos on github.com are asked, without your saved"
+                " sign-ins.</p></div></form>"
+            )
+        found = own.get("found")
+        if found:
+            off = "" if found["passes_on"] else " disabled"
+            pull = ""
+            if found["any"]:
+                pull = (
+                    f'<form method=post action="{site.prefix}/sessions/github/pull#own">'
+                    f"{_token(token)}<input type=hidden name=repo"
+                    f' value="{escape(found["repo"])}">'
+                    "<div class=field><label for=count>Pull the latest</label>"
+                    f"<input id=count type=number name=count min=1"
+                    f" max={own['most_checkpoints']} value=3> checkpoints</div>"
+                    "<div class=field><label for=ids>Or these, by checkpoint ID</label>"
+                    "<textarea id=ids name=ids rows=3 spellcheck=false></textarea>"
+                    f"<p class=note>One to a line, at most {own['most_checkpoints']}: 12"
+                    " characters, or a 26-character ULID. With IDs written here, the count"
+                    " above isn't used.</p></div>"
+                    f"<label class=pick><input type=checkbox name=send{off}> They may be sent"
+                    " to Docent and the model provider.</label>"
+                    "<p><button class=plain>Pull and convert</button></p>"
+                    "<p class=note>Each session of each checkpoint is fetched and converted."
+                    " One that isn't a Claude Code log is left out, and so is one of the"
+                    " study's.</p></form>"
+                )
+            add += (
+                f"<div class=card><b>{escape(found['repo'])}</b>"
+                f"<p>{escape(found['license'])}</p><p>{escape(found['holds'])}</p>{pull}</div>"
+            )
+    hub = ", or the sessions Entire.io saved in a public GitHub repo" if own.get("github") else ""
     return (
         f"<h2 id=own>{escape(own['title'])}</h2>"
         f"{notice}<div class=card id=upload-said hidden><b>Files brought in</b><ul></ul>"
         "<p hidden><a class=go>Start a run on these</a></p></div>"
         "<p>Sessions that are in no SWE-chat release: a Claude Code log from your own"
-        " machine. No rater is asked to label them, so the judge's labels on them are"
+        f" machine{hub}. No rater is asked to label them, so the judge's labels on them are"
         " shown to everyone here.</p>"
         f'<div class="card warn"><b>Kept on this machine until you say otherwise.</b>'
         f" {escape(SENDING)}</div>"
@@ -1307,7 +1351,7 @@ def found_logs(site: Site, finder: Mapping, token: str) -> str:
 
 def pool_page(site: Site, pool: Mapping | None, token: str, own: Mapping | None = None) -> str:
     """The sessions a run can read beside the study's: the new ones of a newer SWE-chat
-    release (`pool`) and the ones brought in from a file (`own`), each where
+    release (`pool`) and the ones brought in from a file or from GitHub (`own`), each where
     the place has them."""
     release = _pool_part(site, pool, token) if pool is not None else ""
     brought = _own_part(site, own, token) if own is not None else ""
@@ -1323,6 +1367,8 @@ def pool_page(site: Site, pool: Mapping | None, token: str, own: Mapping | None 
             ways.append(("#file", "Choose a log file"))
         else:
             ways.append(("#add", "Choose a log file"))
+        if own.get("github"):
+            ways.append(("#github", "Pull from a public GitHub repo"))
     if pool is not None:
         ways.append(("#release", "Take from a newer SWE-chat release"))
     if len(ways) > 1:

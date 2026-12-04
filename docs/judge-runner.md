@@ -187,7 +187,7 @@ all ten readings of that session):
 
 ## What the first run on a session brought in showed
 
-A session brought in from a file ([judge-ui.md](judge-ui.md#sessions-from-a-file)),
+A session brought in from a file ([judge-ui.md](judge-ui.md#sessions-from-a-file-or-from-github)),
 about 358,000 tokens by our count, read by ergo-1.0 on Dec 3, 2026, after a run of the same
 judge on a new session of about 55,000:
 

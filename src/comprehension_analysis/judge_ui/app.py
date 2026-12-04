@@ -12,8 +12,10 @@
 - `POST /convert`: convert the calibration sessions with the current converter;
 - `/sessions`: the new sessions a run can read beside the calibration ones (pool.py), with
   `POST /sessions/draw` and `POST /sessions/add` to put more on the list; and the sessions
-  brought in from outside SWE-chat (own.py): `POST /sessions/upload` takes a log as a file.
-  `/sessions/new/<n>` and `/sessions/own/<n>` show a listed session in full.
+  brought in from outside SWE-chat (own.py): `POST /sessions/upload` takes a log as a file,
+  `POST /sessions/github` looks at a public repo and `POST /sessions/github/pull` fetches
+  what Entire.io saved there (github.py). `/sessions/new/<n>` and `/sessions/own/<n>` show a
+  listed session in full.
 
 `uv run judge-ui` listens on 127.0.0.1 only and uses the Docent key in your `.env`.
 `add_judge_routes` puts the same pages in another app, in a place of that app's own
@@ -27,6 +29,7 @@ import argparse
 import secrets
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from urllib.parse import parse_qs, quote, urlencode
 
 import pandas as pd
@@ -57,8 +60,10 @@ from comprehension_analysis.judge_scoring import (
     score,
 )
 from comprehension_analysis.judge_ui import gaps, pages
+from comprehension_analysis.judge_ui.github import MOST_CHECKPOINTS, GitHub, Repo, ulid_time
 from comprehension_analysis.judge_ui.local import LocalLogs
 from comprehension_analysis.judge_ui.own import (
+    GITHUB,
     KEPT_HERE,
     MOST_BYTES,
     MOST_FILES,
@@ -260,7 +265,8 @@ def _sessions_words(
         parts.append(f"new session{'s' if len(added) > 1 else ''} {listed}")
     for source, found in brought.items():
         listed = ", ".join(str(number) for number in sorted(found))
-        parts.append(f"{source.lower()} session{'s' if len(found) > 1 else ''} {listed}")
+        source = source if source == "GitHub" else source.lower()  # a name keeps its capital
+        parts.append(f"{source} session{'s' if len(found) > 1 else ''} {listed}")
     if outside:
         parts.append(f"{outside} session{'s' if outside > 1 else ''} outside calibration")
     return " and ".join(parts) or "no sessions"
@@ -345,6 +351,10 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
     def own_names() -> dict[str, str]:
         """Each session brought in, by its name on its list."""
         return place.own.names() if place.own is not None else {}
+
+    def own_title() -> str:
+        """What the pages call the list of sessions brought in: by the ways there are here."""
+        return pages.OWN_TITLE if place.github is None else pages.OWN_TITLE_WITH_GITHUB
 
     def named(session_ids: Sequence[str]) -> dict[str, str]:
         """What the pages call each of the sessions."""
@@ -454,7 +464,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "new": new,
             "new_note": NEW_NOTE,
             "own": own,
-            "own_title": pages.OWN_TITLE,
+            "own_title": own_title(),
             "own_note": OWN_NOTE,
             "episodes": [
                 ("own", "The judge's own", ""),
@@ -1055,16 +1065,21 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         own: OwnSessions,
         result: tuple[str, Sequence[str]] | None = None,
         problem: str = "",
+        found: Repo | None = None,
+        repo: str = "",
         typed: str = "",
         brought: Sequence[OwnEntry] = (),
     ) -> dict:
         """The list of sessions brought in as its page shows it, with what was just done
-        (and the sessions it brought in, to start a run on), why something wasn't, and the
-        logs on this machine that go by what was typed."""
+        (and the sessions it brought in, to start a run on), why something wasn't, what a
+        look at a repo found, and the logs on this machine that go by what was typed."""
         ready = own.ready()
         entries = []
         for entry in own.entries():
             why = ready.get(entry.number, "")
+            sending = "May be sent" if entry.may_send else "Kept on this machine"
+            if not entry.sendable:
+                sending = "Kept on this machine: its repo's license"
             entries.append(
                 {
                     "number": entry.number,
@@ -1075,26 +1090,59 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                     "human_turns": entry.human_turns,
                     "tokens": entry.tokens,
                     "cost_usd": all_readings_usd(entry.tokens),
-                    "sending": "May be sent" if entry.may_send else "Kept on this machine",
+                    "sending": sending,
                     "added": place.when(_time(entry.added)),
                     # Kept on this machine has its own column: here, what else is in the way.
                     "why": "" if why == KEPT_HERE else why,
                 }
             )
+        seen = None
+        if found is not None:
+            kept = []
+            if found.refs:
+                dated = [made for c, _, _ in found.refs if (made := ulid_time(c))]
+                last = max(dated) if dated else None
+                newest = f", the newest of {last:%b} {last.day}, {last.year}" if last else ""
+                kept.append(f"{len(found.refs):,} as refs of their own{newest}")
+            if found.branch:
+                kept.append("the checkpoints branch")
+            holds = (
+                f"Entire has saved checkpoints there: {' and '.join(kept)}."
+                if kept
+                else "Entire hasn't saved a checkpoint there, so there is nothing to pull."
+            )
+            if found.unread:  # Entire's store between the two: said, since it isn't read
+                holds = (
+                    (holds if kept else "")
+                    + " It also keeps checkpoints in an older store of Entire's (its v2"
+                    " refs), which this page doesn't read"
+                    + ("." if kept else ", so there is nothing to pull.")
+                ).strip()
+            seen = {
+                "repo": found.name,
+                "license": found.license_words,
+                "passes_on": found.passes_on,
+                "holds": holds,
+                "any": bool(kept),
+            }
         return {
-            "title": pages.OWN_TITLE,
+            "title": own_title(),
             "entries": entries,
             "judge": next(iter(CANDIDATES.values())).name,
             "can_add": own.can_add,
             "where": own.where,
             "most_files": MOST_FILES,
             "most_mb": MOST_BYTES // (1024 * 1024),
+            "most_checkpoints": MOST_CHECKPOINTS,
+            "github": place.github is not None,
             "result": {"said": result[0], "notes": list(result[1])} if result else None,
             # A run can read the ones just brought in that may be sent. The rest are kept
             # here, and the list is where that is changed.
             "run_on": run_on([entry.number for entry in brought if entry.may_send]),
             "kept": KEPT_NOTE if brought and not any(e.may_send for e in brought) else "",
             "problem": problem,
+            "found": seen,
+            "repo": repo,
             "finder": finder_view(own, typed) if own.can_add else None,
         }
 
@@ -1248,7 +1296,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             site, ok, settings.redact(said), what="The new sessions", back="/sessions"
         )
 
-    # Sessions brought in: a file
+    # Sessions brought in: a file, or a public GitHub repo
 
     def one(fields: Mapping[str, Sequence[str]], name: str) -> str:
         return str((fields.get(name) or [""])[0]).strip()
@@ -1314,6 +1362,75 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             return sessions_page(request, 409, problem=problem)
         return sessions_page(request, result=done)
 
+    def hub_here() -> GitHub:
+        own_here(adding=True)
+        if place.github is None:
+            raise HTTPException(404, "Not offered here")
+        return place.github
+
+    @router.post("/sessions/github")
+    async def look_at_a_repo(request: Request) -> HTMLResponse:
+        """What Entire saved in a public repo, and on what terms: nothing of it is read."""
+        need_runner(at(request))
+        fields = await form(request)
+        hub, repo = hub_here(), one(fields, "repo")
+        try:
+            found = await run_in_threadpool(hub.look, repo)
+        except PoolError as error:
+            problem = "The repo wasn't looked at: " + settings.redact(str(error)) + "."
+            return sessions_page(request, 409, problem=problem, repo=repo)
+        return sessions_page(request, found=found, repo=found.name)
+
+    @router.post("/sessions/github/pull")
+    async def pull_from_a_repo(request: Request) -> HTMLResponse:
+        """Fetch a repo's checkpoints and list the sessions a run could read on."""
+        need_runner(at(request))
+        fields = await form(request)
+        hub, own, repo = hub_here(), own_here(adding=True), one(fields, "repo")
+        ids = [line.strip() for line in one(fields, "ids").splitlines() if line.strip()]
+        count, send = one(fields, "count"), one(fields, "send") == "on"
+
+        def pull() -> tuple[Repo, list[str]]:
+            found = hub.look(repo)
+            latest = 0 if ids else int(count) if count.isdigit() else 0
+            pulled = hub.pull(found, own.folder / "incoming", ids=ids, latest=latest)
+            now = datetime.now(UTC).isoformat(timespec="seconds")
+            logs = [
+                Log(
+                    session.data,
+                    GITHUB,
+                    f"{found.name}, checkpoint {session.checkpoint}",
+                    detail={
+                        "repo": found.name,
+                        "checkpoint": session.checkpoint,
+                        "session": session.place,
+                        "ref": session.ref,
+                        "commit": session.commit,
+                        "license": found.license,
+                        "entire_session": session.session_id,
+                        "agent": session.agent,
+                        "fetched": now,
+                    },
+                    origin_ids=(session.session_id,) if session.session_id else (),
+                    content_hash=session.content_hash,
+                    sendable=found.passes_on,
+                )
+                for session in pulled.sessions
+            ]
+            outcomes = own.add(logs, send).outcomes if logs else []
+            notes = [
+                f"Checkpoint {session.checkpoint}, session {session.place}: {what}."
+                for session, what in zip(pulled.sessions, outcomes, strict=True)
+            ]
+            return found, [*notes, *pulled.notes] or ["Nothing was there to pull."]
+
+        try:
+            found, notes = await run_in_threadpool(pull)
+        except PoolError as error:
+            problem = "Nothing was pulled: " + settings.redact(str(error)) + "."
+            return sessions_page(request, 409, problem=problem, repo=repo)
+        return sessions_page(request, result=(f"Pulled from {found.name}.", notes), repo=repo)
+
     # A listed session, read in full
 
     def listed_session(kind: str, number: int) -> tuple[str, pd.DataFrame]:
@@ -1371,13 +1488,15 @@ def create_app(
     new_release: str | None = NEW_RELEASE,
     pool: Pool | None = None,
     own: OwnSessions | bool = True,
+    github: GitHub | None = None,
     local: LocalLogs | bool = True,
 ) -> FastAPI:
     """The app for your own machine: the judge pages at the root, for whoever runs it.
     `new_release` is the SWE-chat release new sessions come from, by its commit; None, or the
     study's own release, leaves new sessions out. `own` is the list of sessions brought in
-    from a file (False: none are). `local` is this machine's Claude Code logs, which the
-    page finds a session in by its project's name (False: it doesn't look)."""
+    (False: none are). `github` is where public repos are asked for the sessions Entire saved
+    in them; without it only a file can be brought in. `local` is this machine's Claude Code
+    logs, which the page finds a session in by its project's name (False: it doesn't look)."""
     app = FastAPI(title="Judge runs", docs_url=None, redoc_url=None)
     # Only this machine's own address is answered, so a page on another site can't reach the
     # app by pointing a name of its own at 127.0.0.1.
@@ -1393,6 +1512,7 @@ def create_app(
         convert=convert,
         pool=pool,
         own=(OwnSessions(settings) if own is True else own) or None,
+        github=github if own else None,
         local=((LocalLogs() if local is True else local) or None) if own else None,
     )
     add_judge_routes(app, place)
@@ -1421,6 +1541,12 @@ def main() -> None:
         help="the SWE-chat release new sessions are taken from, by its commit on Hugging Face"
         " (default: v2, of October 2026); an empty value leaves new sessions out",
     )
+    parser.add_argument(
+        "--github",
+        action="store_true",
+        help="also offer pulling the sessions Entire.io saved in a public GitHub repo. Off"
+        " unless asked for: whose sessions may be collected is the PI's to decide (#31)",
+    )
     args = parser.parse_args()
 
     import uvicorn
@@ -1431,6 +1557,7 @@ def main() -> None:
             all_sessions=args.all_sessions,
             max_usd=args.max_usd,
             new_release=args.new_release or None,
+            github=GitHub() if args.github else None,
         )
     except PoolError as error:
         parser.error(str(error))

@@ -8,7 +8,7 @@ in and starts runs somewhere that can hold a key.
 
 A place may also hold new sessions (pool.py): sessions outside the study's release, which a
 run can read like the calibration sessions; and sessions brought in from outside SWE-chat
-(own.py): a log uploaded as a file.
+(own.py): an uploaded log, or what Entire.io saved in a public GitHub repo (github.py).
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from comprehension_analysis.judge_runner import (
 )
 from comprehension_analysis.judge_scoring import read_table
 from comprehension_analysis.judge_ui import pages
+from comprehension_analysis.judge_ui.github import GitHub
 from comprehension_analysis.judge_ui.local import LocalLogs
 from comprehension_analysis.judge_ui.own import OwnSessions
 from comprehension_analysis.judge_ui.pool import Pool, readable, run_converter
@@ -157,6 +158,7 @@ class Place:
         convert: Callable[[Sequence[str]], tuple[bool, str]] | None = run_converter,
         pool: Pool | None = None,
         own: OwnSessions | None = None,
+        github: GitHub | None = None,
         local: LocalLogs | None = None,
     ) -> None:
         self.settings = settings
@@ -165,6 +167,7 @@ class Place:
         self.convert = convert  # converts the calibration sessions; None: not from here
         self.pool = pool  # the new sessions a run can read here; None: there are none
         self.own = own  # the sessions brought in here; None: none are
+        self.github = github  # where a public repo's sessions are pulled from; None: nowhere
         self.local = local  # this machine's own Claude Code logs, to find one by; None: not here
         self._token = token or secrets.token_urlsafe(16)
         self._viewer = local_viewer(all_sessions)
