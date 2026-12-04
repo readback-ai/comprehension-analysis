@@ -7,6 +7,10 @@ three pages: an area scorecard, a review queue and a code reader.
 This is prototype code. The judge's labels are uncalibrated, so treat the
 numbers as a rough picture, not a measurement.
 
+The definitions the judge works from and the rules that turn its answers into
+bands are in `docs/oversight-map-codebook.md`. `uv run pytest explore/tests` checks
+the script against them on a small made-up project.
+
 ## What you need
 
 - **Claude Code**, signed in. The tool calls `claude -p` with Haiku for
