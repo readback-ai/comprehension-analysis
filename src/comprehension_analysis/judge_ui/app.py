@@ -57,12 +57,14 @@ from comprehension_analysis.judge_scoring import (
     score,
 )
 from comprehension_analysis.judge_ui import gaps, pages
+from comprehension_analysis.judge_ui.local import LocalLogs
 from comprehension_analysis.judge_ui.own import (
     KEPT_HERE,
     MOST_BYTES,
     MOST_FILES,
     TOO_LARGE,
     UPLOADED,
+    Brought,
     Log,
     OwnEntry,
     OwnError,
@@ -121,6 +123,10 @@ DETAILS_HIDDEN = (
 NOTHING_TICKED = "No session was ticked on the list. Tick the ones to read here."
 OUT_OF_CREDIT = "insufficient credits"  # in a call's error, as Docent passes the provider's on
 ROUTER = "openrouter/"  # how Docent's catalog names a model it reaches through OpenRouter
+KEPT_NOTE = (
+    "They are kept on this machine, so no run can read them yet. To run a judge on them, tick"
+    " them on the list below and choose They may be sent."
+)
 ROUTED = (
     "This judge's model is reached through OpenRouter, which picks who serves each call. The"
     " sessions this run read went to OpenRouter and to each provider named above, as well as"
@@ -133,7 +139,7 @@ NEW_NOTE = (
 IN_THE_QUEUE = "in the rating queue now"
 OWN_NOTE = (
     "Sessions you brought in yourself. A run reads them on their own, and only the ones"
-    " marked, on the New sessions page, as ones that may be sent."
+    " marked, on the Add sessions page, as ones that may be sent."
 )
 TOKEN_HEADER = "x-judge-token"  # what an upload carries in place of a form's token field
 
@@ -1049,9 +1055,12 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         own: OwnSessions,
         result: tuple[str, Sequence[str]] | None = None,
         problem: str = "",
+        typed: str = "",
+        brought: Sequence[OwnEntry] = (),
     ) -> dict:
         """The list of sessions brought in as its page shows it, with what was just done
-        and why something wasn't."""
+        (and the sessions it brought in, to start a run on), why something wasn't, and the
+        logs on this machine that go by what was typed."""
         ready = own.ready()
         entries = []
         for entry in own.entries():
@@ -1081,7 +1090,57 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "most_files": MOST_FILES,
             "most_mb": MOST_BYTES // (1024 * 1024),
             "result": {"said": result[0], "notes": list(result[1])} if result else None,
+            # A run can read the ones just brought in that may be sent. The rest are kept
+            # here, and the list is where that is changed.
+            "run_on": run_on([entry.number for entry in brought if entry.may_send]),
+            "kept": KEPT_NOTE if brought and not any(e.may_send for e in brought) else "",
             "problem": problem,
+            "finder": finder_view(own, typed) if own.can_add else None,
+        }
+
+    def run_on(numbers: Sequence[int]) -> str:
+        """The form for a run, with these sessions of the list ticked; empty for none."""
+        if not numbers:
+            return ""
+        return f"{prefix}/new?{urlencode([('from', 'list'), *(('own', n) for n in numbers)])}"
+
+    def finder_view(own: OwnSessions, typed: str) -> dict | None:
+        """This machine's Claude Code logs that go by what was typed, as the page lists
+        them; None where there are none to look in."""
+        local = place.local
+        if local is None or not local.here:
+            return None
+        # A log on the list already is found by the ID its file is named for.
+        listed = {
+            origin: entry.name
+            for entry in own.entries()
+            for origin in entry.origin_ids
+            if not entry.removed
+        }
+        projects, more = local.find(typed)
+        return {
+            "typed": typed,
+            "where": local.where,
+            "more": more,
+            "most": MOST_FILES,
+            "projects": [
+                {
+                    "name": project.name,
+                    "path": project.path,
+                    "count": project.count,
+                    "logs": [
+                        {
+                            "key": log.key,
+                            "when": place.when(log.changed),
+                            "size": log.size,
+                            "starts": log.starts,
+                            "listed": listed.get(log.session, ""),
+                        }
+                        for log in project.logs
+                    ],
+                }
+                for project in projects
+            ],
         }
 
     def sessions_page(
@@ -1098,9 +1157,53 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         return HTMLResponse(text, status_code=status)
 
     @router.get("/sessions", response_class=HTMLResponse)
-    def new_sessions(request: Request) -> HTMLResponse:
+    def new_sessions(request: Request, find: str = "") -> HTMLResponse:
         need_runner(at(request))
-        return sessions_page(request)
+        if place.own is None:
+            return sessions_page(request)
+        return sessions_page(request, typed=find[:200])
+
+    @router.get("/sessions/find", response_class=HTMLResponse)
+    def find_sessions(request: Request, q: str = "") -> str:
+        """The logs on this machine that go by what was typed, as the page shows them: what
+        its search box asks for while someone types."""
+        need_runner(at(request))
+        found = finder_view(own_here(adding=True), q[:200])
+        if found is None:
+            raise HTTPException(404, "Not offered here")
+        return pages.found_logs(site, found, place.token(request))
+
+    @router.post("/sessions/find")
+    async def bring_found_sessions(request: Request) -> HTMLResponse:
+        """Bring in the ticked logs of this machine: read where Claude Code keeps them, and
+        from there as a file is."""
+        need_runner(at(request))
+        fields = await form(request)
+        own, local = own_here(adding=True), place.local
+        if local is None or not local.here:
+            raise HTTPException(404, "Not offered here")
+        keys = list(dict.fromkeys(str(key) for key in fields.get("log") or []))
+        typed = str((fields.get("find") or [""])[0])[:200]
+
+        def bring() -> Brought:
+            if not keys:
+                raise OwnError("tick at least one session")
+            if len(keys) > MOST_FILES:
+                raise OwnError(f"at most {MOST_FILES} at a time")
+            logs = [Log(data, UPLOADED, name) for name, data in map(local.read, keys)]
+            return own.add(logs, str((fields.get("send") or [""])[0]) == "on")
+
+        try:
+            done = await run_in_threadpool(bring)
+        except PoolError as error:
+            problem = "Nothing was brought in: " + settings.redact(str(error)) + "."
+            return sessions_page(request, 409, problem=problem, typed=typed)
+        return sessions_page(
+            request,
+            result=("Brought in from this machine.", done.notes("Session")),
+            brought=done.entries,
+            typed=typed,
+        )
 
     async def add_sessions(
         request: Request, add: Callable[[Pool, Mapping[str, Sequence[str]]], Added]
@@ -1172,7 +1275,10 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         except PoolError as error:
             what = "nothing was brought in: " + settings.redact(str(error))
             return JSONResponse({"what": what}, status_code=409)
-        return JSONResponse({"what": done.outcomes[0], "added": bool(done.entries)})
+        numbers = [entry.number for entry in done.entries if entry.may_send]
+        return JSONResponse(
+            {"what": done.outcomes[0], "added": bool(done.entries), "numbers": numbers}
+        )
 
     @router.post("/sessions/own")
     async def change_own_sessions(request: Request):
@@ -1265,11 +1371,13 @@ def create_app(
     new_release: str | None = NEW_RELEASE,
     pool: Pool | None = None,
     own: OwnSessions | bool = True,
+    local: LocalLogs | bool = True,
 ) -> FastAPI:
     """The app for your own machine: the judge pages at the root, for whoever runs it.
     `new_release` is the SWE-chat release new sessions come from, by its commit; None, or the
     study's own release, leaves new sessions out. `own` is the list of sessions brought in
-    from a file (False: none are)."""
+    from a file (False: none are). `local` is this machine's Claude Code logs, which the
+    page finds a session in by its project's name (False: it doesn't look)."""
     app = FastAPI(title="Judge runs", docs_url=None, redoc_url=None)
     # Only this machine's own address is answered, so a page on another site can't reach the
     # app by pointing a name of its own at 127.0.0.1.
@@ -1285,6 +1393,7 @@ def create_app(
         convert=convert,
         pool=pool,
         own=(OwnSessions(settings) if own is True else own) or None,
+        local=((LocalLogs() if local is True else local) or None) if own else None,
     )
     add_judge_routes(app, place)
     return app

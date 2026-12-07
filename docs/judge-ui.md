@@ -148,9 +148,10 @@ a PR or a chat, and don't share a screenshot of it.
 ## New sessions
 
 The calibration sessions are five sessions of the study's release, there to try the judge
-against the raters. **New sessions** is where the judge reads anything else: sessions of a
-newer SWE-chat release that the study's release doesn't hold. The release is SWE-chat v2
-(October 2026) unless the page is started with another (`--new-release COMMIT`).
+against the raters. The **Add sessions** page is where the judge is given anything else to
+read. First, new sessions: sessions of a newer SWE-chat release that the study's release
+doesn't hold. The release is SWE-chat v2 (October 2026) unless the page is started with
+another (`--new-release COMMIT`).
 
 The page keeps a list of them and adds to it in two ways:
 
@@ -190,13 +191,33 @@ judge has read it.
 
 ## Sessions from a file
 
-The same page has a second list, for sessions that are in no SWE-chat release. **Bring in a
-file** takes a Claude Code log from your own machine. Claude Code writes one `.jsonl` file a
-session under `~/.claude/projects/`, in a folder named for the project. Up to 20 files at a
-time, each up to 200 MB.
+The same page has a second list, for sessions that are in no SWE-chat release:
+
+- **Find a session on this machine**: type a project's name, and the page lists the Claude
+  Code sessions of the projects that go by it, newest first, each with when it was last
+  written, its size and how the human's first words start. Tick the ones to bring in. With
+  nothing typed it shows the projects worked in latest. Claude Code writes one `.jsonl` file
+  a session under `~/.claude/projects/`, in a hidden folder named for the project's path:
+  this is that folder, read for you. Looking reads names, dates and a log's first lines.
+  Nothing is copied, converted or sent until a session is brought in.
+- **Or choose a file yourself**: the same log, picked in the file window. Up to 20 files at a
+  time, each up to 200 MB.
 
 A page names one by its number on the list: Uploaded session 3. The list shows the name of the
 file each came from, which no other page does.
+
+The page opens with the ways to add a session, each a link to its part, and says how many
+sessions are on each list. Bringing one in comes first on the page: the search, then the
+file. The list of the ones brought in follows, and the newer release's sessions come
+last. **Start a run** has **Add a session** where its sessions are picked. And once sessions
+are brought in as ones that may be sent, **Start a run on these** opens the form with them
+ticked. One kept on this machine has no such button: no run can read it until it is marked on
+the list.
+
+Finding sessions on this machine is the local app's alone (`judge_ui/local.py`). A hosted app
+has no such folder and isn't given one. The page asks for a log by its project folder and file
+name, which must be a session's own log inside the projects folder: no path is taken from the
+page, and a link out of the folder isn't followed.
 
 ### What holds for every one of them
 

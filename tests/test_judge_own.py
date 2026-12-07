@@ -2,19 +2,22 @@
 No model is called, and Docent and Hugging Face aren't reached."""
 
 import json
+import os
+import re
 from pathlib import Path
 
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 from test_judge_runner import Scripted, _full
-from test_judge_ui import IDS, KEY, TOKEN, _text
+from test_judge_ui import IDS, KEY, TOKEN, _pool, _text
 
 from comprehension_analysis.config import load_settings
 from comprehension_analysis.judge_runner import DocentBackend
 from comprehension_analysis.judge_ui import own as own_module
 from comprehension_analysis.judge_ui import runs
 from comprehension_analysis.judge_ui.app import create_app
+from comprehension_analysis.judge_ui.local import LocalError, LocalLogs
 from comprehension_analysis.judge_ui.own import (
     UPLOADED,
     Log,
@@ -80,6 +83,7 @@ def _own(settings, **more) -> OwnSessions:
 def _client(settings, own=None, **more) -> tuple[TestClient, Jobs, OwnSessions]:
     own = own or _own(settings)
     jobs = Jobs()
+    more.setdefault("local", False)  # never the logs of the machine the tests run on
     app = create_app(
         settings, hosts=("testserver",), token=TOKEN, jobs=jobs, new_release=None, own=own, **more
     )
@@ -108,7 +112,12 @@ def test_an_uploaded_log_is_converted_and_kept_on_this_machine(settings, monkeyp
     sent = _upload(client, LOG, name="../../my session (1).jsonl")
 
     assert sent.status_code == 200
-    assert sent.json() == {"what": "Uploaded session 1 (kept on this machine)", "added": True}
+    # No run can read it while it is kept here, so the page is given none to offer a run on.
+    assert sent.json() == {
+        "what": "Uploaded session 1 (kept on this machine)",
+        "added": True,
+        "numbers": [],
+    }
     (entry,) = own.entries()
     assert (entry.name, entry.source, entry.label) == (
         "Uploaded session 1",
@@ -385,11 +394,259 @@ def test_a_log_converted_by_an_older_converter_is_converted_again(settings):
     assert path.exists() and own.entry(1) is not None
 
 
+# Finding a session on this machine by its project's name
+
+
+def _log_of(project: str, first: str, session: str) -> bytes:
+    """A Claude Code log as the finder reads it: the fixture's, as a session of its own in a
+    project of its own, with the human's first typed words changed. The fixture opens, as
+    logs do, with a caveat the app wrote and a command's wrapper."""
+    records = [json.loads(line) for line in LOG.decode().splitlines()]
+    for record in records:
+        if "sessionId" in record:
+            record["sessionId"], record["cwd"] = session, project
+    assert records[3]["message"]["content"] == "Add a retry to the fetch helper"
+    records[3]["message"]["content"] = first
+    return ("\n".join(json.dumps(record) for record in records) + "\n").encode()
+
+
+LEDGER = "-home-Documents-Shed---Yard-Garden-Seed-Ledger"  # as Claude Code names the folder
+TREE = "-home-Documents-Garden-Seed-Ledger--claude-worktrees-keen-tree"
+IDS_HERE = [f"{n}{n}{n}{n}{n}{n}{n}{n}-aaaa-4bbb-8ccc-00000000000{n}" for n in range(1, 5)]
+
+
+@pytest.fixture
+def projects(tmp_path):
+    """A home folder with Claude Code's logs of three projects in it."""
+    home = tmp_path / "home"
+    root = home / ".claude" / "projects"
+    there = f"{home}/Documents/Shed - Yard/Garden Seed Ledger"
+    tree = f"{home}/Documents/Garden Seed Ledger/.claude/worktrees/keen-tree"
+    notice = "<system-reminder>\nThe app wrote this.\n</system-reminder>\n"
+    long = notice + "Add the frost map " + "and more " * 30
+    one, two, three, four = IDS_HERE
+    files = {  # a file: what it holds, and when it was written
+        f"{LEDGER}/{one}.jsonl": (
+            _log_of(there, "Fix the spacing of the bean rows", one),
+            1_000,
+        ),
+        f"{LEDGER}/{two}.jsonl": (_log_of(there, long, two), 2_000),
+        # Not a session's own log: a subagent's sits below, and other files have other names.
+        f"{LEDGER}/{two}/subagents/agent-1.jsonl": (b"{}\n", 2_500),
+        f"{LEDGER}/notes.jsonl": (b"{}\n", 2_600),
+        f"{TREE}/{three}.jsonl": (_log_of(tree, "Tidy the working tree", three), 3_000),
+        f"-home-code-tidebot/{four}.jsonl": (
+            _log_of(f"{home}/code/tidebot", "Make the bot answer faster", four),
+            4_000,
+        ),
+    }
+    for name, (data, written) in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        os.utime(path, (written, written))
+    return LocalLogs(root, home)
+
+
+def test_the_logs_on_this_machine_are_found_by_a_projects_name(projects):
+    # Nothing typed: the projects worked in latest, each with its newest sessions.
+    latest, more = projects.find()
+    assert [project.name for project in latest] == [
+        "tidebot",
+        "Garden Seed Ledger (working tree keen-tree)",
+        "Garden Seed Ledger",
+    ]
+    assert more == 0 and latest[0].path == "~/code/tidebot"
+    # A name is met whatever joins its parts, and in any case: every word, in the folder.
+    for typed in ("seed", "Garden Seed Ledger", "garden-seed-ledger", "SEED shed yard"):
+        found, _ = projects.find(typed)
+        assert [project.name for project in found][-1] == "Garden Seed Ledger", typed
+    (project,) = projects.find("shed yard seed")[0]
+    assert (project.path, project.count) == ("~/Documents/Shed - Yard/Garden Seed Ledger", 2)
+    newest, older = project.logs
+    # The newest first; a session's own logs only; how the human's first words start, after
+    # a notice the app wrote, cut to a line.
+    assert newest.session == "22222222-aaaa-4bbb-8ccc-000000000002"
+    assert newest.key == f"{project.folder}/{newest.file}" and newest.size > 100
+    assert newest.starts.startswith("Add the frost map and more") and newest.starts.endswith(
+        "\u2026"
+    )
+    assert len(newest.starts) <= 111 and "The app wrote" not in newest.starts
+    assert older.starts == "Fix the spacing of the bean rows"
+    # The caveat and the command's wrapper ahead of them aren't the human's words.
+    (tree,) = projects.find("keen tree")[0]
+    assert tree.logs[0].starts == "Tidy the working tree"
+    assert projects.find("no such project") == ([], 0)
+    assert LocalLogs(projects.root / "missing").find() == ([], 0)
+    assert not LocalLogs(projects.root / "missing").here and projects.where == "~/.claude/projects"
+
+
+def test_a_found_log_is_read_by_its_key_and_nothing_else_is(projects):
+    (project,) = projects.find("tidebot")[0]
+    name, data = projects.read(project.logs[0].key)
+    assert name == "44444444-aaaa-4bbb-8ccc-000000000004.jsonl" and b"tidebot" in data
+    outside = projects.root.parent / "secret.jsonl"
+    outside.write_text("{}")
+    (
+        projects.root / "-home-code-tidebot" / "55555555-aaaa-4bbb-8ccc-000000000005.jsonl"
+    ).symlink_to(outside)
+    for key in (
+        "../secret.jsonl",
+        "-home-code-tidebot/../../secret.jsonl",
+        "-home-code-tidebot/notes.txt",
+        "/etc/passwd",
+        "-home-code-tidebot",
+        "-home-code-tidebot/44444444-aaaa-4bbb-8ccc-000000000004.jsonl/x",
+        "-home-code-tidebot/55555555-aaaa-4bbb-8ccc-000000000005.jsonl",  # a link out of the folder
+        "-home-code-tidebot/66666666-aaaa-4bbb-8ccc-000000000006.jsonl",  # not there
+    ):
+        with pytest.raises(LocalError):
+            projects.read(key)
+
+
+def test_a_session_is_found_by_its_project_and_brought_in_from_the_page(settings, projects):
+    client, _, own = _client(settings, local=projects)
+
+    # The way there is on the form where sessions are picked, and on the bar.
+    form = _text(client.get("/new"))
+    assert '<a class=plain href="/sessions#add">Add a session</a>' in form
+    assert '<a href="/sessions">Add sessions</a>' in form
+    page = _text(client.get("/sessions"))
+    assert "<h1>Add sessions</h1>" in page
+    assert "<h3 id=add>Find a session on this machine</h3>" in page
+    assert "Looks in ~/.claude/projects, where Claude Code keeps a log" in page
+    assert "These are the projects worked in latest" in page and "<b>tidebot</b>" in page
+    assert "<h3 id=file>Or choose a file yourself</h3>" in page
+    # The ways to add a session lead the page.
+    assert (
+        '<p class=ways><a class=plain href="#add">Find a session on this machine</a>'
+        '<a class=plain href="#file">Choose a log file</a></p>' in page
+    )
+
+    # What the box asks for while someone types: the matching projects, to tick.
+    found = _text(client.get("/sessions/find", params={"q": "seed yard"}))
+    assert "<b>Garden Seed Ledger</b>" in found and "tidebot" not in found
+    assert "~/Documents/Shed - Yard/Garden Seed Ledger, 2 sessions" in found
+    assert "<td class=starts>Fix the spacing of the bean rows</td>" in found
+    assert 'name=find value="seed yard"' in found and "<html" not in found
+    assert "No project on this machine goes by that name" in _text(
+        client.get("/sessions/find", params={"q": "zzz"})
+    )
+    # The same, without scripts: the box is a form, and the page comes back with it.
+    assert "<b>Garden Seed Ledger</b>" in _text(
+        client.get("/sessions", params={"find": "seed yard"})
+    )
+    keys = re.findall(r'name=log value="([^"]+)"', found)
+    assert len(keys) == 2 and all(key.startswith("-home-Documents-Shed---Yard-") for key in keys)
+
+    # Nothing ticked, or without the page's token: nothing is brought in.
+    none = client.post("/sessions/find", data={"token": TOKEN, "find": "seed"})
+    assert none.status_code == 409 and "tick at least one session" in none.text
+    assert client.post("/sessions/find", data={"log": keys}).status_code == 403
+    assert not own.entries()
+
+    # Ticked: read where Claude Code keeps it, converted, and kept on this machine.
+    done = client.post("/sessions/find", data={"token": TOKEN, "log": keys[:1], "find": "seed"})
+    assert done.status_code == 200
+    page = _text(done)
+    assert "Brought in from this machine." in page
+    assert "Session 1: Uploaded session 1 (kept on this machine)." in page
+    # No run can read it while it is kept here: the page says what to do, and offers no run.
+    assert "To run a judge on them, tick them on the list below and choose They may be sent" in page
+    assert 'href="/new?from=list' not in page
+    (entry,) = own.entries()
+    assert (entry.name, entry.label, entry.may_send) == (
+        "Uploaded session 1",
+        "22222222-aaaa-4bbb-8ccc-000000000002.jsonl",
+        False,
+    )
+    # It is marked as on the list, and can't be ticked again; the other one can, to be sent.
+    again = _text(client.get("/sessions/find", params={"q": "seed yard"}))
+    assert "on the list as Uploaded session 1" in again
+    assert re.findall(r'name=log value="([^"]+)"', again) == keys[1:]
+    sent = client.post("/sessions/find", data={"token": TOKEN, "log": keys[1:], "send": "on"})
+    assert "Session 1: Uploaded session 2 (may be sent)." in _text(sent)
+    assert [e.may_send for e in own.entries()] == [False, True]
+    # One that may be sent can be run on at once, ticked on the form.
+    assert '<a class=go href="/new?from=list&own=2">Start a run on these</a>' in _text(sent)
+    form = _text(client.get("/new", params={"from": "list", "own": "2"}))
+    assert re.search(r"<input type=checkbox name=own value=\"?2\"? checked", form)
+
+    # A key that isn't one of the logs listed brings nothing in.
+    for key in ("../x.jsonl", "-home-code-tidebot/notes.txt"):
+        refused = client.post("/sessions/find", data={"token": TOKEN, "log": [key]})
+        assert refused.status_code == 409 and "isn't one of the logs listed" in _text(refused)
+    assert len(own.entries()) == 2
+
+
+def test_the_ways_to_add_a_session_come_before_the_lists(settings, projects):
+    pool = _pool(settings)
+    client, _, own = _client(settings, local=projects, pool=pool)
+
+    def order(page: str, *parts: str) -> None:
+        places = [page.index(part) for part in parts]
+        assert places == sorted(places), list(zip(parts, places, strict=True))
+
+    # Bringing a session in is what the page is opened for: the search comes first, then the
+    # file, then what has been brought in, and the newer release's sessions after those.
+    page = _text(client.get("/sessions"))
+    order(
+        page,
+        "<h1>Add sessions</h1>",
+        "<p class=ways>",
+        "<h2 id=own>",
+        "Kept on this machine until you say otherwise.",  # read before anything is ticked
+        "<h3 id=add>Find a session on this machine</h3>",
+        "<h3 id=file>Or choose a file yourself</h3>",
+        "<h3 id=list>On the list</h3>",
+        "<h2 id=release>",
+        "<h3 id=draw>Add sessions</h3>",
+    )
+    assert '<a class=plain href="#release">Take from a newer SWE-chat release</a>' in page
+    # With nothing on either list the page doesn't count them. The release's empty list
+    # points at its own way to add, not at the search.
+    assert "On the lists now" not in page
+    assert 'None yet. <a href="#draw">Add one</a>.' in page
+
+    # Each list is further down, so the top of the page says what is on them and leads there.
+    found = _text(client.get("/sessions/find", params={"q": "seed yard"}))
+    keys = re.findall(r'name=log value="([^"]+)"', found)
+    kept = _text(client.post("/sessions/find", data={"token": TOKEN, "log": keys[:1]}))
+    assert '<p class=note>On the lists now: <a href="#list">1 brought in</a>.</p>' in kept
+    # One kept on this machine is marked on the list, which the note leads to.
+    assert 'choose They may be sent. <a href="#list">To the list</a>' in kept
+    client.post("/sessions/draw", data={"token": TOKEN, "count": "2"})
+    page = _text(client.get("/sessions"))
+    assert (
+        'On the lists now: <a href="#list">1 brought in</a> and'
+        ' <a href="#release">2 from the newer release</a>.' in page
+    )
+    assert "A page names one by its number on this list." in page.split("<h3 id=list>")[1]
+
+    # Where nothing can be brought in from the page, the release's sessions keep first place.
+    own.can_add = False
+    order(_text(client.get("/sessions")), "<h2 id=release>", "<h2 id=own>")
+
+
+def test_a_machine_without_claude_codes_folder_has_the_file_alone(settings, tmp_path):
+    client, _, _ = _client(settings, local=LocalLogs(tmp_path / "nowhere"))
+    page = _text(client.get("/sessions"))
+    assert "Find a session on this machine" not in page
+    assert "<h3 id=add>Bring in a file</h3>" in page
+    assert client.get("/sessions/find").status_code == 404
+    assert (
+        client.post("/sessions/find", data={"token": TOKEN, "log": ["a/b.jsonl"]}).status_code
+        == 404
+    )
+
+
 def test_the_pages_without_a_list_of_sessions_brought_in(settings):
     app = create_app(settings, hosts=("testserver",), token=TOKEN, new_release=None, own=False)
     client = TestClient(app)
 
-    assert "New sessions" not in _text(client.get("/new"))
+    form = _text(client.get("/new"))
+    assert "Add sessions" not in form and "Add a session" not in form
+    assert client.get("/sessions/find").status_code == 404
     assert client.get("/sessions").status_code == 404
     assert client.post("/sessions/upload", content=LOG, headers=HEADERS).status_code == 404
     assert client.get("/sessions/own/1").status_code == 404
