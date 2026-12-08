@@ -734,6 +734,68 @@ def test_checkpoints_are_pulled_by_id_and_only_what_is_asked_for_is_fetched(
     assert pulled.notes == [f"Checkpoint {OLDER}, session 0: larger than 200 MB."]
 
 
+@needs_git
+def test_of_a_checkpoint_only_the_files_that_are_read_are_fetched(served, tmp_path, monkeypatch):
+    """A checkpoint holds more than session logs, and a repo's files are whatever its owner
+    put there. A checkpoint in a ref of its own is fetched as the branch is: its list of
+    files first, and a file when it is read, within what a pull may bring down."""
+    hub = _hub(served)
+    found = hub.look("a-dev/exporter")
+    store = tmp_path / "scratch" / "repo.git"
+    store.parent.mkdir()
+    hub._run("init", "-q", "--bare", str(store))
+    hub._run("remote", "add", "origin", f"{hub.base}{found.name}.git", cwd=store)
+
+    pulled = hub._pull(found, store, [OLDER.lower()], 0)
+
+    assert [(s.checkpoint, s.place, s.data) for s in pulled.sessions] == [
+        (OLDER, "0", _log("third"))
+    ]
+    listed = _git(
+        "rev-list", "--objects", "--missing=print", f"refs/pulled/{OLDER.lower()}", cwd=store
+    )
+    here = {line.split(" ", 1)[1] for line in listed.splitlines() if " " in line}
+    assert {"0/full.jsonl", "0/metadata.json", "0/content_hash.txt"} <= here
+    # Never read, so never fetched: the session's first prompt, and the checkpoint's own file.
+    assert "0/prompt.txt" not in here and "metadata.json" not in here
+    assert len([line for line in listed.splitlines() if line.startswith("?")]) == 2
+
+    # What a pull has brought down counts too, whether or not it was kept.
+    monkeypatch.setattr(github_module, "MOST_FETCHED", 1)
+    pulled = hub.pull(found, tmp_path / "incoming", ids=[NEWEST])
+    assert not pulled.sessions and pulled.notes == [
+        f"Checkpoint {NEWEST}, session 0: left for another pull, this one is full.",
+        f"Checkpoint {NEWEST}, session 1: left for another pull, this one is full.",
+    ]
+
+
+@needs_git
+def test_a_session_is_pinned_to_the_commit_it_was_read_at(tmp_path):
+    """A repo's refs can move between the look at them and the pull. The pin says what was
+    read, so the session can be found again."""
+    entire_repo(
+        tmp_path,
+        "a-dev/moving",
+        on_branch={"a1b2c3d4e5f6": {0: _session("one")}, "0123456789ab": {0: _session("two")}},
+        as_refs={OLDER: {0: _session("three")}, NEWEST: {0: _session("four")}},
+    )
+    kept = tmp_path / "served" / "a-dev" / "moving.git"
+    hub = GitHub(f"file://{tmp_path / 'served'}/", record=lambda name: RECORDS["a-dev/exporter"])
+    found = hub.look("a-dev/moving")
+    listed = dict((checkpoint, sha) for checkpoint, _, sha in found.refs)
+
+    # Since the look: the older checkpoint's ref was rewritten, and the branch moved.
+    ref = f"refs/entire/checkpoints/{OLDER[-2:]}/{OLDER}"
+    _git("update-ref", ref, listed[NEWEST], cwd=kept)
+    before = _git("rev-parse", "refs/heads/entire/checkpoints/v1~1", cwd=kept)
+    _git("update-ref", "refs/heads/entire/checkpoints/v1", before, cwd=kept)
+    pulled = hub.pull(found, tmp_path / "incoming", ids=[OLDER, "a1b2c3d4e5f6"])
+
+    by_ref, by_branch = pulled.sessions
+    assert by_ref.data == _log("four") and by_ref.commit == listed[NEWEST] != listed[OLDER]
+    assert by_branch.data == _log("one") and by_branch.commit == before != found.branch
+
+
 def test_git_is_run_without_saved_sign_ins_and_over_https_alone(monkeypatch, tmp_path):
     ran = []
 
