@@ -407,7 +407,9 @@ def test_labels_outside_the_calibration_sessions_are_shown_only_when_asked_for(s
     messages = settings.intermediate_dir / "messages"
     _full(_rows()).to_parquet(messages / "a-queue-session.parquet", index=False)
     plan = plan_run(settings, SOL, "v0", ["cal-one", "a-queue-session"], "own")
-    _, folder = send_run(plan, settings, say=lambda line: None)
+    # (A folder of an earlier second: a run goes by the second it started in.)
+    earlier = settings.data_dir / "judge-runs" / "gpt-6.1-sol-v0-20261130T120000Z"
+    _, folder = send_run(plan, settings, folder=earlier, say=lambda line: None)
     assert session_names(plan.session_ids) == {
         "cal-one": "Row 1 (calibration)",
         "a-queue-session": "Session 2 of this run",
@@ -429,10 +431,30 @@ def test_labels_outside_the_calibration_sessions_are_shown_only_when_asked_for(s
     home = _text(_client(settings)[0].get("/"))
     assert "Calibration row 1 and 1 session outside calibration" in home
 
+    # A run on calibration sessions alone, made in the same collection (the stand-in has
+    # one). The collection holds the other run's answers too, so the way to it is closed
+    # from this run as well: its link, its address in the progress, and a run in it.
+    client, jobs = _client(settings)
+    address = _send(client, jobs, collection="")
+    page = _text(client.get(address))
+    assert page.count("Deliveries at") == 2 and "Cost by reading" in page
+    assert "Open the collection in Docent" not in page and "Run these again" not in page
+    assert "collection-1" not in page
+    lines = client.get(f"{address}/status").json()["lines"]
+    assert lines and not any("collection-1" in line for line in lines)
+    assert "collection-1" not in _text(client.get("/new"))
+    refused = _text(client.get("/cost", params={**FORM, "collection": "collection-1"}))
+    assert "Pick a new collection, or one of an earlier run" in refused
+    sent = client.post("/runs", data={"token": TOKEN, **FORM, "collection": "collection-1"})
+    assert sent.status_code == 409 and "Nothing was sent" in _text(sent)
+
     # Whoever isn't rating it says so when starting the page.
-    page = _text(_client(settings, all_sessions=True)[0].get(f"/runs/{folder.name}"))
+    open_client = _client(settings, all_sessions=True)[0]
+    page = _text(open_client.get(f"/runs/{folder.name}"))
     assert page.count("Deliveries at") == 2 and "a-queue-session" not in page
     assert "Open the collection in Docent" in page and "Cost by reading" in page
+    assert "Open the collection in Docent" in _text(open_client.get(address))
+    assert 'value="collection-1"' in _text(open_client.get("/new"))
 
 
 def test_sessions_go_by_their_rows_in_the_rater_tool(settings, tmp_path, monkeypatch):
