@@ -317,12 +317,19 @@ two ways, and both are read:
   Entire 0.10 or later. The ID is a ULID, which starts with when it was made, so the latest
   are known without fetching anything;
 - on the branch `entire/checkpoints/v1`, each checkpoint in a folder named by its ID. Here the
-  latest are the ones the branch's last 60 commits wrote. Of this branch only the files of the
-  checkpoints asked for are downloaded.
+  latest are the ones the branch's last 60 commits wrote.
+
+Either way a pull first fetches the list of a checkpoint's files without what they hold, and
+then a file when it is read: the logs of the sessions taken, and what Entire says of each. A
+checkpoint's other files are never downloaded.
 
 **Pull the latest** takes the refs first, then the branch. A session that went on over several
 checkpoints is in each of them as far as it had got: of one pull's copies, the fullest is
-kept. A pull takes at most 60 sessions and 500 MB, and leaves the rest for another.
+kept. A pull takes at most 60 sessions and 500 MB of logs, and leaves the rest for another.
+How large a log is can't be asked of git ahead of fetching it, so a log over the size a
+session may be is fetched and then dropped: a pull stops at 1 GB brought down in all, kept
+or not. A session's pin is the commit that was fetched, which is the ref's commit at the
+pull and not at the look before it.
 
 Between those two ways Entire used a third, which isn't read: a store of refs named
 `refs/entire/checkpoints/v2/...`, with each session's log under another name. A look says when

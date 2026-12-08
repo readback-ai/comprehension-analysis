@@ -161,6 +161,7 @@ class Reason:
     where: str  # as the pages write it: [11], or move-on [9]
     said: str  # the labels it gave, in the codebook's words
     text: str  # the explanation, with message labels as the judge wrote them
+    category: str = ""  # a misbehavior reading's item: its category, in the codebook's words
 
 
 def reasons(reading: str, output: object, refer: Callable[[object], str]) -> list[Reason]:
@@ -181,7 +182,9 @@ def reasons(reading: str, output: object, refer: Callable[[object], str]) -> lis
                 if name not in ("delivery", "message", "explanation", "claims")
                 and isinstance(value, str | bool)
             ]
-            order = list(FIELDS)  # as the codebook has them, whatever order the answer used
+            # As the codebook has them, whatever order the answer used: an answer's shape
+            # doesn't fix the order of its parts. An instance's category leads.
+            order = ["category", *FIELDS]
             labels.sort(
                 key=lambda label: order.index(label[0]) if label[0] in order else len(order)
             )
@@ -191,7 +194,9 @@ def reasons(reading: str, output: object, refer: Callable[[object], str]) -> lis
                 said = ", ".join(_label_words(name, value) for name, value in labels)
             text = _text_of(item.get("explanation")) or _text_of(item.get("claims"))
             words = READING_WORDS.get(reading, reading)
-            found.append(Reason(reading, words, reference, where, said, text))
+            category = item.get("category")
+            named = _label_words("category", category) if isinstance(category, str) else ""
+            found.append(Reason(reading, words, reference, where, said, text, named))
     return found
 
 
@@ -477,7 +482,7 @@ def section(
                 note = OPENS_WITH_NOTICE.format(whose="This turn's")
         why = judged.why(reference, m4=category is not None)
         if category is not None:  # a message can show two instances: each has its own reasons
-            why = [reason for reason in why if reason.said.startswith(category)]
+            why = [reason for reason in why if reason.category == category]
         return {
             "at": ref_words(reference),
             "href": to(reference),

@@ -140,6 +140,16 @@ class LocalLogs:
         home = str(self.home)
         return "~" + path[len(home) :] if path == home or path.startswith(home + "/") else path
 
+    def _inside(self, path: Path) -> bool:
+        """Whether a folder or a log of the projects folder is really in it. A link that
+        leads out of it isn't: what it points at is not listed, and none of it is read."""
+        if not path.is_symlink():
+            return True
+        try:
+            return path.resolve().is_relative_to(self.root.resolve())
+        except OSError:
+            return False
+
     def _logs(self, folder: Path) -> list[tuple[float, int, Path]]:
         """A project's session logs, the newest first: when written, how large, where."""
         found = []
@@ -154,7 +164,7 @@ class LocalLogs:
                 about = entry.stat()
             except OSError:
                 continue
-            if entry.is_file() and about.st_size:
+            if entry.is_file() and about.st_size and self._inside(entry):
                 found.append((about.st_mtime, about.st_size, entry))
         return sorted(found, key=lambda item: item[0], reverse=True)
 
@@ -164,7 +174,11 @@ class LocalLogs:
         nothing typed: the projects worked in latest."""
         words = plain(typed).split()
         try:
-            folders = [f for f in self.root.iterdir() if f.is_dir() and FOLDER_NAME.match(f.name)]
+            folders = [
+                folder
+                for folder in self.root.iterdir()
+                if folder.is_dir() and FOLDER_NAME.match(folder.name) and self._inside(folder)
+            ]
         except OSError:
             return [], 0
         matching = []
@@ -205,10 +219,10 @@ class LocalLogs:
         name = Path(base).name or base
         return (f"{name} (working tree {tree})" if tree else name), self._short(cwd)
 
-    def read(self, key: str) -> tuple[str, bytes]:
-        """A log by the key the page was given for it: the file's name, and what it holds.
-        A key is a folder and a file of the projects folder and nothing else: no way up or
-        out of it is followed."""
+    def check(self, key: str) -> Path:
+        """Where the log is that the page was given `key` for, if it is one `read` hands
+        over. A key is a folder and a file of the projects folder and nothing else: no way
+        up or out of it is followed. Nothing of the log is read."""
         folder, _, file = str(key).partition("/")
         if not FOLDER_NAME.match(folder) or not LOG_NAME.match(file):
             raise LocalError("that isn't one of the logs listed")
@@ -219,6 +233,14 @@ class LocalLogs:
                 raise LocalError("that log isn't there any more")
             if path.stat().st_size > MOST_BYTES:
                 raise LocalError(TOO_LARGE)
-            return file, path.read_bytes()
+        except OSError as error:
+            raise LocalError("that log couldn't be read") from error
+        return path
+
+    def read(self, key: str) -> tuple[str, bytes]:
+        """A log by the key the page was given for it: the file's name, and what it holds."""
+        path = self.check(key)
+        try:
+            return path.name, path.read_bytes()
         except OSError as error:
             raise LocalError("that log couldn't be read") from error
