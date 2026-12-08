@@ -28,6 +28,9 @@ The first page checks each of these and says how to get what is missing:
   Docent's Usage page shows who paid.
 - Only for scoring, and for reading on the raters' episodes: the label export
   (`uv run export-labels`). It holds every rater's labels, so it is the PI's to make and keep.
+- Only for a judge reached through Claude Code: Claude Code installed and signed in on this
+  machine. The first page says whether it is, and **Check Claude Code** asks it again. Such a
+  judge needs no Docent key.
 
 ## Starting a run
 
@@ -50,6 +53,33 @@ page has what the model counted.
 
 **Send to the judge** starts the run in the background and opens its page. One run goes at a
 time.
+
+### A judge reached through Claude Code
+
+The judges named `claude-code-...` aren't asked through Docent. Claude Code asks the model
+from this machine, under the login it has here
+([judge-runner.md](judge-runner.md#through-claude-code)). For such a judge:
+
+- **No call is charged on a Claude plan.** The run draws on the plan's usage. The dollar
+  figures on the cost page and on a run's page are what the same tokens cost at the API's
+  list prices, by Claude Code's own count. If the plan's usage runs out on the way, the calls
+  left fail and say when the limit resets, unless usage credits are on for the account,
+  which are then charged. A login that is an API key is billed by the token, and the cost
+  page says which it is.
+- **Docent is sent nothing**, so the form's Docent collection isn't used, and the run can't
+  be gone on with in a collection: a second run asks everything again.
+- **It can read a session kept on this machine.** That is the one kind of run that can
+  ([below](#what-holds-for-every-one-of-them)). Opened from the list with such a session
+  ticked, the form picks a judge reached through Claude Code and says so.
+- **Sending takes a tick**, each time: that the sessions may be sent to Anthropic under the
+  login Claude Code has here. The cost page says what that login's plan means for them: on a
+  Pro, Max or Ultra plan Anthropic may train on them when the account's privacy setting
+  allows it.
+- **Its labels are its own.** The request isn't the one Docent builds, so a Claude model
+  reached this way is another candidate than the same model reached through Docent.
+
+Where the pages are hosted for others, these judges aren't offered: there is no one's own
+login there to ask under.
 
 ## A run's page
 
@@ -243,8 +273,10 @@ or public under a license that allows it. **Keep them on this machine** takes th
 runs to come.
 
 - The PI's rule for people's own sessions is that raw and converted sessions are never
-  uploaded to Docent (#134). Leave those unmarked. They can still be read on the page. A run
-  that goes straight to the model, without Docent, isn't built.
+  uploaded to Docent (#134). Leave those unmarked. They can still be read on the page, and a
+  judge reached through Claude Code can read them as they are: it asks Anthropic from this
+  machine and sends Docent nothing
+  ([above](#a-judge-reached-through-claude-code)). The cost page asks before it does.
 - A session pulled from a repo whose license doesn't allow passing its content on can't be
   marked at all. That is a repo with no license, with one GitHub can't name, or whose license
   couldn't be asked for when it was pulled. The licenses that count are listed in

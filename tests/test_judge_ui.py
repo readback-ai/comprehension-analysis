@@ -167,6 +167,7 @@ def judge(monkeypatch):
 def _client(settings, **more) -> tuple[TestClient, Jobs]:
     jobs = Jobs()
     more.setdefault("local", False)  # never the logs of the machine the tests run on
+    more.setdefault("claude_code", False)  # nor its Claude Code: test_judge_direct.py's way
     app = create_app(settings, hosts=("testserver",), token=TOKEN, jobs=jobs, **more)
     return TestClient(app, follow_redirects=False), jobs
 
