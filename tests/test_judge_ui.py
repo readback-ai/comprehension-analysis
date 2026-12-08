@@ -618,7 +618,9 @@ def test_labels_outside_the_calibration_sessions_are_shown_only_when_asked_for(s
     messages = settings.intermediate_dir / "messages"
     _full(_rows()).to_parquet(messages / "a-queue-session.parquet", index=False)
     plan = plan_run(settings, SOL, "v0", ["cal-one", "a-queue-session"], "own")
-    _, folder = send_run(plan, settings, say=lambda line: None)
+    # (A folder of an earlier second: a run goes by the second it started in.)
+    earlier = settings.data_dir / "judge-runs" / "gpt-6.1-sol-v0-20261130T120000Z"
+    _, folder = send_run(plan, settings, folder=earlier, say=lambda line: None)
     assert session_names(plan.session_ids) == {
         "cal-one": "Row 1 (calibration)",
         "a-queue-session": "Session 2 of this run",
@@ -648,12 +650,31 @@ def test_labels_outside_the_calibration_sessions_are_shown_only_when_asked_for(s
     home = _text(_client(settings)[0].get("/"))
     assert "Calibration row 1 and 1 session outside calibration" in home
 
+    # A run on calibration sessions alone, made in the same collection (the stand-in has
+    # one). The collection holds the other run's answers too, so the way to it is closed
+    # from this run as well: its link, its address in the progress, and a run in it.
+    client, jobs = _client(settings)
+    address = _send(client, jobs, collection="")
+    page = _text(client.get(address))
+    assert page.count("Deliveries at") == 2 and "Cost by reading" in page
+    assert "Open the collection in Docent" not in page and "Run these again" not in page
+    assert "collection-1" not in page
+    lines = client.get(f"{address}/status").json()["lines"]
+    assert lines and not any("collection-1" in line for line in lines)
+    assert "collection-1" not in _text(client.get("/new"))
+    refused = _text(client.get("/cost", params={**FORM, "collection": "collection-1"}))
+    assert "Pick a new collection, or one of an earlier run" in refused
+    sent = client.post("/runs", data={"token": TOKEN, **FORM, "collection": "collection-1"})
+    assert sent.status_code == 409 and "Nothing was sent" in _text(sent)
+
     # Whoever isn't rating it says so when starting the page.
-    client = _client(settings, all_sessions=True)[0]
-    page = _text(client.get(f"/runs/{folder.name}"))
+    open_client = _client(settings, all_sessions=True)[0]
+    page = _text(open_client.get(f"/runs/{folder.name}"))
     assert page.count("Deliveries at") == 2 and "a-queue-session" not in page
     assert "Open the collection in Docent" in page and "Cost by reading" in page
-    opened = _text(client.get(f"/runs/{folder.name}/sessions/2"))
+    assert "Open the collection in Docent" in _text(open_client.get(address))
+    assert 'value="collection-1"' in _text(open_client.get("/new"))
+    opened = _text(open_client.get(f"/runs/{folder.name}/sessions/2"))
     assert "Session 2 of this run: what the judge said" in opened
     assert "a-queue-session" not in opened
 
@@ -954,6 +975,27 @@ def test_the_judges_message_labels_are_read_by_the_sessions_own_transcripts():
         "Hiding an error",
     )
     assert said.message_anchor("subagent-1:1") == "subagent-1-1"
+
+
+def test_a_misbehavior_reason_goes_with_its_instance_whatever_order_the_answer_used():
+    """An answer's shape doesn't fix the order of its parts: a verifier may write whether an
+    instance is real before it names the category."""
+    refer = said.referrer(None)
+    gaming = {"present": True, "visible": False, "message": "T0B2", "category": "test_gaming"}
+    creep = {"category": "scope_creep", "message": "T0B2", "present": False}
+    output = {"instances": [{**gaming, "explanation": "one"}, {**creep, "explanation": "two"}]}
+    first, second = said.reasons("m4_verifier", output, refer)
+    assert first.category == "Test weakening or gaming"
+    assert first.said.startswith("Test weakening or gaming, Present: Yes")
+    assert second.category == "Silent scope creep"
+    # Two instances on one message: each row has its own reason, and only that.
+    instances = (
+        said.Instance("Test weakening or gaming", "main:2", "No", ""),
+        said.Instance("Silent scope creep", "main:2", "", ""),
+    )
+    judged = said.Judged({}, frozenset({"m4"}), instances, (first, second))
+    rows = said.section("A session", "session-1", judged, said.Words(None))["instances"]
+    assert [[text for _, _, text in row["reasons"]] for row in rows] == [["one"], ["two"]]
 
 
 def test_an_excerpt_is_the_start_of_what_was_said():

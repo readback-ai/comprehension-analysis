@@ -260,6 +260,35 @@ def test_what_isnt_a_session_a_run_could_read_is_left_out(settings, tmp_path, mo
     assert clean_name("") == "a file"
 
 
+def test_a_damaged_log_of_the_study_is_still_known_as_the_studys(settings):
+    """The converter repairs a line that holds two records, and skips padding around one.
+    The check against the study reads a log the same way, so such a log hides no ID."""
+    client, _, own = _client(settings)
+    lines = _log("study-plain").splitlines()
+    joined = b"".join(lines) + b"\n"  # every record on one line
+    padded = b"\n".join(b"\x00\x00" + line + b"\x00" for line in lines) + b"\n"
+    assert own_ids(joined) == ("study-plain",) and own_ids(padded) == ("study-plain",)
+    study = "left out, in the study's release, where a rater may be asked to label it"
+    assert _upload(client, joined).json()["what"] == study
+    assert _upload(client, padded).json()["what"] == study
+    # A log whose entries carry no ID of their own has nothing to be checked by.
+    records = [json.loads(line) for line in LOG.splitlines()]
+    nameless = "\n".join(
+        json.dumps({**record, "sessionId": ""} if "sessionId" in record else record)
+        for record in records
+    )
+    assert own_ids(nameless.encode()) == ()
+    assert _upload(client, nameless.encode() + b"\n").json()["what"] == (
+        "left out, its log carries no ID of the session's own, so it can't be checked against"
+        " the study's sessions"
+    )
+    assert not own.entries() and not list((settings.data_dir / "own-sessions" / "logs").iterdir())
+    # The same damage in a log that isn't the study's: brought in, as the converter reads it.
+    mine = b"".join(LOG.splitlines()) + b"\n"
+    assert _upload(client, mine).json()["what"] == "Uploaded session 1 (kept on this machine)"
+    assert own.entries()[0].origin_ids == ("fixture-session",)
+
+
 def test_nothing_is_brought_in_without_the_studys_release_to_check_against(settings, tmp_path):
     def unreachable(settings):
         raise OSError(f"no route to the hub with {KEY}")
