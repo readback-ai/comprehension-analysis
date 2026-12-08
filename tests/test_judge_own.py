@@ -289,6 +289,35 @@ def test_what_isnt_a_session_a_run_could_read_is_left_out(settings, tmp_path, mo
     assert clean_name("") == "a file"
 
 
+def test_a_damaged_log_of_the_study_is_still_known_as_the_studys(settings):
+    """The converter repairs a line that holds two records, and skips padding around one.
+    The check against the study reads a log the same way, so such a log hides no ID."""
+    client, _, own = _client(settings)
+    lines = _log("study-plain").splitlines()
+    joined = b"".join(lines) + b"\n"  # every record on one line
+    padded = b"\n".join(b"\x00\x00" + line + b"\x00" for line in lines) + b"\n"
+    assert own_ids(joined) == ("study-plain",) and own_ids(padded) == ("study-plain",)
+    study = "left out, in the study's release, where a rater may be asked to label it"
+    assert _upload(client, joined).json()["what"] == study
+    assert _upload(client, padded).json()["what"] == study
+    # A log whose entries carry no ID of their own has nothing to be checked by.
+    records = [json.loads(line) for line in LOG.splitlines()]
+    nameless = "\n".join(
+        json.dumps({**record, "sessionId": ""} if "sessionId" in record else record)
+        for record in records
+    )
+    assert own_ids(nameless.encode()) == ()
+    assert _upload(client, nameless.encode() + b"\n").json()["what"] == (
+        "left out, its log carries no ID of the session's own, so it can't be checked against"
+        " the study's sessions"
+    )
+    assert not own.entries() and not list((settings.data_dir / "own-sessions" / "logs").iterdir())
+    # The same damage in a log that isn't the study's: brought in, as the converter reads it.
+    mine = b"".join(LOG.splitlines()) + b"\n"
+    assert _upload(client, mine).json()["what"] == "Uploaded session 1 (kept on this machine)"
+    assert own.entries()[0].origin_ids == ("fixture-session",)
+
+
 def test_nothing_is_brought_in_without_the_studys_release_to_check_against(settings, tmp_path):
     def unreachable(settings):
         raise OSError(f"no route to the hub with {KEY}")
@@ -706,6 +735,68 @@ def test_checkpoints_are_pulled_by_id_and_only_what_is_asked_for_is_fetched(
     assert pulled.notes == [f"Checkpoint {OLDER}, session 0: larger than 200 MB."]
 
 
+@needs_git
+def test_of_a_checkpoint_only_the_files_that_are_read_are_fetched(served, tmp_path, monkeypatch):
+    """A checkpoint holds more than session logs, and a repo's files are whatever its owner
+    put there. A checkpoint in a ref of its own is fetched as the branch is: its list of
+    files first, and a file when it is read, within what a pull may bring down."""
+    hub = _hub(served)
+    found = hub.look("a-dev/exporter")
+    store = tmp_path / "scratch" / "repo.git"
+    store.parent.mkdir()
+    hub._run("init", "-q", "--bare", str(store))
+    hub._run("remote", "add", "origin", f"{hub.base}{found.name}.git", cwd=store)
+
+    pulled = hub._pull(found, store, [OLDER.lower()], 0)
+
+    assert [(s.checkpoint, s.place, s.data) for s in pulled.sessions] == [
+        (OLDER, "0", _log("third"))
+    ]
+    listed = _git(
+        "rev-list", "--objects", "--missing=print", f"refs/pulled/{OLDER.lower()}", cwd=store
+    )
+    here = {line.split(" ", 1)[1] for line in listed.splitlines() if " " in line}
+    assert {"0/full.jsonl", "0/metadata.json", "0/content_hash.txt"} <= here
+    # Never read, so never fetched: the session's first prompt, and the checkpoint's own file.
+    assert "0/prompt.txt" not in here and "metadata.json" not in here
+    assert len([line for line in listed.splitlines() if line.startswith("?")]) == 2
+
+    # What a pull has brought down counts too, whether or not it was kept.
+    monkeypatch.setattr(github_module, "MOST_FETCHED", 1)
+    pulled = hub.pull(found, tmp_path / "incoming", ids=[NEWEST])
+    assert not pulled.sessions and pulled.notes == [
+        f"Checkpoint {NEWEST}, session 0: left for another pull, this one is full.",
+        f"Checkpoint {NEWEST}, session 1: left for another pull, this one is full.",
+    ]
+
+
+@needs_git
+def test_a_session_is_pinned_to_the_commit_it_was_read_at(tmp_path):
+    """A repo's refs can move between the look at them and the pull. The pin says what was
+    read, so the session can be found again."""
+    entire_repo(
+        tmp_path,
+        "a-dev/moving",
+        on_branch={"a1b2c3d4e5f6": {0: _session("one")}, "0123456789ab": {0: _session("two")}},
+        as_refs={OLDER: {0: _session("three")}, NEWEST: {0: _session("four")}},
+    )
+    kept = tmp_path / "served" / "a-dev" / "moving.git"
+    hub = GitHub(f"file://{tmp_path / 'served'}/", record=lambda name: RECORDS["a-dev/exporter"])
+    found = hub.look("a-dev/moving")
+    listed = dict((checkpoint, sha) for checkpoint, _, sha in found.refs)
+
+    # Since the look: the older checkpoint's ref was rewritten, and the branch moved.
+    ref = f"refs/entire/checkpoints/{OLDER[-2:]}/{OLDER}"
+    _git("update-ref", ref, listed[NEWEST], cwd=kept)
+    before = _git("rev-parse", "refs/heads/entire/checkpoints/v1~1", cwd=kept)
+    _git("update-ref", "refs/heads/entire/checkpoints/v1", before, cwd=kept)
+    pulled = hub.pull(found, tmp_path / "incoming", ids=[OLDER, "a1b2c3d4e5f6"])
+
+    by_ref, by_branch = pulled.sessions
+    assert by_ref.data == _log("four") and by_ref.commit == listed[NEWEST] != listed[OLDER]
+    assert by_branch.data == _log("one") and by_branch.commit == before != found.branch
+
+
 def test_git_is_run_without_saved_sign_ins_and_over_https_alone(monkeypatch, tmp_path):
     ran = []
 
@@ -961,6 +1052,32 @@ def test_a_found_log_is_read_by_its_key_and_nothing_else_is(projects):
             projects.read(key)
 
 
+def test_a_link_out_of_the_projects_folder_is_neither_listed_nor_read(projects):
+    """Looking for a session reads how each log starts. That goes no further than the
+    folder: not by a log that is a link, and not by a project's folder that is one."""
+    elsewhere = projects.root.parent / "elsewhere"
+    elsewhere.mkdir()
+    private = _log_of("/somewhere/else", "A plan nobody asked to see", IDS_HERE[0])
+    (elsewhere / "77777777-aaaa-4bbb-8ccc-000000000007.jsonl").write_bytes(private)
+    linked_log = projects.root / "-home-code-tidebot" / "77777777-aaaa-4bbb-8ccc-000000000007.jsonl"
+    linked_log.symlink_to(elsewhere / linked_log.name)
+    (projects.root / "-home-code-linked").symlink_to(elsewhere, target_is_directory=True)
+
+    (project,) = projects.find("tidebot")[0]
+    assert project.count == 1 and [log.file for log in project.logs] == [
+        "44444444-aaaa-4bbb-8ccc-000000000004.jsonl"
+    ]
+    assert projects.find("linked") == ([], 0)
+    everything = [log for project in projects.find()[0] for log in project.logs]
+    assert not any("nobody asked" in log.starts for log in everything)
+    # A link that stays in the folder is a project like any other.
+    (projects.root / "-home-code-again").symlink_to(
+        projects.root / "-home-code-tidebot", target_is_directory=True
+    )
+    (again,) = projects.find("again")[0]
+    assert again.count == 1 and again.logs[0].starts == "Make the bot answer faster"
+
+
 def test_a_session_is_found_by_its_project_and_brought_in_from_the_page(settings, projects):
     client, _, own = _client(settings, local=projects)
 
@@ -1029,11 +1146,46 @@ def test_a_session_is_found_by_its_project_and_brought_in_from_the_page(settings
     form = _text(client.get("/new", params={"from": "list", "own": "2"}))
     assert re.search(r"<input type=checkbox name=own value=\"?2\"? checked", form)
 
-    # A key that isn't one of the logs listed brings nothing in.
+    # A key that isn't one of the logs listed brings nothing in: not the listed ones
+    # ticked with it either.
     for key in ("../x.jsonl", "-home-code-tidebot/notes.txt"):
         refused = client.post("/sessions/find", data={"token": TOKEN, "log": [key]})
         assert refused.status_code == 409 and "isn't one of the logs listed" in _text(refused)
-    assert len(own.entries()) == 2
+    (bot,) = re.findall(r'name=log value="([^"]+)"', _text(client.get("/sessions/find?q=tidebot")))
+    refused = client.post("/sessions/find", data={"token": TOKEN, "log": [bot, "../x.jsonl"]})
+    assert refused.status_code == 409 and len(own.entries()) == 2
+
+
+def test_ticked_logs_are_read_one_at_a_time(settings, projects, monkeypatch):
+    """Twenty logs of 200 MB each are not held in memory together: each is read, kept and
+    let go of before the next. One that went away meanwhile is left out, and says so."""
+    client, _, own = _client(settings, local=projects)
+    found = _text(client.get("/sessions/find", params={"q": ""}))
+    keys = re.findall(r'name=log value="([^"]+)"', found)
+    assert len(keys) == 4
+    batches, read = [], projects.read
+
+    def add(logs, may_send=False, keep=own.add):
+        batches.append(len(logs))
+        return keep(logs, may_send)
+
+    def gone_meanwhile(key):
+        if key == keys[1]:
+            raise LocalError("that log isn't there any more")
+        return read(key)
+
+    monkeypatch.setattr(own, "add", add)
+    monkeypatch.setattr(projects, "read", gone_meanwhile)
+    page = _text(client.post("/sessions/find", data={"token": TOKEN, "log": keys}))
+    assert batches == [1, 1, 1]
+    assert "Session 2: left out, that log isn't there any more." in page
+    assert [note.split(":")[0] for note in re.findall(r"Session \d: [^<]+", page)] == [
+        "Session 1",
+        "Session 2",
+        "Session 3",
+        "Session 4",
+    ]
+    assert len(own.entries()) == 3
 
 
 def test_the_ways_to_add_a_session_come_before_the_lists(settings, projects):

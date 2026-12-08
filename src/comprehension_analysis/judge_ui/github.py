@@ -50,6 +50,9 @@ REFS = "refs/entire/checkpoints/"
 MOST_CHECKPOINTS = 20  # in one pull
 MOST_SESSIONS = 60  # and of their sessions
 MOST_PULLED = 500 * 1024 * 1024  # and of their logs together, in bytes
+# And of what one pull may bring down in all, as git packs it: a log's size is known only
+# once it is here, so a log too large to keep still counts toward this.
+MOST_FETCHED = 2 * MOST_PULLED
 # How far back the checkpoints branch is read for its latest checkpoints, in commits.
 BRANCH_DEPTH = 60
 OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
@@ -325,12 +328,19 @@ class GitHub:
                 from_refs += undated
         if from_refs:
             specs = [f"+{by_id[c][0]}:refs/pulled/{c}" for c in from_refs]
-            self._run("fetch", "-q", "--depth", "1", "--no-tags", "origin", *specs, cwd=store)
+            # Without the files' contents, as the branch is fetched: a checkpoint holds more
+            # than session logs, and a log is fetched when it is read, within the limits.
+            self._run(
+                "fetch", "-q", "--depth", "1", "--no-tags", "--filter=blob:none",
+                "origin", *specs, cwd=store, timeout=300,
+            )  # fmt: skip
             for checkpoint in from_refs:
-                ref, commit = by_id[checkpoint]
+                ref, _ = by_id[checkpoint]
                 named = ref.rsplit("/", 1)[-1]  # as the repo writes it
                 revision = f"refs/pulled/{checkpoint}"
                 paths = self._paths(store, revision)
+                # The commit that was fetched: the ref may have moved since it was listed.
+                commit = self._commit(store, revision)
                 self._read(store, revision, "", paths, named, ref, commit, done)
         short = latest - len(from_refs) if not ids else 0
         if repo.branch and (from_branch or short > 0):
@@ -340,6 +350,7 @@ class GitHub:
                 "origin", f"+{BRANCH}:refs/pulled/v1", cwd=store, timeout=300,
             )  # fmt: skip
             paths = self._paths(store, "refs/pulled/v1")
+            tip = self._commit(store, "refs/pulled/v1")  # as fetched, wherever it was before
             held = {f"{path[:2]}{path[3:13]}" for path in paths if _on_branch(path)}
             if not ids:
                 from_branch = [c for c in self._latest(store) if c in held][:short]
@@ -348,9 +359,7 @@ class GitHub:
                     done.notes.append(f"Checkpoint {checkpoint}: not in the repo.")
                     continue
                 under = f"{checkpoint[:2]}/{checkpoint[2:]}/"
-                self._read(
-                    store, "refs/pulled/v1", under, paths, checkpoint, BRANCH, repo.branch, done
-                )
+                self._read(store, "refs/pulled/v1", under, paths, checkpoint, BRANCH, tip, done)
         found = len(from_refs) + len(from_branch)
         if not ids and found < latest:
             done.notes.append(
@@ -359,6 +368,12 @@ class GitHub:
             )
         _keep_the_fullest(done)
         return done
+
+    def _commit(self, store: Path, revision: str) -> str:
+        """The commit a fetched revision is at. A session is pinned to this, the commit it
+        was read at, and not to what the repo's refs said when they were listed."""
+        found = self._run("rev-parse", "--verify", f"{revision}^{{commit}}", cwd=store)
+        return found.stdout.decode("ascii", errors="replace").strip()
 
     def _paths(self, store: Path, revision: str) -> list[str]:
         """Every file's path in a revision's tree. Reading the tree fetches no file."""
@@ -415,7 +430,8 @@ class GitHub:
         for place in logs:
             what = f"Checkpoint {checkpoint}, session {place}"
             full = len(done.sessions) >= MOST_SESSIONS
-            if full or sum(len(session.data) for session in done.sessions) >= MOST_PULLED:
+            held = sum(len(session.data) for session in done.sessions)
+            if full or held >= MOST_PULLED or _on_disk(store) >= MOST_FETCHED:
                 done.notes.append(f"{what}: left for another pull, this one is full.")
                 continue
             if any(path.startswith(f"{place}/full.jsonl.") for path in paths):
@@ -449,6 +465,17 @@ class GitHub:
                     content_hash=content_hash,
                 )
             )
+
+
+def _on_disk(store: Path) -> int:
+    """How much a pull has brought down so far: the bytes of what git keeps of it."""
+    total = 0
+    for path in (store / "objects").rglob("*"):
+        try:
+            total += path.stat().st_size if path.is_file() else 0
+        except OSError:
+            continue
+    return total
 
 
 def _on_branch(path: str) -> bool:
