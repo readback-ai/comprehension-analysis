@@ -19,3 +19,7 @@ judge-prompts/<candidate>/log.md
 
 `uv run write-judge-prompts --candidate NAME --version v0` writes a version from the codebook
 as it stands.
+
+A candidate reached through Claude Code (`claude-code-...`) has a folder of its own even
+where its model also has one: the request it is sent isn't the one Docent builds, so its
+versions are tuned and scored apart.

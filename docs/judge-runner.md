@@ -12,6 +12,10 @@ back against the list the reading was given ([judge-readings.md](judge-readings.
 writes what [`score-judge`](judge-scoring.md) reads. It sizes the run first and asks before
 anything is sent.
 
+A candidate whose name starts with `claude-code-` goes another way: it is asked from this
+machine by Claude Code, under Claude Code's own login, and Docent is sent nothing. See
+[Through Claude Code](#through-claude-code).
+
 [`uv run judge-ui`](judge-ui.md) does the same from a page in a browser, and shows the runs
 in the data folder.
 
@@ -22,7 +26,8 @@ calibration sessions haven't been read together yet.
 
 ## What it needs
 
-- `DOCENT_API_KEY` in your `.env`.
+- `DOCENT_API_KEY` in your `.env`. A candidate reached through Claude Code needs Claude Code
+  signed in instead, and no key.
 - The sessions converted by the current converter, in `$CA_DATA_DIR/intermediate/messages/`
   (`--messages DIR` for another folder). A session converted before local commands stopped
   being human turns is refused: convert it again.
@@ -210,6 +215,91 @@ judge on a new session of about 55,000:
 - The five calls took 18 minutes.
 - The log's cost counts answered calls. What the failed ones cost is on the provider's page.
 
+## Through Claude Code
+
+`judge_claude_code.py` is a second way to a model. Each call is one run of Claude Code's
+print mode on this machine:
+
+```sh
+claude -p --model claude-haiku-5-5 --effort medium --tools "" --disallowedTools "mcp__*" \
+  --strict-mcp-config --setting-sources "" --no-session-persistence \
+  --output-format stream-json --verbose --json-schema SCHEMA \
+  --system-prompt-file SESSION
+```
+
+with the reading's instructions and its list of units on the command's input.
+
+**Why it is here.**
+
+- **Who is charged.** Claude Code asks under the login it already has. With a Claude plan
+  that is the plan's usage, and no call is charged. A run still has a dollar figure: Claude
+  Code's own, for the same tokens at the API's list prices.
+- **Where a session goes.** To Anthropic, and nowhere else. Nothing is uploaded to Docent,
+  which is what the PI's rule for people's own sessions asks (#134).
+
+**What a call is given.**
+
+- **The session is the system prompt.** It opens with Docent's own words for a reading that
+  cites (`LLMContext.get_system_message`), then the session as Docent renders it. The
+  instructions and the list are the prompt. A session's ten readings then open with the same
+  text, and Anthropic's prompt cache keeps it between calls: every reading after a session's
+  first reads the session from the cache, at a tenth of the input price or less. Within a
+  plan's usage Claude Code asks for the cache that lasts an hour.
+- **Nothing of the machine.** No tools, no MCP servers, no settings files, none of the
+  person's own instruction files, and no saved session: a judge's call doesn't join the
+  sessions under `~/.claude/projects`. Signed in with a Claude plan, Claude Code also
+  fetches the connectors of the person's claude.ai account (their mail, their drive), and
+  those are turned off too (`ENABLE_CLAUDEAI_MCP_SERVERS`). The first thing a call prints
+  says what it started with, and a call that ran with a tool or an MCP server after all is
+  logged as failed.
+- **The whole session or nothing.** Claude Code shortens a long conversation by
+  summarizing it, near 400,000 tokens on these models by its own notes. A judge has to be
+  shown the session whole, so that is turned off (`DISABLE_COMPACT`): a session too long for
+  the model fails with "Prompt is too long".
+- **A short list of the environment** (`PASSED_ON`): where the command and its login are,
+  the language, and the way through a proxy. In print mode Claude Code uses
+  `ANTHROPIC_API_KEY` whenever it is set, in place of the login, and a gateway or a cloud
+  provider set in the environment takes the calls the same way. None of them is passed on.
+- **The model by its own ID**, not by an alias that moves. Claude Code can pass a flagged
+  request on to another model, and its one result doesn't say which model wrote the answer.
+  So what it prints is read as events (`stream-json`): the message that hands the answer in
+  names its model, and when that isn't the candidate's the call is logged as failed. Another
+  model in the call's usage beside the candidate's is named in the log and fails nothing. A
+  version that prints no such message is held to the older rule: any other model in the
+  usage fails the call.
+- **The schema without `citations`**, Docent's own keyword. Claude Code checks a schema
+  strictly and turns away a word it doesn't know.
+
+**What isn't the same as through Docent.** The request isn't the one Docent builds. The
+session is a system prompt where Docent sends it in the request, Claude Code adds a few lines
+of its own about the machine after the prompt, and the answer's shape is kept by a tool the
+model calls, which Claude Code asks again when the answer doesn't fit. So a candidate
+reached through Claude Code is its own candidate, with its own prompt versions and its own
+score. `claude-code-sonnet-5.5` isn't `claude-sonnet-5.5` asked more cheaply.
+
+**The data's terms follow the login.** On a Pro, Max or Ultra plan Anthropic may train on
+what Claude Code sends when the account's privacy setting allows it, and keeps it for five
+years then, or 30 days with the setting off. On a Team or Enterprise plan, or with an API
+key, it doesn't train on it. That matters for sessions that aren't the person's own.
+
+**What it needs.** Claude Code installed and signed in on the machine that runs the command.
+`uv run run-judge --candidate claude-code-haiku-5.5 --prompts v0 --check` says whether it is,
+and how, without asking a model. A run doesn't start otherwise.
+
+**When a call fails.** The run's record has Claude Code's own words: a usage limit with the
+time it resets, "Prompt is too long", "Not logged in". A plan's limit fails the calls it
+meets and the run still ends, with what was read before it.
+
+**Checked against Claude Code 2.1.337** (Dec 7, 2026), with the command pointed at a stand-in
+for Anthropic's API on the same machine: what it sends, where the cache marker sits, and the
+events it prints for an answer, a wrong shape, a usage limit, a prompt too long and no login.
+**No call has been made to a real model this way yet.** Two things to watch:
+
+- Claude Code's notes say `--bare` is to become print mode's default, and bare mode doesn't
+  use a plan's login. If a later version says no one is signed in, that is where to look.
+- The first real run should be one session, one reading:
+  `uv run run-judge ID --candidate claude-code-haiku-5.5 --prompts v0 --episodes own --readings m5`.
+
 ## The candidates
 
 `judge_runner.CANDIDATES` holds each candidate under the name Docent's catalog gives its
@@ -223,6 +313,15 @@ model, with its efforts and list prices. The names are the catalog's of Dec 3, 2
 | `ergo-1.0` | `openrouter/amazon/ergo-1.0` | as gpt-6.1-sol | A trial: not one of the spec's candidates |
 | `claude-sonnet-5.5` | `openrouter/anthropic/claude-sonnet-5.5` | as gpt-6.1-sol | Calibration only |
 | `claude-opus-5.5` | `openrouter/anthropic/claude-opus-5.5` | as gpt-6.1-sol | Calibration only |
+| `claude-haiku-5.5` | `openrouter/anthropic/claude-haiku-5.5` | as gpt-6.1-sol | A trial: a cheap read, not one of the spec's candidates |
+| `gpt-6-luna` | `openai/gpt-6-luna` | as gpt-6.1-sol | A trial: a cheap read, not one of the spec's candidates |
+
+Two more are reached through Claude Code, by the model's own ID:
+
+| Candidate | Model in Claude Code | Effort | What it is here for |
+| --- | --- | --- | --- |
+| `claude-code-haiku-5.5` | `claude-haiku-5-5` | as gpt-6.1-sol | A trial: a cheap read, not one of the spec's candidates |
+| `claude-code-sonnet-5.5` | `claude-sonnet-5-5` | as gpt-6.1-sol | Calibration only |
 
 - A model reached through OpenRouter is paid with the OpenRouter key saved in Docent
   (Settings, Model Providers). Docent's catalog also lists the two Claude models under
@@ -230,6 +329,13 @@ model, with its efforts and list prices. The names are the catalog's of Dec 3, 2
 - **Muse Ember's effort.** The spec sets max. Docent's catalog offers the model at low,
   medium and high only, so it runs at high here. Whether that will do, or MiMo-V2.6-Pro
   takes its place (the catalog has `openrouter/xiaomi/mimo-v2.6-pro`), is the PI's to say.
+- **The cheap reads.** Three candidates list $0.10 a million tokens in and $0.50 out, a
+  twentieth of gpt-6.1-sol (read Dec 7, 2026): Muse Ember, the spec's first cheap
+  challenger, and two that aren't in the spec, Claude Haiku 5.5 and GPT-6 Luna. They differ
+  on a long session. Haiku charges five times as much for a request whose prompt is over
+  100,000 tokens, and Luna twice the input and 1.5 times the output over 272,000. Ember
+  lists no step. A Claude model isn't eligible as the judge, so of the two trials Luna is
+  the one that could be.
 - **Amazon Ergo** was released on Dec 1, 2026 and isn't in the spec. OpenRouter says the
   model takes no response format there, so the shape of an answer isn't enforced: a reading
   whose answer doesn't parse is logged as failed. Amazon Bedrock does enforce a shape for it,
