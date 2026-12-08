@@ -34,7 +34,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from comprehension_analysis.claude_code import CLAUDE_CODE_FORMAT, transcript_format
+from comprehension_analysis.claude_code import CLAUDE_CODE_FORMAT, line_values, transcript_format
 from comprehension_analysis.config import Settings
 from comprehension_analysis.converter import (
     _inside_git_work_tree,
@@ -74,6 +74,10 @@ NOT_A_LOG = (
 )
 TOO_LARGE = f"larger than {MOST_BYTES // (1024 * 1024)} MB"
 FAILED = "the converter failed on it"
+NO_ID = (
+    "its log carries no ID of the session's own, so it can't be checked against the study's"
+    " sessions"
+)
 KEPT_HERE = "kept on this machine"
 MAY_BE_SENT = "may be sent"
 NO_LICENSE_TO_PASS_ON = "it came under terms that don't allow passing it on"
@@ -138,20 +142,18 @@ class Brought:
 
 def own_ids(data: bytes, most: int = 64) -> tuple[str, ...]:
     """The IDs the session goes by in its own log (`sessionId`), without a day in front. A
-    log that was resumed holds more than one."""
+    log that was resumed holds more than one. Each line is read as the converter reads it:
+    records that share a line, or padding around one, hide no ID a conversion would find."""
     found: dict[str, None] = {}
     for line in data.splitlines():
-        if b'"sessionId"' not in line:
+        if not line.strip():
             continue
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        value = record.get("sessionId") if isinstance(record, dict) else None
-        if isinstance(value, str) and value:
-            found[_bare(value)] = None
-            if len(found) >= most:
-                break
+        for record in line_values(line.decode("utf-8", errors="replace")):
+            value = record.get("sessionId") if isinstance(record, dict) else None
+            if isinstance(value, str) and value:
+                found[_bare(value)] = None
+                if len(found) >= most:
+                    return tuple(found)
     return tuple(found)
 
 
@@ -316,7 +318,7 @@ class OwnSessions:
                 if why := taken(origin, log.content_hash):
                     done.outcomes.append(f"left out, {why}")
                     continue
-                found = self._keep(session_id, log.data, encoding)
+                found = self._keep(session_id, log.data, encoding, known=bool(origin))
                 if isinstance(found, str):
                     done.outcomes.append(f"left out, {found}")
                     continue
@@ -352,21 +354,24 @@ class OwnSessions:
                 done.outcomes.append(f"{entry.name}{kept}")
             return done
 
-    def _keep(self, session_id: str, data: bytes, encoding: object) -> dict | str:
+    def _keep(
+        self, session_id: str, data: bytes, encoding: object, known: bool = True
+    ) -> dict | str:
         """Keep a new log and convert it. Returns the session's fields, or why it isn't
-        listed: then nothing of it is kept."""
+        listed: then nothing of it is kept. `known` says whether the session has an ID to
+        be checked against the study's by."""
         path = self.logs / f"{session_id}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         found: dict | str = FAILED
         try:
-            found = self._convert(session_id, encoding)
+            found = self._convert(session_id, encoding, known)
         finally:  # also when the conversion is cut short: a log that isn't listed isn't kept
             if isinstance(found, str):
                 path.unlink(missing_ok=True)
         return found
 
-    def _convert(self, session_id: str, encoding: object) -> dict | str:
+    def _convert(self, session_id: str, encoding: object, known: bool = True) -> dict | str:
         """Convert the session's kept log, as the converter does a release's. Returns the
         session's fields, or why it can't be read on: then no conversion is written."""
         from comprehension_analysis.docent_runs import add_session_metadata, agent_run
@@ -375,6 +380,8 @@ class OwnSessions:
         try:
             if transcript_format(path) != CLAUDE_CODE_FORMAT:
                 return NOT_A_LOG
+            if not known:  # a Claude Code log, but nothing says whose session it is
+                return NO_ID
             frame, skipped = convert_transcript(path)
             run = agent_run(session_id, frame, RELEASE)
             found = session_fields(session_id, frame, skipped, None, rendered_size(run, encoding))
