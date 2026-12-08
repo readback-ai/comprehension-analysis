@@ -58,7 +58,7 @@ from comprehension_analysis.judge_scoring import (
     score,
 )
 from comprehension_analysis.judge_ui import gaps, pages
-from comprehension_analysis.judge_ui.local import LocalLogs
+from comprehension_analysis.judge_ui.local import LocalError, LocalLogs
 from comprehension_analysis.judge_ui.own import (
     KEPT_HERE,
     MOST_BYTES,
@@ -1231,8 +1231,23 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 raise OwnError("tick at least one session")
             if len(keys) > MOST_FILES:
                 raise OwnError(f"at most {MOST_FILES} at a time")
-            logs = [Log(data, UPLOADED, name) for name, data in map(local.read, keys)]
-            return own.add(logs, str((fields.get("send") or [""])[0]) == "on")
+            for ticked in keys:  # all of them first: one that isn't a listed log stops the lot
+                local.check(ticked)
+            send = str((fields.get("send") or [""])[0]) == "on"
+            done = Brought()
+            # Then a log at a time, as a chosen file comes: each is let go of before the
+            # next is read, so a batch holds one log in memory and not twenty.
+            for ticked in keys:
+                try:
+                    name, data = local.read(ticked)
+                except LocalError as error:  # gone, or grown, since it was checked
+                    done.outcomes.append(f"left out, {error}")
+                    continue
+                one = own.add([Log(data, UPLOADED, name)], send)
+                del data
+                done.entries += one.entries
+                done.outcomes += one.outcomes
+            return done
 
         try:
             done = await run_in_threadpool(bring)
