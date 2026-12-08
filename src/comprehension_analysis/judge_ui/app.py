@@ -22,6 +22,7 @@ someone who may see them (docs/judge-ui.md).
 from __future__ import annotations
 
 import argparse
+import re
 import secrets
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -72,6 +73,7 @@ from comprehension_analysis.judge_ui.runs import (
     INTERRUPTED,
     RUN_NAME,
     STATE_WORDS,
+    Job,
     Jobs,
     Run,
     _time,
@@ -96,6 +98,8 @@ from comprehension_analysis.rater_tool.pages import message_part, session_summar
 from comprehension_analysis.rater_tool.rating_queue import CALIBRATION
 
 DOCENT_DASHBOARD = "https://docent.transluce.org/dashboard"
+# The runner's line that says where a run's collection is, in a job's progress.
+COLLECTION_LINE = re.compile(r"Docent collection (\S+):")
 EPISODE_WORDS = {"own": "the judge's own", "gold": "the raters'"}
 # What a run's page leaves out for someone who may not see every session's labels: which
 # readings had something to ask says what the judge found.
@@ -292,12 +296,24 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
 
         return replace(viewer, sees=sees)
 
-    def collections(runs: Sequence[Run]) -> dict[str, str]:
-        """Earlier runs' Docent collections, each with words for the newest run in it."""
+    def whole(collection: str, viewer: Viewer, runs: Sequence[Run]) -> bool:
+        """Whether the viewer may see the judge's labels on every session known to be in a
+        Docent collection: those of every run made in it. Docent shows every answer a
+        collection holds, so the way to one goes with the labels on all of them."""
+        return all(
+            viewer.sees(session_id)
+            for run in runs
+            if str(run.about.get("collection_id") or "") == collection
+            for session_id in run.session_ids
+        )
+
+    def collections(runs: Sequence[Run], viewer: Viewer) -> dict[str, str]:
+        """Earlier runs' Docent collections that the viewer may see whole, each with words
+        for the newest run in it."""
         found: dict[str, str] = {}
         for run in runs:
             collection = str(run.about.get("collection_id") or "")
-            if collection and collection not in found:
+            if collection and collection not in found and whole(collection, viewer, runs):
                 found[collection] = (
                     f"The collection of the {place.when(run.started)} run"
                     f" ({run.about.get('candidate')} {run.about.get('prompt_version')},"
@@ -325,7 +341,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         if not viewer.may_run:
             raise HTTPException(403, "Starting a run isn't open to you here.")
 
-    def choices(params: Mapping[str, Sequence[str]], runs: Sequence[Run]) -> dict:
+    def choices(params: Mapping[str, Sequence[str]], runs: Sequence[Run], viewer: Viewer) -> dict:
         """What the form offers, and what is picked: `params` when it names anything, the
         usual run otherwise."""
         judges = [
@@ -335,7 +351,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         ]
         rows = place.ready_rows()
         gold = place.has_gold()
-        known = collections(runs)
+        known = collections(runs, viewer)
         usual = next(iter(known), "") if place.reuses_collection else ""
         new = None
         if place.pool is not None:
@@ -447,24 +463,27 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
 
     @router.get("/new", response_class=HTMLResponse)
     def new(request: Request) -> str:
-        need_runner(at(request))
+        viewer = at(request)
+        need_runner(viewer)
         params = {key: request.query_params.getlist(key) for key in request.query_params}
         # From the list of new sessions with none ticked: say so, where they can be ticked.
         unticked = params.get("from") == ["list"] and not params.get("new")
-        return pages.new_page(site, choices(params, runs()), NOTHING_TICKED if unticked else "")
+        offered = choices(params, runs(), viewer)
+        return pages.new_page(site, offered, NOTHING_TICKED if unticked else "")
 
     @router.get("/cost", response_class=HTMLResponse)
     def cost(request: Request) -> str:
-        need_runner(at(request))
+        viewer = at(request)
+        need_runner(viewer)
         params = {key: request.query_params.getlist(key) for key in request.query_params}
         found = runs()
         try:
-            asked = _asked(params, list(collections(found)), listed())
+            asked = _asked(params, list(collections(found, viewer)), listed())
             plan, used = planned(asked)
             price = priced(plan, found, used)
         except (RunError, PromptError, ScoringError) as error:
             problem = settings.redact(str(error))
-            return pages.new_page(site, choices(params, found), capital(problem))
+            return pages.new_page(site, choices(params, found, viewer), capital(problem))
         candidate, sizes, figures = asked.candidate, price["sizes"], price["figures"]
         names = session_names(plan.session_ids, numbers())
         long = candidate.long_prompt
@@ -523,7 +542,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
     def start(fields: Mapping[str, Sequence[str]], viewer: Viewer) -> str:
         """Plan the run the form asks for and have it sent. Returns its name."""
         found = runs()
-        asked = _asked(fields, list(collections(found)), listed())
+        asked = _asked(fields, list(collections(found, viewer)), listed())
         plan, used = planned(asked)
         refusal = priced(plan, found, used)["refusal"]
         if refusal:
@@ -539,7 +558,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             name = await run_in_threadpool(start, fields, viewer)
         except (RunError, PromptError, ScoringError) as error:
             problem = settings.redact(str(error))
-            page = pages.new_page(site, choices(fields, runs()), "Nothing was sent: " + problem)
+            offered = choices(fields, runs(), viewer)
+            page = pages.new_page(site, offered, "Nothing was sent: " + problem)
             return HTMLResponse(page, status_code=409)
         return RedirectResponse(f"{prefix}/runs/{name}", status_code=303)
 
@@ -605,10 +625,27 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             raise HTTPException(404, "This session isn't converted on this machine.")
         return run, session_id, rows
 
+    def progress(job: Job | None, open_: bool, viewer: Viewer) -> list[str]:
+        """A job's progress lines as the viewer may read them: none where a session's
+        labels are hidden from them, and not the way to a collection they may not see whole."""
+        if job is None or not open_:
+            return []
+        lines: list[str] = []
+        known: list[Run] | None = None
+        for line in job.lines:
+            said = COLLECTION_LINE.match(line)
+            if said:
+                known = list_runs(place.runs_dir) if known is None else known
+                if not whole(said.group(1), viewer, known):
+                    continue
+            lines.append(line)
+        return lines
+
     @router.get("/runs/{name}/status")
     def status(request: Request, name: str) -> JSONResponse:
         run, job = found_run(name)
-        lines = list(job.lines) if job and sees_all(run, at(request)) else []
+        viewer = at(request)
+        lines = progress(job, sees_all(run, viewer), viewer)
         return JSONResponse(
             {"running": bool(job and job.running), "lines": lines, "steps": len(lines)}
         )
@@ -624,7 +661,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "what": "Connecting to Docent.",
             "state": "running" if running else CUT_SHORT,
             "running": running,
-            "lines": list(job.lines) if job and open_ else [],
+            "lines": progress(job, open_, viewer),
             "progress_hidden": DETAILS_HIDDEN if job and job.lines and not open_ else "",
             "status_url": f"{prefix}/runs/{name}/status",
             "notices": [],
@@ -677,12 +714,17 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         )
         again = ""
         version = str(about.get("prompt_version"))
+        # A collection holds the answers of every run made in it. Its link, and a run in
+        # it, are for someone who may see the labels on all of those runs' sessions.
+        whole_collection = bool(about.get("collection_id")) and whole(
+            str(about["collection_id"]), viewer, list_runs(place.runs_dir)
+        )
         if (
             run.session_ids
             and (on_rows or on_new)
             and about.get("candidate") in CANDIDATES
             and version in prompt_versions(str(about.get("candidate")))
-            and about.get("collection_id")
+            and whole_collection
         ):
             listed = set(about.get("readings") or [])
             again = urlencode(
@@ -709,7 +751,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 no_score = f"Runs aren't scored here: the score {place.no_gold}."
         # The collection holds every session's answers, so its link goes with the labels.
         collection = ""
-        if place.shows_collection and open_ and about.get("collection_id"):
+        if place.shows_collection and open_ and whole_collection:
             collection = str(about.get("collection_url") or "")
             if not collection.startswith("https://"):
                 collection = f"{DOCENT_DASHBOARD}/{quote(str(about['collection_id']), safe='')}"
