@@ -191,6 +191,15 @@ def _decode_line(line: str) -> tuple[list[Any], bool]:
         values.append(value)
 
 
+def line_values(line: str) -> list[Any]:
+    """The JSON values on one line of a log, read as `read_records` reads it: the line
+    whole, or, of a damaged line, each value that can be read whole."""
+    try:
+        return [json.loads(line)]
+    except ValueError:
+        return _decode_line(line)[0]
+
+
 def transcript_format(path: Path) -> str:
     """`claude_code` if the file is a Claude Code JSONL log, else `other` (or `empty`).
 
