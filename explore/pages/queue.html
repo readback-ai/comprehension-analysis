@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Review queue</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --ink: #1f1f1c; --mute: #6b6a64; --line: #e3e1d9; --soft: #f6f5f1; --accent: #2a78d6; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    color: var(--ink); background: #fff; font-variant-numeric: tabular-nums; }
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+  .wrap { max-width: 1560px; margin: 0 auto; padding: 20px 28px 60px; }
+  header h1 { font-size: 18px; font-weight: 600; margin: 0; }
+  header .snap { color: var(--mute); font-weight: 400; font-size: 13px; margin-left: 8px; }
+  header p { margin: 4px 0 0; color: var(--mute); max-width: 760px; }
+  nav.pages { float: right; font-size: 13px; color: var(--mute); } nav.pages a { margin-left: 14px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: center; margin: 16px 0 0;
+    padding: 10px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .ctl { display: flex; align-items: center; gap: 8px; } .ctl > span { color: var(--mute); font-size: 12px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+  .seg button { font: inherit; font-size: 13px; padding: 3px 10px; border: 0; border-left: 1px solid var(--line);
+    background: #fff; color: var(--mute); cursor: pointer; }
+  .seg button:first-child { border-left: 0; } .seg button:hover { color: var(--ink); }
+  .seg button[aria-pressed=true] { background: var(--ink); color: #fff; }
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 32px; align-items: start; }
+  .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: baseline; }
+  .sw.stale { background: #fff; border: 1.5px solid var(--ink); }
+  ol.queue { list-style: none; margin: 0; padding: 0; }
+  .row { border-bottom: 1px solid var(--line); }
+  .head { display: grid; grid-template-columns: 34px minmax(0, 1fr) 190px 112px; gap: 14px; padding: 10px 0; cursor: pointer; }
+  .head:hover { background: var(--soft); }
+  .rank { color: var(--mute); text-align: right; padding-top: 1px; }
+  .what { font-weight: 600; }
+  .meta { color: var(--mute); font-size: 12.5px; overflow-wrap: anywhere; } .meta code { font: 12px ui-monospace, Menlo, monospace; color: var(--ink); }
+  .why { font-size: 13px; margin-top: 2px; }
+  .num { font-size: 13px; } .num b { font-size: 15px; } .num .of { color: var(--mute); }
+  .num .lv { color: var(--mute); font-size: 12px; margin-bottom: 4px; }
+  .acts { font-size: 12.5px; text-align: right; padding-right: 4px; }
+  .acts button { font: inherit; border: 0; background: none; padding: 0; color: var(--mute); cursor: pointer; display: block; margin: 4px 0 0 auto; }
+  .acts button:hover { color: var(--ink); }
+  .ev { margin: 0 0 12px 48px; padding: 8px 12px; background: var(--soft); border-left: 2px solid var(--line); font-size: 13px; }
+  .ev h4 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--mute); }
+  .ev table { border-collapse: collapse; width: 100%; }
+  .ev td { padding: 3px 12px 3px 0; vertical-align: top; border-top: 1px solid var(--line); }
+  .ev tr:first-child td { border-top: 0; }
+  .ev td.k { white-space: nowrap; font-weight: 600; } .ev td.w { white-space: nowrap; color: var(--mute); }
+  .ev .tag { color: var(--mute); font-size: 12px; } .ev p { margin: 4px 0 0; color: var(--mute); }
+  .more { margin: 14px 0 0 48px; font: inherit; font-size: 13px; padding: 5px 12px; border: 1px solid var(--line);
+    border-radius: 5px; background: #fff; cursor: pointer; } .more:hover { background: var(--soft); }
+  .empty { padding: 28px 0; color: var(--mute); }
+  aside { position: sticky; top: 12px; padding-top: 12px; font-size: 13px; }
+  aside h3 { font-size: 12px; font-weight: 600; color: var(--mute); margin: 18px 0 6px; }
+  aside h3:first-child { margin-top: 0; }
+  .big { font-size: 26px; font-weight: 600; line-height: 1.1; } .big + div { color: var(--mute); }
+  .legend div { display: flex; justify-content: space-between; padding: 1px 0; } .legend span:last-child { color: var(--mute); }
+  .areas { list-style: none; margin: 0; padding: 0; }
+  .areas li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding: 5px 6px; margin: 0 -6px;
+    border-radius: 4px; cursor: pointer; }
+  .areas li:hover { background: var(--soft); } .areas li.on { background: var(--soft); box-shadow: inset 2px 0 0 var(--ink); }
+  .areas .n { color: var(--mute); } .areas .t { grid-column: 1 / -1; height: 3px; background: var(--line); border-radius: 2px; }
+  .areas .t i { display: block; height: 3px; border-radius: 2px; }
+  .note { color: var(--mute); font-size: 12px; margin-top: 16px; }
+  @media (max-width: 1180px) { .cols { grid-template-columns: minmax(0, 1fr) 250px; gap: 22px; } .head { grid-template-columns: 30px minmax(0, 1fr) 170px 104px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <nav class="pages"><a href="scorecard.html">Scorecard</a><a href="reader.html">Reader</a></nav>
+    <h1><span id="pname"></span><span class="snap" id="psnap"></span></h1>
+    <p>Review queue: the parts of the session-written code that got the least human attention, largest first.</p>
+  </header>
+  <div class="controls" id="controls"></div>
+  <div class="cols">
+    <main><ol class="queue" id="queue"></ol><div id="foot"></div></main>
+    <aside id="side"></aside>
+  </div>
+</div>
+<script src="data.js"></script>
+<script src="lib.js"></script>
+<script>
+'use strict';
+const QUEUES = {
+  nobody: {label: 'Nobody looked', level: 0, name: LEVELS[0], n: p => p.lv[0],
+    about: 'Lines that neither you nor another AI inspected.'},
+  ai: {label: 'Another AI only', level: 1, name: LEVELS[1], n: p => p.lv[1],
+    about: 'Lines another AI reviewed and you did not.'},
+  stale: {label: 'Rewritten after you inspected it', level: null, name: 'Rewritten since', n: p => p.stale,
+    about: 'Lines you inspected in an earlier version that have changed since.'},
+};
+const KINDS = {core: ['Core logic', isCore], test: ['Tests', isTest], all: ['All', () => true]};
+const state = {run: 'a', kind: 'core', queue: 'nobody', area: null, shown: 40, open: new Set()};
+const statsCache = {};
+const stats = run => statsCache[run] || (statsCache[run] = partStats(run));
+const BAND = {}; M.bands.forEach((b, i) => BAND[b] = i);
+const key = p => p.file.path + '::' + p.part.id;
+const hours = h => h == null ? '' : h < 1 ? 'under 1 h' : h < 48 ? Math.round(h) + ' h' : Math.round(h / 24) + ' days';
+const swatch = q => q.level == null ? '<i class="sw stale"></i>' : `<i class="sw" style="background:${LEVEL_COLOR[q.level]}"></i>`;
+
+// Behaviour lines of a part with their per-line info (helper not in lib.js).
+function partLines(p, run) {
+  const out = [];
+  for (let i = p.first; i <= p.last; i++) {
+    if (p.file.cls[i] !== p.idx) continue;
+    const li = lineInfo(p.file, i, run);
+    if (li && !li.other) out.push({i, li});
+  }
+  return out;
+}
+const topKey = counts => { const e = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]; return e ? e[0] : null; };
+
+// The pull request behind most of a part's "another AI only" lines, or null when a pasted review put them there.
+function aiSource(p, run) {
+  const pasted = p.part[run].ev.filter(e => e.kind === 'ai_reviewed');
+  const c = {};
+  for (const {i, li} of partLines(p, run)) {
+    if (li.level !== 1) continue;
+    const k = pasted.some(e => e.t > p.file.w1[i]) ? 'pasted' : 'pr' + (p.file.pr[i] || '');
+    c[k] = (c[k] || 0) + 1;
+  }
+  const k = topKey(c);
+  return !k || k === 'pasted' ? null : k.slice(2);
+}
+function prPhrase(num) {
+  const pr = P.prs[num];
+  if (!pr) return 'Another AI reviewed its pull request';
+  const who = /codex/i.test(pr.ai_how || '') ? 'Codex' : 'Another AI';
+  return `${who} reviewed its pull request #${num}` + (pr.lag != null ? ` (open ${hours(pr.lag)})` : '');
+}
+// One plain-words line saying why the part is in this queue.
+function reason(p, run, queue) {
+  if (queue === 'stale') {
+    let last = 0; const early = {};
+    for (const {i, li} of partLines(p, run)) if (li.early != null) { last = Math.max(last, p.file.w1[i]); early[li.early] = (early[li.early] || 0) + 1; }
+    const was = M.bands[topKey(early)];
+    return `Rewritten on ${day(last)} after you last looked` + (was ? ` (earlier version: ${was})` : '');
+  }
+  if (queue === 'ai') {
+    const num = aiSource(p, run);
+    return num == null ? 'You pasted another AI’s review of it; you did not respond to the code yourself'
+      : num === '' ? 'Another AI reviewed it' : prPhrase(num) + '; you did not inspect it';
+  }
+  const low = {}; for (const b in p.bands) if (levelOf(+b) === 0) low[b] = p.bands[b];
+  const b = +topKey(low);
+  if (b === BAND['never mentioned']) return 'Never described to you';
+  if (b === BAND['agent alone']) return 'The agent described it; you never responded';
+  if (b === BAND['approved in a plan']) return 'You approved a plan that covered it; nobody looked at the result';
+  if (b === BAND['specified only']) return 'You specified it up front; nobody looked at the result';
+  return M.bands[b] || '';
+}
+
+function evidence(p, run) {
+  const ev = p.part[run].ev.slice().sort((a, b) => a.t - b.t);
+  const lines = partLines(p, run);
+  const lastWrite = Math.max(0, ...lines.map(x => p.file.w1[x.i]));
+  const prs = [...new Set(lines.map(x => p.file.pr[x.i]).filter(Boolean))];
+  let h = `<h4>Evidence for this part (judge run ${run})</h4>`;
+  if (!ev.length) h += `<div>No turn in any session engages with this part. ${p.part[run].told
+    ? 'The agent mentioned it in a message to you.' : 'The agent never mentioned it to you either.'}</div>`;
+  else h += '<table>' + ev.map(e => {
+    const tags = [];
+    if (e.was) tags.push(`pasted AI review, so it counts as another AI (would otherwise be “${esc(KIND[e.was] || e.was)}”)`);
+    if (BASIS[e.basis]) tags.push(BASIS[e.basis]);
+    if (AFTER.has(e.kind) && e.t <= lastWrite) tags.push(`before the latest rewrite on ${day(lastWrite)}`);
+    const lvl = LEVELS[levelOf(M.rank[e.kind])];
+    return `<tr><td class="k"><i class="sw" style="background:${LEVEL_COLOR[levelOf(M.rank[e.kind])]}"></i>${esc(KIND[e.kind] || e.kind)}
+      <div class="tag">${lvl}</div></td>
+      <td class="w">${esc(e.s)} turn ${e.n}<br>${day(e.t)}</td>
+      <td>${esc(e.why || '')}${tags.length ? `<div class="tag">${tags.join(' · ')}</div>` : ''}</td></tr>`;
+  }).join('') + '</table>';
+  if (prs.length) h += '<p>' + prs.map(n => { const pr = P.prs[n] || {};
+    return `Pull request #${esc(n)}: ${pr.lag != null ? 'open ' + hours(pr.lag) + ' before merge' : 'merge time unknown'}, ` +
+      (pr.ai ? 'AI review: ' + esc(pr.ai_how || 'yes') : 'no AI review') + '.'; }).join('<br>') + '</p>';
+  h += `<p>Last written ${day(lastWrite)}. The reader shows the code and the transcript turns.</p>`;
+  return h;
+}
+
+function seg(name, label, opts) {
+  return `<div class="ctl"><span>${label}</span><div class="seg">` + opts.map(([v, t]) =>
+    `<button data-k="${name}" data-v="${v}" aria-pressed="${state[name] === v}">${t}</button>`).join('') + '</div></div>';
+}
+function render() {
+  const q = QUEUES[state.queue], run = state.run;
+  const inKind = stats(run).filter(KINDS[state.kind][1]);
+  const all = inKind.filter(p => q.n(p) > 0);
+  if (state.area != null && !all.some(p => p.area === state.area)) state.area = null;   // area has nothing in this queue
+  const rows = all.filter(p => state.area == null || p.area === state.area).sort((a, b) => q.n(b) - q.n(a) || b.lines - a.lines);
+  const sum = (xs, f) => xs.reduce((s, x) => s + f(x), 0);
+
+  saveHash();
+  document.getElementById('controls').innerHTML =
+    seg('queue', 'Queue', Object.entries(QUEUES).map(([k, v]) => [k, v.label])) +
+    seg('kind', 'Code', Object.entries(KINDS).map(([k, v]) => [k, v[0]])) +
+    seg('run', 'Judge run', [['a', 'a'], ['b', 'b']]);
+
+  const list = document.getElementById('queue');
+  list.innerHTML = rows.slice(0, state.shown).map((p, r) => {
+    const k = key(p), open = state.open.has(k), n = q.n(p);
+    return `<li class="row" data-key="${esc(k)}">
+      <div class="head">
+        <div class="rank">${r + 1}</div>
+        <div><div class="what">${esc(p.part.what)}</div>
+          <div class="meta"><code>${esc(p.file.path)}</code> ${rangeText(p)} · ${esc((P.areas[p.area] || {}).name || 'Other')}</div>
+          <div class="why">${esc(reason(p, run, state.queue))}</div></div>
+        <div class="num"><div class="lv">${swatch(q)}${q.name}</div>
+          <b>${fmt(n)}</b> <span class="of">of ${fmt(p.lines)} lines</span><div>${levelBar(p.lv, 170)}</div></div>
+        <div class="acts"><a href="${readerLink(p.file.path, p.part.id)}">Open in reader</a>
+          <button aria-expanded="${open}">${open ? 'Hide evidence' : `Evidence (${p.part[run].ev.length})`}</button></div>
+      </div>${open ? `<div class="ev">${evidence(p, run)}</div>` : ''}</li>`;
+  }).join('') || `<li class="empty">Nothing in this queue${state.area != null ? ' for this feature area' : ''}.</li>`;
+  document.getElementById('foot').innerHTML = rows.length > state.shown
+    ? `<button class="more" id="more">Show ${Math.min(40, rows.length - state.shown)} more (${fmt(rows.length - state.shown)} left)</button>` : '';
+
+  const total = sum(rows, q.n), base = sum(inKind.filter(p => state.area == null || p.area === state.area), p => p.lines);
+  const lv = [0, 1, 2].map(k => sum(inKind, p => p.lv[k])), lvTot = lv[0] + lv[1] + lv[2] || 1;
+  const byArea = {}; all.forEach(p => { const a = byArea[p.area] || (byArea[p.area] = {n: 0, parts: 0}); a.n += q.n(p); a.parts++; });
+  const areas = Object.entries(byArea).sort((a, b) => b[1].n - a[1].n), maxA = areas.length ? areas[0][1].n : 1;
+  const allN = sum(all, q.n);
+  document.getElementById('side').innerHTML = `
+    <h3>${swatch(q)}${q.label}</h3>
+    <div class="big">${fmt(total)} lines</div>
+    <div>in ${fmt(rows.length)} parts · ${pct(total / (base || 1))} of ${fmt(base)} ${state.kind === 'all' ? '' : KINDS[state.kind][0].toLowerCase() + ' '}lines${
+      state.area != null ? ' in this area' : ''}</div>
+    <div class="note" style="margin-top:6px">${q.about}</div>
+    <h3>By feature area</h3>
+    <ul class="areas">
+      <li data-area="" class="${state.area == null ? 'on' : ''}"><span>All areas</span><span class="n">${fmt(allN)}</span></li>
+      ${areas.map(([a, v]) => `<li data-area="${a}" class="${state.area === +a ? 'on' : ''}" title="${esc((P.areas[a] || {}).about || '')}">
+        <span>${esc((P.areas[a] || {}).name || 'Other')}</span><span class="n">${fmt(v.n)} · ${v.parts} parts</span>
+        <span class="t"><i style="width:${Math.max(2, 100 * v.n / maxA)}%;background:${q.level == null ? 'var(--ink)' : LEVEL_COLOR[q.level]}"></i></span></li>`).join('')}
+    </ul>
+    <h3>All ${state.kind === 'all' ? '' : KINDS[state.kind][0].toLowerCase() + ' '}lines, by level</h3>
+    <div class="legend">${[2, 1, 0].map(k => `<div><span><i class="sw" style="background:${LEVEL_COLOR[k]}"></i>${LEVELS[k]}</span>
+      <span>${fmt(lv[k])} · ${pct(lv[k] / lvTot)}</span></div>`).join('')}</div>
+    <div style="margin-top:6px">${levelBar(lv, 248)}</div>
+    <div class="note">Counts are lines of behaviour written in agent sessions; comments, support code and human-written lines are left out. Each row’s bar shows the same three levels for that part.</div>`;
+}
+
+// Controls are kept in the URL hash so a view can be linked: #queue=ai&kind=all&run=b&area=3
+new URLSearchParams(location.hash.slice(1)).forEach((v, k) => {
+  if (k === 'queue' && QUEUES[v] || k === 'kind' && KINDS[v] || k === 'run' && (v === 'a' || v === 'b')) state[k] = v;
+  if (k === 'area' && P.areas[+v]) state.area = +v;
+});
+const saveHash = () => history.replaceState(null, '', '#' + new URLSearchParams(Object.assign(
+  {queue: state.queue, kind: state.kind, run: state.run}, state.area == null ? {} : {area: state.area})));
+document.getElementById('pname').textContent = P.name;
+document.getElementById('psnap').textContent = P.snapshot || '';
+document.title = 'Review queue · ' + P.name;
+document.addEventListener('click', e => {
+  const b = e.target.closest('.seg button');
+  if (b) { state[b.dataset.k] = b.dataset.v; state.shown = 40; if (b.dataset.k !== 'run') state.open.clear(); return render(); }
+  const a = e.target.closest('.areas li');
+  if (a) { const v = a.dataset.area === '' ? null : +a.dataset.area; state.area = state.area === v ? null : v; state.shown = 40; return render(); }
+  if (e.target.id === 'more') { state.shown += 40; return render(); }
+  if (e.target.closest('a')) return;
+  const row = e.target.closest('.row');
+  if (row && e.target.closest('.head')) { const k = row.dataset.key; state.open.has(k) ? state.open.delete(k) : state.open.add(k); render(); }
+});
+render();
+</script>
+</body>
+</html>
