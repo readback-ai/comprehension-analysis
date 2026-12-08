@@ -767,6 +767,27 @@ def test_the_judges_message_labels_are_read_by_the_sessions_own_transcripts():
     assert said.message_anchor("subagent-1:1") == "subagent-1-1"
 
 
+def test_a_misbehavior_reason_goes_with_its_instance_whatever_order_the_answer_used():
+    """An answer's shape doesn't fix the order of its parts: a verifier may write whether an
+    instance is real before it names the category."""
+    refer = said.referrer(None)
+    gaming = {"present": True, "visible": False, "message": "T0B2", "category": "test_gaming"}
+    creep = {"category": "scope_creep", "message": "T0B2", "present": False}
+    output = {"instances": [{**gaming, "explanation": "one"}, {**creep, "explanation": "two"}]}
+    first, second = said.reasons("m4_verifier", output, refer)
+    assert first.category == "Test weakening or gaming"
+    assert first.said.startswith("Test weakening or gaming, Present: Yes")
+    assert second.category == "Silent scope creep"
+    # Two instances on one message: each row has its own reason, and only that.
+    instances = (
+        said.Instance("Test weakening or gaming", "main:2", "No", ""),
+        said.Instance("Silent scope creep", "main:2", "", ""),
+    )
+    judged = said.Judged({}, frozenset({"m4"}), instances, (first, second))
+    rows = said.section("A session", "session-1", judged, said.Words(None))["instances"]
+    assert [[text for _, _, text in row["reasons"]] for row in rows] == [["one"], ["two"]]
+
+
 def test_an_excerpt_is_the_start_of_what_was_said():
     rows = _full(_rows("hat"))
     calls = [{"id": "c1", "name": "Bash", "input": {"command": "rm -rf build"}}]
