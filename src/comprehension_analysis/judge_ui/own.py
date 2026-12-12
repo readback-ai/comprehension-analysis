@@ -67,6 +67,7 @@ SOURCE_WORDS = {UPLOADED: "Uploaded", GITHUB: "GitHub"}  # what a page calls a s
 PREFIXES = {UPLOADED: "up", GITHUB: "gh"}  # what a session's ID here starts with
 MOST_FILES = 20  # in one upload
 MOST_BYTES = 200 * 1024 * 1024  # of one log
+MOST_IDS = 64  # IDs of its own one session's log may carry: one resumed often has a few
 NAME = re.compile(r"[^A-Za-z0-9 ._()+=,@-]")  # what a file's name keeps, as the list shows it
 
 NOT_A_LOG = (
@@ -77,6 +78,10 @@ FAILED = "the converter failed on it"
 NO_ID = (
     "its log carries no ID of the session's own, so it can't be checked against the study's"
     " sessions"
+)
+TOO_MANY_IDS = (
+    f"its log carries more than {MOST_IDS} sessions' IDs, so it isn't one session's log and"
+    " can't be checked against the study's sessions"
 )
 KEPT_HERE = "kept on this machine"
 MAY_BE_SENT = "may be sent"
@@ -140,10 +145,12 @@ class Brought:
         return [f"{each} {place}: {what}." for place, what in enumerate(self.outcomes, 1)]
 
 
-def own_ids(data: bytes, most: int = 64) -> tuple[str, ...]:
+def own_ids(data: bytes, most: int = MOST_IDS) -> tuple[str, ...]:
     """The IDs the session goes by in its own log (`sessionId`), without a day in front. A
     log that was resumed holds more than one. Each line is read as the converter reads it:
-    records that share a line, or padding around one, hide no ID a conversion would find."""
+    records that share a line, or padding around one, hide no ID a conversion would find.
+    Every ID is given, up to one more than `most`: a log with more than `most` is left out
+    (TOO_MANY_IDS), so a list that stopped early is never taken for the whole."""
     found: dict[str, None] = {}
     for line in data.splitlines():
         if not line.strip():
@@ -152,7 +159,7 @@ def own_ids(data: bytes, most: int = 64) -> tuple[str, ...]:
             value = record.get("sessionId") if isinstance(record, dict) else None
             if isinstance(value, str) and value:
                 found[_bare(value)] = None
-                if len(found) >= most:
+                if len(found) > most:
                     return tuple(found)
     return tuple(found)
 
@@ -314,7 +321,11 @@ class OwnSessions:
                 if session_id in by_id:
                     done.outcomes.append(f"already {by_id[session_id].name}")
                     continue
-                origin = tuple(dict.fromkeys([*own_ids(log.data), *map(_bare, log.origin_ids)]))
+                carried = own_ids(log.data)
+                if len(carried) > MOST_IDS:
+                    done.outcomes.append(f"left out, {TOO_MANY_IDS}")
+                    continue
+                origin = tuple(dict.fromkeys([*carried, *map(_bare, log.origin_ids)]))
                 if why := taken(origin, log.content_hash):
                     done.outcomes.append(f"left out, {why}")
                     continue

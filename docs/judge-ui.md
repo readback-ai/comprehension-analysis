@@ -254,10 +254,11 @@ runs to come.
 the study's release or the rating queue: a rater may be asked to label it, and mustn't find
 the judge's labels on it here. A log carries the agent's own ID for its session, which is what
 SWE-chat's session IDs are made of, with or without a day in front; a repo's checkpoint also
-gives the hash of the session's content, which is compared with the study's. The check needs
-the study's table of sessions, read with the `HF_TOKEN` in your `.env` the first time: without
-it nothing is brought in. If the rating queue comes to list a session later, it is treated as
-a queue session from then on.
+gives the hash of the session's content, which is compared with the study's. Every ID in the
+log is checked: one that was resumed carries a few, and a log with more than 64 is left out,
+as it isn't one session's. The check needs the study's table of sessions, read with the
+`HF_TOKEN` in your `.env` the first time: without it nothing is brought in. If the rating
+queue comes to list a session later, it is treated as a queue session from then on.
 
 **Nothing is redacted, and none of it is study data.** What the file or the repo holds is what
 is kept, and what is sent if you allow it: a log holds whatever passed through the session,

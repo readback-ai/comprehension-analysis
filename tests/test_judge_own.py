@@ -32,6 +32,7 @@ from comprehension_analysis.judge_ui.github import (
 from comprehension_analysis.judge_ui.local import LocalError, LocalLogs
 from comprehension_analysis.judge_ui.own import (
     GITHUB,
+    MOST_IDS,
     UPLOADED,
     Log,
     OwnError,
@@ -315,6 +316,32 @@ def test_a_damaged_log_of_the_study_is_still_known_as_the_studys(settings):
     mine = b"".join(LOG.splitlines()) + b"\n"
     assert _upload(client, mine).json()["what"] == "Uploaded session 1 (kept on this machine)"
     assert own.entries()[0].origin_ids == ("fixture-session",)
+
+
+def test_a_log_with_more_ids_than_one_sessions_has_is_left_out(settings):
+    """A log's IDs are read to the end, not up to a number a study session's ID could sit
+    past. A log with more of them than one session's has is left out whole."""
+    client, _, own = _client(settings)
+
+    def others(count: int) -> bytes:
+        entries = [{"type": "system", "sessionId": f"other-{number}"} for number in range(count)]
+        return "".join(json.dumps(entry) + "\n" for entry in entries).encode()
+
+    # As the last ID a log may carry, the study's is still found.
+    full = others(MOST_IDS - 1) + _log("study-plain")
+    assert len(own_ids(full)) == MOST_IDS and own_ids(full)[-1] == "study-plain"
+    assert _upload(client, full).json()["what"] == (
+        "left out, in the study's release, where a rater may be asked to label it"
+    )
+    # Past that, reading stops, and the IDs that were read aren't taken for all of them.
+    over = others(MOST_IDS + 1) + _log("study-plain")
+    assert len(own_ids(over)) == MOST_IDS + 1 and "study-plain" not in own_ids(over)
+    assert _upload(client, over).json()["what"] == (
+        "left out, its log carries more than 64 sessions' IDs, so it isn't one session's log and"
+        " can't be checked against the study's sessions"
+    )
+    # Nothing of either was kept.
+    assert not own.entries() and not (settings.data_dir / "own-sessions" / "logs").exists()
 
 
 def test_nothing_is_brought_in_without_the_studys_release_to_check_against(settings, tmp_path):
