@@ -9,6 +9,10 @@
 - `/runs/<name>/sessions/<n>`: the run's nth session in full, each of the judge's labels
   under the message it is on (said.py);
 - `/check`: what Docent's catalog says about the judge's model;
+- `/maps`: the oversight map (oversight.py), the PI's prototype of how much of a project's
+  code its own sessions show somebody looked at. `POST /maps/check` says what a map would
+  read, `POST /maps` starts the prototype, `/maps/<name>` shows it while it goes and after,
+  and `/maps/<name>/scorecard`, `/queue` and `/reader` are the three pages it wrote;
 - `POST /convert`: convert the calibration sessions with the current converter;
 - `/sessions`: the new sessions a run can read beside the calibration ones (pool.py), with
   `POST /sessions/draw` and `POST /sessions/add` to put more on the list; and the sessions
@@ -35,12 +39,18 @@ from urllib.parse import parse_qs, quote, urlencode
 
 import pandas as pd
 from fastapi import APIRouter, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+)
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from comprehension_analysis.config import SWE_CHAT_REVISION, Settings, load_settings
-from comprehension_analysis.judge_claude_code import PLAN, SIGNED_IN
+from comprehension_analysis.judge_claude_code import PLAN, SIGNED_IN, Login
 from comprehension_analysis.judge_prompts import PromptError, version_hash
 from comprehension_analysis.judge_readings import READINGS
 from comprehension_analysis.judge_runner import (
@@ -62,9 +72,10 @@ from comprehension_analysis.judge_scoring import (
     report,
     score,
 )
-from comprehension_analysis.judge_ui import gaps, pages
+from comprehension_analysis.judge_ui import gaps, oversight, pages
 from comprehension_analysis.judge_ui.github import MOST_CHECKPOINTS, GitHub, Repo, ulid_time
-from comprehension_analysis.judge_ui.local import LocalError, LocalLogs
+from comprehension_analysis.judge_ui.local import WORKTREES, LocalError, LocalLogs
+from comprehension_analysis.judge_ui.oversight import Look, Made, MapError, Maps, Wanted
 from comprehension_analysis.judge_ui.own import (
     GITHUB,
     KEPT_HERE,
@@ -178,6 +189,30 @@ OWN_NOTE_DIRECT = (
 )
 COLLECTION_NOTE_DIRECT = " A judge reached through Claude Code has no collection."
 TOKEN_HEADER = "x-judge-token"  # what an upload carries in place of a form's token field
+# A map's pages are the prototype's, and show its sessions' text with scripts of their own. So
+# they are boxed in: a page of theirs runs as a site of its own (`sandbox`), which can't reach
+# these pages or the token their forms carry, and it can load nothing but its own files and
+# send nothing anywhere. Its address holds a key only these pages know (oversight.py).
+MAP_POLICY = (
+    "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' {origin};"
+    " style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none';"
+    " form-action 'none'; frame-ancestors {origin}"
+)
+MAP_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+MAP_ON_A_PLAN = (
+    "On a Claude plan this draws on the plan's usage, which Claude Code shows under /usage."
+    " Nothing is charged by the call unless usage credits are on for the account and the"
+    " plan's limit is passed."
+)
+MAP_BILLED = "This login isn't a plan's: each call is billed by the token to its account."
+A_MAP_IS_BEING_MADE = (
+    "an oversight map is being made, and it asks through Claude Code too: wait for it to"
+    " finish, or stop it on its page"
+)
 
 
 # What a form asks for
@@ -384,6 +419,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         prefix,
         tuple(place.links),
         new_sessions=place.pool is not None or place.own is not None,
+        maps=place.maps is not None,
     )
     router = APIRouter(prefix=prefix)
 
@@ -779,6 +815,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             # Where the sessions go is said beside a box, and the box has to be ticked.
             if not asked.mine:
                 raise RunError(NOT_MINE)
+            if place.maps is not None and place.maps.current is not None:
+                raise RunError(A_MAP_IS_BEING_MADE)
             login = place.claude_login(fresh=True)
             if login is None or login.problem:
                 raise RunError(login.problem if login else "Claude Code isn't used here")
@@ -1669,6 +1707,323 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             raise HTTPException(404, f"No {part} at {ref}")
         return text
 
+    # The oversight map
+
+    def maps_here() -> Maps:
+        if place.maps is None:
+            raise HTTPException(404, "Not offered here")
+        return place.maps
+
+    def map_fields(wanted: Wanted) -> dict:
+        """A map's form as it is filled in, for a page to carry on."""
+        return {
+            "repo": wanted.repo,
+            "name": wanted.name,
+            "ref": wanted.ref,
+            "model": wanted.model,
+            "codex": wanted.codex,
+        }
+
+    def wanted_map(get: Callable[[str], str], codex: bool) -> Wanted:
+        return Wanted(
+            repo=get("repo"),
+            name=get("name"),
+            ref=get("ref") or oversight.DEFAULT_REF,
+            model=get("model") or oversight.DEFAULT_MODEL,
+            codex=codex,
+        )
+
+    def map_row(made: Made) -> dict:
+        at_ = _time(made.finished or made.started)
+        return {
+            "slug": made.slug,
+            "name": made.name,
+            "snapshot": made.ref,
+            "judge": oversight.MODELS.get(made.model, made.model),
+            "when": place.when(at_) if at_ else "",
+            "logs": made.logs,
+            "cost_usd": made.cost_usd,
+            "state": made.state,
+            "state_words": pages.MAP_STATE_WORDS.get(made.state, made.state),
+            "ready": made.ready,
+            "pages": list(oversight.PAGES.items()),
+        }
+
+    def map_picks() -> list[dict]:
+        """The projects with Claude Code sessions on this machine that were worked in
+        latest, to fill the folder in with: each by where its sessions ran."""
+        local = place.local
+        if local is None or not local.here:
+            return []
+        picks: dict[str, str] = {}
+        for project in local.find("")[0]:
+            where = project.path.partition(WORKTREES)[0]
+            if where:
+                picks.setdefault(where, project.name.partition(" (working tree ")[0])
+        return [{"name": name, "path": path} for path, name in picks.items()]
+
+    def maps_view(wanted: Wanted, problem: str = "") -> dict:
+        maps = maps_here()
+        return {
+            "maps": [map_row(made) for made in maps.listed()],
+            "fields": map_fields(wanted),
+            "picks": map_picks(),
+            "models": [
+                (value, words, "the least costly, and the prototype's own choice")
+                if value == oversight.DEFAULT_MODEL
+                else (value, words, "")
+                for value, words in oversight.MODELS.items()
+            ],
+            "missing": "" if maps.here else oversight.NO_PROTOTYPE,
+            "problem": problem,
+        }
+
+    def look_view(found: Look, login: Login | None) -> dict:
+        """What a look found, as the page's list of checks."""
+        maps, wanted = maps_here(), found.wanted
+        checks: list[tuple[str, str, str]] = []
+        if login is not None and not login.problem:
+            checks.append(("ok", login.words, "The judge is asked under this login."))
+        if found.repo:
+            named = f"The project: {found.name}, in " if found.name else "The folder: "
+            checks.append(("ok", f"{named}{maps.short(found.repo)}.", "It is only read."))
+        if found.commit:
+            files = "1 code file" if found.code_files == 1 else f"{found.code_files:,} code files"
+            checks.append(
+                (
+                    "ok" if found.code_files else "missing",
+                    f"The snapshot: {wanted.ref} ({found.commit}), with {files}.",
+                    "As the checkout has it now: fetch there first for the newest.",
+                )
+            )
+        if found.folders:
+            logs = "1 session" if found.logs == 1 else f"{found.logs:,} sessions"
+            names = ", ".join(
+                f"{folder.name} ({folder.logs:,})" for folder in found.folders[:12]
+            ) + (f" and {len(found.folders) - 12:,} more" if len(found.folders) > 12 else "")
+            checks.append(
+                (
+                    "ok",
+                    f"{logs} in {maps.short(maps.projects)}, {pages._size(found.size)} of logs.",
+                    f"From the folders whose name holds {found.name}: {names}.",
+                )
+            )
+        if found.repo and found.name:
+            checks.append(
+                (
+                    "optional",
+                    f"No pull requests are read: {found.no_pull_requests}.",
+                    "The map is made without that layer: how long each pull request was open,"
+                    " and whether an AI reviewed it.",
+                )
+                if found.no_pull_requests
+                else (
+                    "ok",
+                    "The project's pull requests are read too.",
+                    "The GitHub command is signed in, and is asked for them.",
+                )
+            )
+            checks.append(
+                ("ok", "The project's Codex threads are read too, where there are any.", "")
+                if found.codex
+                else ("optional", "Codex threads are left out.", found.no_codex)
+            )
+        notes = []
+        if found.made is not None and found.ready:
+            at_ = _time(found.made.finished or found.made.started)
+            notes.append(
+                f"A map of {found.name} by this judge is here already"
+                + (f", from {place.when(at_)}" if at_ else "")
+                + ". This makes it again in the same folder: the answers it has are kept."
+            )
+        return {
+            "checks": checks,
+            "problems": list(found.problems),
+            "notes": notes,
+            "fields": map_fields(wanted),
+            "judge": oversight.MODELS.get(wanted.model, wanted.model),
+            "pays": MAP_ON_A_PLAN if login is not None and login.on_a_plan else MAP_BILLED,
+            "limit": pages.usd(maps.limit_usd) if maps.limit_usd is not None else "",
+        }
+
+    @router.get("/maps", response_class=HTMLResponse)
+    def maps_list(
+        request: Request,
+        repo: str = "",
+        name: str = "",
+        ref: str = "",
+        model: str = "",
+        codex: str = "",
+    ) -> str:
+        need_runner(at(request))
+        given = {"repo": repo, "name": name, "ref": ref, "model": model}
+        wanted = wanted_map(lambda key: given[key].strip(), codex != "off")
+        return pages.maps_page(site, maps_view(wanted), place.token(request))
+
+    @router.post("/maps/check", response_class=HTMLResponse)
+    async def check_a_map(request: Request) -> HTMLResponse:
+        """What a map would read. Nothing is asked of a model, and nothing is sent."""
+        need_runner(at(request))
+        fields = await form(request)
+        maps = maps_here()
+        wanted = wanted_map(lambda key: one(fields, key), one(fields, "codex") == "on")
+        login = await run_in_threadpool(place.claude_login, True)
+        found = await run_in_threadpool(maps.look, wanted, login)
+        page = pages.map_check_page(site, look_view(found, login), place.token(request))
+        return HTMLResponse(page, status_code=200 if found.ready else 409)
+
+    @router.post("/maps")
+    async def make_a_map(request: Request):
+        """Start the prototype on what the form asks for, after looking again."""
+        need_runner(at(request))
+        fields = await form(request)
+        maps = maps_here()
+        wanted = wanted_map(lambda key: one(fields, key), one(fields, "codex") == "on")
+
+        def begin() -> str:
+            if one(fields, "mine") != "on":
+                raise MapError(
+                    "Tick that these sessions are yours to send: their text goes to Anthropic."
+                )
+            if place.current() is not None:
+                raise MapError("A run is in progress: wait for it to finish.")
+            found = maps.look(wanted, place.claude_login(fresh=True))
+            return maps.start(found).slug
+
+        try:
+            slug = await run_in_threadpool(begin)
+        except MapError as error:
+            view = maps_view(wanted, "Nothing was started. " + capital(str(error)))
+            page = pages.maps_page(site, view, place.token(request))
+            return HTMLResponse(page, status_code=409)
+        return RedirectResponse(f"{prefix}/maps/{slug}", status_code=303)
+
+    def map_made(slug: str) -> Made:
+        try:
+            return maps_here().made(slug)
+        except MapError as error:
+            raise HTTPException(404, capital(str(error))) from error
+
+    def map_count(slug: str) -> str:
+        """How far the map being made is, in a line."""
+        job = maps_here().of(slug)
+        if job is None:
+            return ""
+        if job.running and not job.said:
+            return "It is reading the sessions: nothing has been asked yet."
+        answers = "1 answer" if job.answers == 1 else f"{job.answers:,} answers"
+        line = f"{answers} so far, {pages.usd(job.spent)} at list price by Claude Code's figure."
+        if job.turn_calls and job.turn_calls[0]:
+            # The prototype says how many of these it has to ask as it starts on them.
+            line += f" {job.turn_answers:,} of the {job.turn_calls[0]:,} questions about what"
+            line += " the human said are answered."
+        if job.failed:
+            line += f" {job.failed:,} calls failed." if job.failed > 1 else " 1 call failed."
+        return line
+
+    @router.get("/maps/{slug}/status")
+    def map_status(request: Request, slug: str) -> JSONResponse:
+        need_runner(at(request))
+        made = map_made(slug)
+        maps = maps_here()
+        return JSONResponse(
+            {
+                "running": made.state == oversight.MAKING,
+                "state": made.state,
+                "lines": maps.said(slug),
+                "count": map_count(slug),
+            }
+        )
+
+    @router.post("/maps/{slug}/stop")
+    async def stop_a_map(request: Request, slug: str) -> RedirectResponse:
+        need_runner(at(request))
+        await form(request)
+        map_made(slug)
+        maps_here().stop(slug)
+        return RedirectResponse(f"{prefix}/maps/{slug}", status_code=303)
+
+    @router.get("/maps/{slug}", response_class=HTMLResponse)
+    def map_view(request: Request, slug: str) -> str:
+        need_runner(at(request))
+        made, maps = map_made(slug), maps_here()
+        started, finished = _time(made.started), _time(made.finished)
+        judge = oversight.MODELS.get(made.model, made.model)
+        about = ", ".join(
+            part for part in (f"Snapshot {made.ref}" if made.ref else "", f"judge {judge}") if part
+        )
+        times = ""
+        if made.state == oversight.BY_HAND and finished:
+            times = f"Written {place.when(finished)}."
+        elif started:
+            times = f"Started {place.when(started)}"
+            if finished and made.state != oversight.MAKING:
+                times += f", ended {place.when(finished)}"
+            times += "."
+        what = " ".join(part for part in (f"{about}." if about else "", times) if part)
+        figures = []
+        if made.state != oversight.MAKING and made.started:
+            if made.cost_usd is not None:
+                figures.append((pages.usd(made.cost_usd), "at list price, for every answer"))
+            figures.append((f"{made.logs:,}", "sessions read"))
+            figures.append((f"{made.answers:,}", "answers kept"))
+        fields = None
+        if made.repo:
+            fields = map_fields(
+                Wanted(made.repo, made.name_typed, made.ref, made.model, made.codex)
+            )
+        view = {
+            "slug": made.slug,
+            "title": f"{pages.MAPS} of {made.name}",
+            "state": made.state,
+            "state_words": pages.MAP_STATE_WORDS.get(made.state, made.state),
+            "what": what,
+            "why": made.why,
+            "ready": made.ready,
+            "running": made.state == oversight.MAKING,
+            "pages": list(oversight.PAGES.items()),
+            "lines": maps.said(slug),
+            "count": map_count(slug),
+            "failed": made.failed if made.state != oversight.MAKING else 0,
+            "figures": figures,
+            "fields": fields,
+            "where": "This map's folder holds its sessions' text and the judge's answers: "
+            f"{maps.short(maps.folder / made.slug)}.",
+        }
+        return pages.map_page(site, view, place.token(request))
+
+    @router.get("/maps/{slug}/files/{key}/{name}")
+    def map_file(request: Request, slug: str, key: str, name: str) -> FileResponse:
+        """One of a map's pages as the prototype wrote it, or a file one of them loads: for
+        whoever has the key these pages put in its address."""
+        maps = maps_here()
+        if not secrets.compare_digest(key.encode(), maps.key.encode()):
+            raise HTTPException(404, "There is no such page.")
+        try:
+            path, kind = maps.file(slug, name)
+        except MapError as error:
+            raise HTTPException(404, capital(str(error))) from error
+        origin = f"{request.url.scheme}://{request.url.netloc}"
+        policy = MAP_POLICY.format(origin=origin)
+        headers = {**MAP_HEADERS, "Content-Security-Policy": policy}
+        return FileResponse(path, media_type=kind, headers=headers)
+
+    @router.get("/maps/{slug}/{page}", response_class=HTMLResponse)
+    def map_frame(request: Request, slug: str, page: str) -> str:
+        """One of a map's three pages, in a frame under the pages' bar."""
+        need_runner(at(request))
+        made = map_made(slug)
+        if page not in oversight.PAGES or not made.ready:
+            raise HTTPException(404, "That map has no such page yet.")
+        view = {
+            "slug": made.slug,
+            "name": made.name,
+            "page": page,
+            "pages": list(oversight.PAGES.items()),
+            "key": maps_here().key,
+        }
+        return pages.map_frame_page(site, view)
+
     app.include_router(router)
 
 
@@ -1687,6 +2042,7 @@ def create_app(
     github: GitHub | None = None,
     local: LocalLogs | bool = True,
     claude_code: bool = True,
+    maps: Maps | bool = True,
 ) -> FastAPI:
     """The app for your own machine: the judge pages at the root, for whoever runs it.
     `new_release` is the SWE-chat release new sessions come from, by its commit; None, or the
@@ -1695,7 +2051,9 @@ def create_app(
     in them; without it only a file can be brought in. `local` is this machine's Claude Code
     logs, which the page finds a session in by its project's name (False: it doesn't look).
     `claude_code` says whether a judge reached through Claude Code can be run: it is asked
-    under the login Claude Code has on this machine (False: only the judges Docent reaches)."""
+    under the login Claude Code has on this machine (False: only the judges Docent reaches).
+    `maps` is where the oversight map is made and kept (False: not here): its judge is asked
+    through Claude Code too, so there is none without that."""
     app = FastAPI(title="Judge runs", docs_url=None, redoc_url=None)
     # Only this machine's own address is answered, so a page on another site can't reach the
     # app by pointing a name of its own at 127.0.0.1.
@@ -1714,6 +2072,9 @@ def create_app(
         github=github if own else None,
         local=((LocalLogs() if local is True else local) or None) if own else None,
         claude_code=claude_code,
+        maps=((Maps(settings, limit_usd=max_usd) if maps is True else maps) or None)
+        if claude_code
+        else None,
     )
     add_judge_routes(app, place)
     return app

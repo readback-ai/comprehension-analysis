@@ -1,0 +1,871 @@
+"""The oversight map, made and read from the judge pages (docs/judge-ui.md).
+
+The oversight map is the PI's prototype (explore/README.md): `explore/project_map.py` lays a
+project's own agent sessions over one snapshot of its code, asks a judge what each thing the
+human said did about each part of that code, and writes three pages: a scorecard, a review
+queue and a code reader. By hand that is a command with the checkout and an output folder,
+then a web server for the folder. Here the pages do both: they check what a map would read,
+start the prototype as a program of its own, show how far it is, and serve the pages it wrote.
+
+What holds here:
+
+- The prototype is run as it is, from its own file. Nothing of it is changed or copied, so a
+  map made from the pages is the map its command makes.
+- Its judge is asked through Claude Code, under the login Claude Code has on this machine: the
+  sessions' text goes to Anthropic, and nothing goes to Docent. The program is given none of
+  this page's keys, and Claude Code none of the account's connectors or memory
+  (`judge_claude_code.environment`), so the login that is asked is the one the check named. A
+  map is started by a button, by whoever is at the page.
+- A map's folder holds the sessions' text and the judge's answers. It is kept in the data
+  folder, outside git. Its pages are served to this machine alone, at an address only these
+  pages know, and boxed in: a script in them can't reach these pages, or call out anywhere.
+- The program stops when it is told to, when its answers have cost more than the pages'
+  limit, and when the pages themselves stop (oversight_child.py): it is never left asking a
+  model with nobody there.
+
+This is for the app on your own machine. A hosted app has no checkout, no logs and no login of
+yours, and isn't given this.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import glob
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from pathlib import Path
+
+from comprehension_analysis import judge_claude_code
+from comprehension_analysis.config import Settings
+from comprehension_analysis.judge_claude_code import Login
+
+FOLDER = "oversight-maps"  # in the data folder
+RECORD = "judge-pages.json"  # what the pages keep of a map, in the map's own folder
+SAID = "judge-pages.log"  # what the prototype printed, each time the pages ran it
+SCRIPT = Path(__file__).resolve().parents[3] / "explore" / "project_map.py"
+CHILD = "comprehension_analysis.judge_ui.oversight_child"
+PARENT = "JUDGE_PAGES_PID"  # tells the program which process to stop with
+# The prototype's three pages, as the pages here name them, and the files they are made of.
+PAGES = {"scorecard": "Scorecard", "queue": "Review queue", "reader": "Code reader"}
+SERVED = {
+    "scorecard.html": "text/html; charset=utf-8",
+    "queue.html": "text/html; charset=utf-8",
+    "reader.html": "text/html; charset=utf-8",
+    "lib.js": "text/javascript; charset=utf-8",
+    "data.js": "text/javascript; charset=utf-8",
+}
+# The judges the prototype can ask (its MAP_MODEL), by Claude Code's own names for them.
+MODELS = {"haiku": "Haiku", "sonnet": "Sonnet"}
+DEFAULT_MODEL = "haiku"
+DEFAULT_REF = "origin/main"
+# The files the prototype maps (its CODE_EXT): a test holds the two together.
+CODE = (".py", ".js", ".ts", ".tsx", ".html", ".css", ".sh", ".sql")
+REF = re.compile(r"^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,200}$")  # a commit, by a name of it
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,80}$")
+SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,100}$")
+LINES = 400  # of what the prototype printed, kept for the page
+# What the program is given of this process's environment beside what Claude Code gets: how
+# the GitHub command is signed in, and where this project's data and code are.
+ALSO_PASSED_ON = (
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_HOST",
+    "GH_CONFIG_DIR",
+    "CA_DATA_DIR",
+    "PYTHONPATH",
+    "VIRTUAL_ENV",
+)
+# Where a map stands.
+MAKING, MADE, STOPPED, FAILED, CUT_OFF, BY_HAND = (
+    "making",
+    "made",
+    "stopped",
+    "failed",
+    "cut off",
+    "by hand",
+)
+TURN_CALLS = re.compile(r"^turn calls to make: (\d+) of (\d+)")  # the prototype's own line
+A_FAILED_CALL = re.compile(r"^FAILED (parts|claims|turn|areas)\b")  # and its line for a call
+# What Claude Code says when a login's usage, or its spending limit, has run out.
+USAGE_LIMIT = re.compile(r"(?i)\bhit your\b.*\blimit\b|\b(?:usage|spend(?:ing)?) limit\b")
+
+NO_PROTOTYPE = (
+    "The oversight map's prototype isn't in this checkout: there is no explore/project_map.py."
+    " It is on the branch local-env-analysis."
+)
+NO_GH = "the GitHub command (gh) isn't on this machine"
+# Why a map is made without the project's pull requests, and without its Codex threads.
+GH_SIGNED_OUT = "the GitHub command isn't signed in (gh auth login)"
+NO_GITHUB_REMOTE = "the checkout has no GitHub remote called origin"
+NOT_ASKED_FOR = "As the form says."
+NO_CODEX = "This machine has none."
+NO_ZSTD = "Reading them needs the zstd command, which isn't on this machine."
+BEING_MADE = "a map is being made: wait for it to finish, or stop it"
+STILL_STOPPING = "the last map is still stopping: try again in a moment"
+STOPPED_HERE = "It was stopped from this page."
+HIT_A_LIMIT = (
+    "Claude Code said the login had reached a usage limit, so calls failed. Its message says"
+    " when the limit resets: making the map again then asks only for what is missing."
+)
+STOPPED_WITH_THE_PAGES = "The pages were stopped while it was being made, and it stopped with them."
+
+
+class MapError(Exception):
+    """Why a map can't be made, or isn't there, in the page's words."""
+
+
+@dataclass(frozen=True)
+class Wanted:
+    """What the form asks for."""
+
+    repo: str = ""  # the checkout's folder, as typed
+    name: str = ""  # the project's name; empty: the repository's own
+    ref: str = DEFAULT_REF  # the snapshot the sessions are laid over
+    model: str = DEFAULT_MODEL
+    codex: bool = True  # whether the project's Codex threads are read too
+
+
+@dataclass(frozen=True)
+class Folder:
+    """A folder of the projects folder whose sessions a map would read."""
+
+    name: str
+    logs: int
+    size: int
+
+
+@dataclass(frozen=True)
+class Made:
+    """A map in the data folder, as the pages list it."""
+
+    slug: str
+    name: str
+    state: str
+    ready: bool  # whether its pages are there to open
+    repo: str = ""  # with the home folder as ~
+    ref: str = ""
+    model: str = ""
+    name_typed: str = ""  # what the form's name box held: empty when the name was found
+    codex: bool = True
+    logs: int = 0  # the sessions it read
+    started: str = ""  # ISO times; empty where the pages didn't make it
+    finished: str = ""
+    answers: int = 0  # the judge's answers in its folder, from every time it was made
+    cost_usd: float | None = None  # Claude Code's figure for them, at list price
+    failed: int = 0  # calls that failed the last time it was made
+    why: str = ""  # why it stopped, where it did
+
+
+@dataclass(frozen=True)
+class Look:
+    """What a map would read and whether it can be made. Nothing has been asked or sent."""
+
+    wanted: Wanted
+    repo: str = ""  # the checkout, in full
+    name: str = ""
+    commit: str = ""  # the snapshot's commit: its short hash and its day
+    code_files: int = 0
+    pattern: str = ""  # the glob of the session logs, as the prototype is given it
+    folders: tuple[Folder, ...] = ()
+    codex: bool = False  # whether Codex threads are read
+    no_codex: str = ""  # why not, where they aren't
+    no_pull_requests: str = ""  # why the project's pull requests aren't read; empty: they are
+    slug: str = ""
+    made: Made | None = None  # the map of this name that is here already
+    problems: tuple[str, ...] = ()
+
+    @property
+    def ready(self) -> bool:
+        return not self.problems
+
+    @property
+    def logs(self) -> int:
+        return sum(folder.logs for folder in self.folders)
+
+    @property
+    def size(self) -> int:
+        return sum(folder.size for folder in self.folders)
+
+
+@dataclass
+class MapJob:
+    """A map this process is making, or made last: what the prototype has said, what its
+    answers have cost, and how it ended."""
+
+    slug: str
+    folder: Path
+    record: dict
+    before: frozenset[str]  # the answers that were in the folder already
+    started: datetime
+    limit_usd: float | None = None
+    lines: deque[str] = field(default_factory=lambda: deque(maxlen=LINES))
+    state: str = MAKING
+    why: str = ""
+    costs: dict[str, float] = field(default_factory=dict)  # each new answer's cost, by file
+    failed: int = 0  # calls the prototype said failed
+    turn_calls: tuple[int, int] | None = None  # how many it had to make for the turns, of all
+    process: subprocess.Popen | None = None
+    closed: bool = False  # whether the program has ended and its record is written
+    # Held while what the program said, or what its answers cost, is added to or read: the
+    # threads that follow the program add, and a page reads.
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    @property
+    def running(self) -> bool:
+        return self.state == MAKING
+
+    @property
+    def said(self) -> list[str]:
+        """What the program has printed, as far as it is kept."""
+        with self.lock:
+            return list(self.lines)
+
+    @property
+    def answers(self) -> int:
+        """The answers that came back this time."""
+        with self.lock:
+            return len(self.costs)
+
+    @property
+    def spent(self) -> float:
+        """Claude Code's figure for them, at list price."""
+        with self.lock:
+            return sum(self.costs.values())
+
+    @property
+    def turn_answers(self) -> int:
+        """Of them, the ones about something the human said."""
+        with self.lock:
+            return sum(1 for name in self.costs if ".turn." in name)
+
+
+def slug_of(name: str, model: str) -> str:
+    """A map's folder: the project and the judge. Another judge's answers are another map's,
+    since the prototype keeps what was answered and doesn't ask it again."""
+    plain = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:60].strip("-")
+    return f"{plain or 'project'}-{model}"
+
+
+def is_answer(name: str) -> bool:
+    """Whether a file of a map's folder is one of the judge's answers, as the prototype keeps
+    them: of a file's parts, a session's claims, a turn, or the areas."""
+    if not name.endswith(".json") or name.endswith(".raw.json") or name == RECORD:
+        return False
+    return (
+        name == "areas.json"
+        or name.endswith(".claims.json")
+        or ".parts." in name
+        or (".turn." in name)
+    )
+
+
+def cost_of(path: Path) -> float | None:
+    """What Claude Code said an answer cost. None while the file is still being written."""
+    try:
+        meta = json.loads(path.read_text(encoding="utf-8")).get("_meta")
+    except (OSError, ValueError, AttributeError):
+        return None
+    cost = meta.get("cost_usd") if isinstance(meta, dict) else None
+    return float(cost) if isinstance(cost, int | float) and not isinstance(cost, bool) else 0.0
+
+
+def tally(folder: Path) -> tuple[int, float]:
+    """The answers in a map's folder, and Claude Code's figure for all of them."""
+    costs = [cost_of(path) for path in _answers(folder)]
+    return len(costs), sum(cost or 0.0 for cost in costs)
+
+
+def _answers(folder: Path) -> list[Path]:
+    try:
+        return [entry for entry in folder.iterdir() if is_answer(entry.name) and entry.is_file()]
+    except OSError:
+        return []
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+class Maps:
+    """The oversight maps in the data folder, and the way one is made."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        script: Path | None = None,
+        projects: Path | None = None,
+        home: Path | None = None,
+        environ: Mapping[str, str] | None = None,
+        limit_usd: float | None = None,
+        python: str | None = None,
+        cwd: Path | None = None,
+        every: float = 2.0,
+        key: str | None = None,
+    ) -> None:
+        self.settings = settings
+        self.script = script or SCRIPT
+        self.home = home or Path.home()
+        self.projects = projects or self.home / ".claude" / "projects"
+        self.environ = os.environ if environ is None else environ
+        self.limit_usd = limit_usd  # where a map stops by itself; None: nowhere
+        self.python = python or sys.executable
+        self.cwd = cwd  # where the program runs; None: where the pages do
+        self.every = every  # seconds between looks at what a map being made has cost
+        # What a map's pages are asked for by, in their address: another site's page, which
+        # can't know it, can't load them. It isn't the token the pages' forms carry.
+        self.key = key or secrets.token_urlsafe(16)
+        self._lock = threading.Lock()
+        self._writing = threading.Lock()  # a map's record is written by one thread at a time
+        self._job: MapJob | None = None
+
+    # What is here
+
+    @property
+    def folder(self) -> Path:
+        """Where the maps are kept, a folder each."""
+        return self.settings.data_dir / FOLDER
+
+    @property
+    def here(self) -> bool:
+        """Whether the prototype is in this checkout."""
+        return self.script.is_file()
+
+    def short(self, path: str | Path) -> str:
+        """A path as the pages write it, with the home folder as ~."""
+        path, home = str(path), str(self.home)
+        return "~" + path[len(home) :] if path == home or path.startswith(home + "/") else path
+
+    @property
+    def current(self) -> MapJob | None:
+        """The map being made, if one is: they are made one at a time."""
+        job = self._job
+        return job if job is not None and job.running else None
+
+    def of(self, slug: str) -> MapJob | None:
+        """This process's job for a map: the one being made, or the last one it made."""
+        job = self._job
+        return job if job is not None and job.slug == slug else None
+
+    def listed(self) -> list[Made]:
+        """The maps in the data folder, the latest first."""
+        try:
+            folders = [entry for entry in self.folder.iterdir() if entry.is_dir()]
+        except OSError:
+            return []
+        found = [made for folder in folders if (made := self._made(folder)) is not None]
+        return sorted(found, key=lambda made: made.started or made.finished, reverse=True)
+
+    def made(self, slug: str) -> Made:
+        """The map called `slug`."""
+        found = self._made(self.folder / slug) if SLUG.match(slug or "") else None
+        if found is None:
+            raise MapError("there is no such map on this machine")
+        return found
+
+    def _made(self, folder: Path) -> Made | None:
+        if not SLUG.match(folder.name) or folder.is_symlink() or not folder.is_dir():
+            return None
+        ready = all((folder / name).is_file() for name in SERVED)
+        try:
+            record = json.loads((folder / RECORD).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            record = None
+        if not isinstance(record, dict):
+            if not ready:
+                return None
+            # A map the prototype's own command wrote here: its pages can still be opened.
+            written = datetime.fromtimestamp((folder / "data.js").stat().st_mtime, UTC)
+            return Made(
+                folder.name,
+                folder.name,
+                BY_HAND,
+                True,
+                finished=written.isoformat(timespec="seconds"),
+            )
+        state, why = str(record.get("state") or MADE), str(record.get("why") or "")
+        job = self.of(folder.name)
+        if job is not None:  # this process made it last, and knows how that stands
+            state, why = job.state, job.why
+        elif state == MAKING:
+            # Its record was left saying so: the program stops when the pages do.
+            state, why = CUT_OFF, STOPPED_WITH_THE_PAGES
+        cost = record.get("cost_usd")
+        return Made(
+            slug=folder.name,
+            name=str(record.get("name") or folder.name),
+            state=state,
+            ready=ready,
+            repo=str(record.get("repo") or ""),
+            ref=str(record.get("ref") or ""),
+            model=str(record.get("model") or ""),
+            name_typed=str(record.get("name_typed") or ""),
+            codex=bool(record.get("codex", True)),
+            logs=int(record.get("logs") or 0),
+            started=str(record.get("started") or ""),
+            finished=str(record.get("finished") or ""),
+            answers=int(record.get("answers") or 0),
+            cost_usd=float(cost) if isinstance(cost, int | float) else None,
+            failed=job.failed if job is not None else int(record.get("failed") or 0),
+            why=why,
+        )
+
+    def file(self, slug: str, name: str) -> tuple[Path, str]:
+        """One of a map's pages, or a file one of them loads: where it is, and what it is
+        served as. Only the prototype's own five names are, and only from a map's folder."""
+        kind = SERVED.get(name)
+        if kind is None or not SLUG.match(slug or ""):
+            raise MapError("there is no such page")
+        folder = self.folder / slug
+        path = folder / name
+        try:
+            inside = path.resolve().parent == folder.resolve() and not folder.is_symlink()
+        except OSError:
+            inside = False
+        if not inside or not path.is_file():
+            raise MapError("that map has no such page yet")
+        return path, kind
+
+    def said(self, slug: str) -> list[str]:
+        """What the prototype printed the last time the pages made this map."""
+        job = self.of(slug)
+        if job is not None:
+            return job.said
+        if not SLUG.match(slug or ""):
+            return []
+        try:
+            kept = (self.folder / slug / SAID).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return []
+        last = kept.rsplit("\n--- ", 1)[-1].splitlines()[1:]  # after the last run's heading
+        return last[-LINES:]
+
+    # What a map would read
+
+    def _run(self, command: list[str], seconds: float = 30) -> tuple[int, str]:
+        """A command's exit code and what it printed; -1 when it couldn't be run."""
+        try:
+            done = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=seconds,
+                env=self._environment({"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}),
+                stdin=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return -1, ""
+        return done.returncode, done.stdout.strip()
+
+    def _has(self, command: str) -> bool:
+        return shutil.which(command, path=self.environ.get("PATH")) is not None
+
+    def _environment(self, more: Mapping[str, str] | None = None) -> dict[str, str]:
+        """What the program, and the commands it starts, run with: what a judge reached
+        through Claude Code is given, and what the GitHub command and this project's own
+        settings go by. No key of this page's, and nothing that names another login."""
+        kept = judge_claude_code.environment(self.environ)
+        kept.pop("CLAUDE_CODE_MAX_OUTPUT_TOKENS", None)  # the prototype's calls keep their own
+        for name in ALSO_PASSED_ON:
+            if self.environ.get(name):
+                kept[name] = self.environ[name]
+        return {**kept, **(more or {})}
+
+    def pattern(self, name: str) -> str:
+        """The glob of the sessions of a project called `name`: the logs in every folder of
+        the projects folder whose name holds it, in either case. Claude Code names a folder
+        for the path its session ran in, with a dash for what isn't a letter or a digit."""
+        held = "".join(
+            f"[{c.lower()}{c.upper()}]"
+            if c.isascii() and c.isalpha()
+            else c
+            if c.isascii() and c.isdigit()
+            else "-"
+            for c in name
+        )
+        return f"{glob.escape(str(self.projects))}/*{held}*/[0-9a-f]*-*.jsonl"
+
+    def look(self, wanted: Wanted, login: Login | None) -> Look:
+        """Check what a map of `wanted` would read. Commands are asked what is here (git,
+        gh), and `login` is what Claude Code said of itself. No model is asked."""
+        problems: list[str] = []
+        if not self.here:
+            problems.append(NO_PROTOTYPE)
+        if wanted.model not in MODELS:
+            problems.append("That judge isn't one the map can ask.")
+        if login is None:
+            problems.append("Claude Code isn't used here, and the map's judge is asked through it.")
+        elif login.problem:
+            problems.append(login.problem)
+        no_pull_requests = ""
+        if not self._has("gh"):
+            no_pull_requests = NO_GH
+        elif self._run(["gh", "auth", "status"])[0] != 0:
+            no_pull_requests = GH_SIGNED_OUT
+
+        found = Look(wanted, no_pull_requests=no_pull_requests)
+        repo, problem = self._checkout(wanted.repo)
+        if repo is None:
+            return replace(found, problems=(*problems, problem))
+        git = ["git", "-C", str(repo)]
+        remote = self._run([*git, "remote", "get-url", "origin"])[1]
+        if not no_pull_requests and "github.com" not in remote:
+            found = replace(found, no_pull_requests=NO_GITHUB_REMOTE)
+        # The prototype's own rule for a name: the repository's on its remote, else the folder's.
+        name = wanted.name.strip() or re.sub(r"\.git$", "", remote.rsplit("/", 1)[-1]) or repo.name
+        if not NAME.match(name):
+            problems.append(
+                "The project's name can hold letters, digits, spaces, dots and dashes. Type one"
+                " in the name box."
+            )
+            return replace(found, repo=str(repo), problems=tuple(problems))
+        slug = slug_of(name, wanted.model)
+        found = replace(found, repo=str(repo), name=name, slug=slug)
+        commit, files = self._snapshot(git, wanted.ref, problems)
+        pattern = self.pattern(name)
+        folders = self._folders(pattern)
+        if not folders:
+            problems.append(
+                f"No Claude Code session of a project called {name} is on this machine:"
+                f" {self.short(self.projects)} has no folder whose name holds it. Type the"
+                " name its folders go by in the name box."
+            )
+        no_codex = (
+            NOT_ASKED_FOR
+            if not wanted.codex
+            else NO_CODEX
+            if not (self.home / ".codex" / "state_5.sqlite").is_file()
+            else ""
+            if self._has("zstd")
+            else NO_ZSTD
+        )
+        current = self.current
+        if current is not None:
+            problems.append(BEING_MADE.capitalize() + ".")
+        with contextlib.suppress(MapError):
+            found = replace(found, made=self.made(slug))
+        return replace(
+            found,
+            commit=commit,
+            code_files=files,
+            pattern=pattern,
+            folders=tuple(folders),
+            codex=not no_codex,
+            no_codex=no_codex,
+            problems=tuple(problems),
+        )
+
+    def _checkout(self, typed: str) -> tuple[Path | None, str]:
+        """The folder that was typed, if it is a git checkout on this machine; or why not."""
+        typed = typed.strip()
+        if not typed:
+            return None, "Type the folder the project is in."
+        if typed == "~" or typed.startswith("~/"):
+            typed = str(self.home) + typed[1:]
+        path = Path(typed)
+        if not path.is_absolute():
+            return None, "Give the project's folder in full, from / or from ~."
+        try:
+            path = path.resolve()
+            there = path.is_dir()
+        except OSError:
+            there = False
+        if not there:
+            return None, f"There is no folder {self.short(path)} on this machine."
+        if self._run(["git", "-C", str(path), "rev-parse", "--git-dir"])[0] != 0:
+            return None, (
+                f"{self.short(path)} isn't a git checkout. The map lays the sessions over a"
+                " snapshot of the code, which it reads from git."
+            )
+        return path, ""
+
+    def _snapshot(self, git: list[str], ref: str, problems: list[str]) -> tuple[str, int]:
+        """The snapshot's commit, in a few words, and how many of its files the map reads."""
+        if not REF.match(ref):
+            problems.append("The snapshot is a branch, a tag or a commit, by its name.")
+            return "", 0
+        if self._run([*git, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"])[0] != 0:
+            others = [
+                other
+                for other in ("origin/main", "origin/master", "main", "master", "HEAD")
+                if other != ref
+                and self._run([*git, "rev-parse", "--verify", "--quiet", f"{other}^{{commit}}"])[0]
+                == 0
+            ]
+            there = f" It has {', '.join(others)}." if others else ""
+            problems.append(f"The checkout has no snapshot called {ref}.{there}")
+            return "", 0
+        commit = self._run([*git, "log", "-1", "--format=%h %ad", "--date=short", ref])[1]
+        listed = self._run([*git, "ls-tree", "-r", "--name-only", ref], seconds=120)[1]
+        files = sum(1 for path in listed.splitlines() if path.endswith(CODE))
+        if not files:
+            kinds = ", ".join(CODE)
+            problems.append(f"The snapshot {ref} has no file of the kinds the map reads ({kinds}).")
+        return commit, files
+
+    def _folders(self, pattern: str) -> list[Folder]:
+        """The folders whose logs the pattern takes in, with how many and how large."""
+        found: dict[str, list[int]] = {}
+        for path in sorted(glob.glob(pattern)):
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                continue
+            count = found.setdefault(os.path.basename(os.path.dirname(path)), [0, 0])
+            count[0] += 1
+            count[1] += size
+        return [Folder(name, logs, size) for name, (logs, size) in found.items()]
+
+    # Making one
+
+    def start(self, look: Look) -> MapJob:
+        """Start the prototype on what `look` found, as a program of its own. Refused while
+        another map is being made, and when the look found a problem."""
+        if not look.ready:
+            raise MapError(look.problems[0])
+        with self._lock:
+            if self.current is not None:
+                raise MapError(BEING_MADE)
+            if self._job is not None and not self._job.closed:
+                raise MapError(STILL_STOPPING)
+            folder = self.folder / look.slug
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+            except OSError as error:
+                raise MapError(f"the map's folder couldn't be made: {error}") from error
+            started = datetime.now(UTC)
+            record = {
+                "name": look.name,
+                "name_typed": look.wanted.name.strip(),
+                "repo": self.short(look.repo),
+                "ref": look.wanted.ref,
+                "model": look.wanted.model,
+                "codex": look.codex,
+                "sessions": self.short(look.pattern),
+                "logs": look.logs,
+                "started": started.isoformat(timespec="seconds"),
+                "finished": "",
+                "state": MAKING,
+                "why": "",
+                "failed": 0,
+            }
+            job = MapJob(
+                slug=look.slug,
+                folder=folder,
+                record=record,
+                before=frozenset(path.name for path in _answers(folder)),
+                started=started,
+                limit_usd=self.limit_usd,
+            )
+            self._write(job)
+            command = [
+                self.python,
+                "-m",
+                CHILD,
+                str(self.script),
+                "--repo",
+                look.repo,
+                "--ref",
+                look.wanted.ref,
+                "--name",
+                look.name,
+                "--sessions",
+                look.pattern,
+                "--out",
+                str(folder),
+            ]
+            more = {
+                "MAP_MODEL": look.wanted.model,
+                "MAP_CODEX": "1" if look.codex else "0",
+                "PYTHONUNBUFFERED": "1",
+                PARENT: str(os.getpid()),
+            }
+            try:
+                if not self._has("gh"):
+                    path = self.environ.get("PATH", "")
+                    more["PATH"] = f"{self._no_gh()}{os.pathsep}{path}"
+                job.process = subprocess.Popen(
+                    command,
+                    cwd=self.cwd,
+                    env=self._environment(more),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    start_new_session=True,  # a group of its own, to be stopped as one
+                )
+            except OSError as error:
+                job.state, job.why = FAILED, f"The program couldn't be started: {error}."
+                job.closed = True
+                self._write(job, finished=True)
+                raise MapError(job.why) from error
+            self._job = job
+        threading.Thread(
+            target=self._read, args=(job,), name=f"map-{job.slug}", daemon=True
+        ).start()
+        threading.Thread(
+            target=self._watch, args=(job,), name=f"map-cost-{job.slug}", daemon=True
+        ).start()
+        return job
+
+    def _no_gh(self) -> Path:
+        """A folder holding a `gh` that says no, for a machine without the command. The
+        prototype asks `gh` for the project's pull requests and can't be started without
+        one; told no, it makes the map without that layer."""
+        folder = self.folder / ".bin"
+        folder.mkdir(parents=True, exist_ok=True)
+        stand_in = folder / "gh"
+        stand_in.write_text(
+            "#!/bin/sh\n# Stands in for the GitHub command on a machine without it"
+            " (judge_ui/oversight.py).\nexit 1\n",
+            encoding="utf-8",
+        )
+        stand_in.chmod(0o755)
+        return folder
+
+    def stop(self, slug: str, why: str = STOPPED_HERE) -> bool:
+        """Stop the map being made, with every call it has going. The answers it has are
+        kept: making it again asks only for the rest."""
+        with self._lock:
+            job = self.of(slug)
+            if job is None or not job.running:
+                return False
+            job.state, job.why = STOPPED, why
+        self._write(job)
+        self._end(job)
+        return True
+
+    def _end(self, job: MapJob) -> None:
+        """Stop the program's whole group: itself, and each call to Claude Code it started."""
+        process = job.process
+        if process is None or process.poll() is not None:
+            return
+
+        def send(what: int) -> None:
+            with contextlib.suppress(OSError):
+                if hasattr(os, "killpg"):
+                    os.killpg(process.pid, what)
+                else:  # no groups here: the program alone
+                    process.send_signal(what)
+
+        send(signal.SIGTERM)
+
+        def make_sure() -> None:
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                send(getattr(signal, "SIGKILL", signal.SIGTERM))
+
+        threading.Thread(target=make_sure, daemon=True).start()
+
+    def _read(self, job: MapJob) -> None:
+        """Take down what the program prints until it ends, then record how it ended."""
+        process = job.process
+        assert process is not None and process.stdout is not None
+        try:
+            with (job.folder / SAID).open("a", encoding="utf-8") as kept:
+                kept.write(f"\n--- {job.record['started']}\n")
+                for line in process.stdout:
+                    line = line.rstrip("\n")
+                    with job.lock:
+                        job.lines.append(line)
+                    kept.write(line + "\n")
+                    kept.flush()
+                    if A_FAILED_CALL.match(line):
+                        job.failed += 1
+                    elif calls := TURN_CALLS.match(line):
+                        job.turn_calls = (int(calls.group(1)), int(calls.group(2)))
+        except (OSError, ValueError):
+            pass  # the folder went away, or the program's output was shut under it
+        code = process.wait()
+        self._count(job)
+        with self._lock:
+            if job.state == MAKING:
+                if code == 0 and (job.folder / "data.js").is_file():
+                    job.state = MADE
+                else:
+                    job.state = FAILED
+                    last = next((line.strip() for line in reversed(job.said) if line.strip()), "")
+                    job.why = (
+                        f"The prototype stopped with an error: {last.rstrip('.')}."
+                        if last
+                        else "The prototype stopped without making the map."
+                    )
+            if job.failed and self._hit_a_limit(job):
+                job.why = f"{job.why} {HIT_A_LIMIT}".strip()
+        self._write(job, finished=True)
+        job.closed = True
+
+    def _hit_a_limit(self, job: MapJob) -> bool:
+        """Whether a call that failed this time was refused for the login's usage limit:
+        Claude Code's own words for it are in what it printed, which the prototype keeps."""
+        since = job.started.timestamp() - 1
+        try:
+            kept = [
+                entry
+                for entry in job.folder.iterdir()
+                if entry.name.endswith(".raw.json") and entry.stat().st_mtime >= since
+            ]
+        except OSError:
+            return False
+        for path in sorted(kept, key=lambda entry: entry.stat().st_mtime, reverse=True)[:40]:
+            try:
+                if USAGE_LIMIT.search(path.read_text(encoding="utf-8", errors="replace")[:4000]):
+                    return True
+            except OSError:
+                continue
+        return False
+
+    def _watch(self, job: MapJob) -> None:
+        """While the map is being made, count what its answers have cost, and stop it when
+        that passes the limit."""
+        process = job.process
+        assert process is not None
+        while process.poll() is None:
+            time.sleep(self.every)
+            self._count(job)
+            if job.limit_usd is not None and job.spent > job.limit_usd and job.running:
+                self.stop(
+                    job.slug,
+                    f"It was stopped by the pages: its answers had come to ${job.spent:,.2f} at"
+                    f" list price, over the limit of ${job.limit_usd:,.2f}.",
+                )
+
+    def _count(self, job: MapJob) -> None:
+        """Take in the answers that have come back since the last look."""
+        for path in _answers(job.folder):
+            if path.name in job.before or path.name in job.costs:
+                continue
+            cost = cost_of(path)
+            if cost is not None:
+                with job.lock:
+                    job.costs[path.name] = cost
+
+    def _write(self, job: MapJob, finished: bool = False) -> None:
+        """Keep the map's record in its folder."""
+        record = job.record
+        record.update(state=job.state, why=job.why, failed=job.failed)
+        if finished:
+            answers, cost = tally(job.folder)
+            record.update(finished=_now(), answers=answers, cost_usd=round(cost, 4))
+        path = job.folder / RECORD
+        with self._writing, contextlib.suppress(OSError):  # no folder: nothing to keep it in
+            scratch = path.with_suffix(".json.part")
+            scratch.write_text(json.dumps(record, indent=1), encoding="utf-8")
+            scratch.replace(path)
