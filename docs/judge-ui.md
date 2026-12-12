@@ -216,7 +216,9 @@ straight to the model, without Docent, isn't built.
 **It is never one of the study's sessions.** A log is left out when the session it holds is in
 the study's release or the rating queue: a rater may be asked to label it, and mustn't find
 the judge's labels on it here. A log carries the agent's own ID for its session, which is what
-SWE-chat's session IDs are made of, with or without a day in front. The check needs the
+SWE-chat's session IDs are made of, with or without a day in front. Every ID in the log is
+checked: one that was resumed carries a few, and a log with more than 64 is left out, as
+it isn't one session's. The check needs the
 study's table of sessions, read with the `HF_TOKEN` in your `.env` the first time: without it
 nothing is brought in. If the rating queue comes to list a session later, it is treated as a
 queue session from then on.
