@@ -14,6 +14,9 @@ then open <http://127.0.0.1:8010/>. The page runs on your own machine, listens o
 uses the Docent key in your `.env`. It reads and writes the same run folders as the command
 ([judge-runner.md](judge-runner.md)): a run made by one shows in the other.
 
+The same pages make and show [the oversight map](#the-oversight-map), the PI's prototype of
+how much of a project's code its own sessions show somebody looked at.
+
 ## What you need
 
 The first page checks each of these and says how to get what is missing:
@@ -31,6 +34,9 @@ The first page checks each of these and says how to get what is missing:
 - Only for a judge reached through Claude Code: Claude Code installed and signed in on this
   machine. The first page says whether it is, and **Check Claude Code** asks it again. Such a
   judge needs no Docent key.
+- Only for the oversight map: Claude Code signed in, as above. It needs no Docent key and
+  none of the study's sessions. With the `gh` command signed in, it reads the project's pull
+  requests too.
 
 ## Starting a run
 
@@ -343,6 +349,79 @@ made-up repo laid out the same way.
 These sessions are kept apart from everything else, under `own-sessions/` in the data folder:
 each log as it came (`logs/`), its conversion, and the list (`own-sessions.json`). A run's
 `run.json` gives `own-sessions` as their release.
+
+## The oversight map
+
+The **Oversight map** page makes and shows the PI's prototype of that name
+([explore/README.md](../explore/README.md)): how much of a project's code somebody looked at,
+from that person's own sessions with a coding agent. The prototype lays the sessions over one
+snapshot of the code, asks a judge what each thing the human said did about each part an agent
+wrote, and writes three pages: a scorecard by feature area, a review queue of what nobody
+looked at, and the code with every line marked. Its judge isn't calibrated, and its labels are
+its own ([oversight-map-codebook.md](oversight-map-codebook.md)): they are not the study's
+measures, and no run's labels go into it.
+
+By hand that is a command with the checkout and an output folder, then a web server for the
+folder. The page does both, with the prototype's own file as it is:
+
+1. **Make a map.** Give the project's folder: a git checkout on this machine, which is only
+   read. The projects with Claude Code sessions here are offered to fill it in. The name is
+   the repository's unless you type one, and the sessions read are the ones Claude Code ran in
+   a folder whose name holds it, in either case (`~/.claude/projects`). The snapshot is
+   `origin/main` unless you give another branch, tag or commit. The judge is Haiku unless you
+   pick Sonnet.
+2. **Check what it would read.** The page says what it found: how Claude Code is signed in,
+   the snapshot's commit and how many code files it has, the sessions and the folders they are
+   in, and whether the project's pull requests and Codex threads are read too. No model is
+   asked by this, and nothing is sent. What keeps a map from being made is said here: no such
+   folder, not a checkout, no such snapshot, no sessions by that name, or Claude Code not
+   signed in.
+3. **Make the map.** Tick that the sessions are yours to send, and start it. The page shows
+   what the prototype says, how many answers have come back and what Claude Code says they
+   cost, with a **Stop** button. When it ends, its three pages open inside these pages, under
+   the same bar.
+
+What holds for a map made here:
+
+- **Where the sessions go.** Their text goes to Anthropic, through Claude Code, under the
+  login Claude Code has on this machine: what Anthropic keeps of it follows that login, as
+  for [a judge reached through Claude Code](#a-judge-reached-through-claude-code). Nothing
+  goes to Docent, and nothing is uploaded anywhere else. The prototype is started with what
+  such a judge is started with: none of this page's keys, no key that would be billed in
+  place of the login, and none of the account's connectors or memory.
+- **What it costs.** On a Claude plan it draws on the plan's usage. The prototype's notes
+  give about $6 at list price on Haiku for 11 sessions with about 660 human turns. A map
+  stops by itself when Claude Code's figure for its answers passes the pages' limit
+  (`--max-usd`, $50 unless given).
+- **Nothing is asked twice.** The prototype keeps each answer in the map's folder. Stopping
+  loses none of them, and making the map again asks only what has no answer: the sessions
+  that are new, and the calls that failed. Another judge's map is another folder.
+- **It stops with the pages.** The prototype runs as a program of its own. Stop, the limit
+  and the end of the pages each stop it together with every call it has going: a map is
+  never left asking a model with nobody there. While one is being made no other is started,
+  and no judge is asked through Claude Code.
+- **Where it is kept.** Under `oversight-maps/` in the data folder, a folder a map, named
+  for the project and the judge. It holds the sessions' text and the judge's answers, so it
+  stays out of git and on this machine: only the headline numbers are safe to pass on. A map
+  the prototype's own command wrote into that folder (`--out`) is listed too.
+- **Its pages are boxed in.** They are the prototype's own, with scripts of their own, and
+  they show the sessions' text. Their address holds a key made anew each time the pages
+  start, so a page of another site can't load them. Each runs as a site of its own
+  (`sandbox`), which can reach nothing of these pages, load nothing but the map's own files
+  and send nothing anywhere. That is also why the strip above a map's page stops marking
+  where you are once a link inside it is followed.
+
+This is for the app on your own machine: `create_app(..., maps=False)` leaves it out, and a
+hosted app isn't given it. It needs the prototype in the checkout (`explore/`) and Claude Code
+signed in. Two layers of the map need more, and are left out without it: the project's pull
+requests (how long each was open, and whether an AI reviewed it) need the `gh` command,
+signed in, and a GitHub remote; Codex threads need `zstd`. By hand the prototype doesn't run
+without `gh`: the page gives it one that says no.
+
+Not built: a map from sessions brought in through these pages (a file, or a public GitHub
+repo), which would need that project's code as well; and a map to show other people, made
+from SWE-chat sessions with their details scrambled. Whose sessions either may be made from
+is the PI's to decide (#31, #134).
 
 ## Who sees the judge's labels
 

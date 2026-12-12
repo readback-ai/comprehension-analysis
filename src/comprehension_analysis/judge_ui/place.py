@@ -7,7 +7,8 @@ app that hosts the pages gives `add_judge_routes` a place of its own, which says
 in and starts runs somewhere that can hold a key.
 
 Your own machine may also have Claude Code, signed in. A judge reached through it
-(`judge_claude_code`) is asked from here under that login, and Docent is sent nothing.
+(`judge_claude_code`) is asked from here under that login, and Docent is sent nothing. The
+oversight map (oversight.py) is made the same way, from this machine's own sessions.
 
 A place may also hold new sessions (pool.py): sessions outside the study's release, which a
 run can read like the calibration sessions; and sessions brought in from outside SWE-chat
@@ -42,6 +43,7 @@ from comprehension_analysis.judge_scoring import read_table
 from comprehension_analysis.judge_ui import pages
 from comprehension_analysis.judge_ui.github import GitHub
 from comprehension_analysis.judge_ui.local import LocalLogs
+from comprehension_analysis.judge_ui.oversight import Maps
 from comprehension_analysis.judge_ui.own import OwnSessions
 from comprehension_analysis.judge_ui.pool import Pool, readable, run_converter
 from comprehension_analysis.judge_ui.runs import Job, Jobs, calibration_ids, calibration_rows
@@ -195,6 +197,7 @@ class Place:
         github: GitHub | None = None,
         local: LocalLogs | None = None,
         claude_code: bool = False,
+        maps: Maps | None = None,
     ) -> None:
         self.settings = settings
         self.max_usd = max_usd
@@ -205,6 +208,7 @@ class Place:
         self.github = github  # where a public repo's sessions are pulled from; None: nowhere
         self.local = local  # this machine's own Claude Code logs, to find one by; None: not here
         self.claude_code = claude_code  # whether a judge is reached through Claude Code here
+        self.maps = maps  # where the oversight map is made and kept; None: not here
         self._token = token or secrets.token_urlsafe(16)
         self._viewer = local_viewer(all_sessions)
         self._login: tuple[float, Login] | None = None

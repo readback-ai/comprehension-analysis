@@ -1,0 +1,866 @@
+"""The oversight map made and read from the judge pages (docs/judge-ui.md). No model is asked:
+the prototype is a stand-in that does what a test tells it to, or the prototype itself with
+stand-ins for the `claude` and `gh` commands. The project, its sessions and the judge's
+answers are made up."""
+
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from test_judge_claude_code import StandIn
+from test_judge_direct import DIRECT
+from test_judge_own import LOG, _client, _upload
+from test_judge_runner import _full
+from test_judge_ui import IDS, KEY, TOKEN, _text
+
+from comprehension_analysis import judge_claude_code
+from comprehension_analysis.config import load_settings
+from comprehension_analysis.judge_claude_code import ALWAYS, Login
+from comprehension_analysis.judge_ui import oversight, runs
+from comprehension_analysis.judge_ui.local import LocalLogs
+from comprehension_analysis.judge_ui.oversight import (
+    BY_HAND,
+    CODE,
+    CUT_OFF,
+    FAILED,
+    MADE,
+    MAKING,
+    PAGES,
+    RECORD,
+    SCRIPT,
+    SERVED,
+    STOPPED,
+    MapError,
+    Maps,
+    Wanted,
+    is_answer,
+    slug_of,
+)
+
+SIGNED_IN = Login("9.9.9", "claude.ai")
+KEY_OF_THE_MAPS = "the-maps-own-key"  # in the address of a map's pages
+SESSION = "aaaaaaaa-1111-4222-8333-444444444444"  # the made-up session's own ID
+V1 = '''"""Sums and means."""
+
+
+def total(xs):
+    # add them up
+    return sum(xs)
+
+
+def mean(xs):
+    return total(xs) / len(xs)
+'''
+FINAL = V1.replace("return sum(xs)", "return sum(x for x in xs)")
+
+# A stand-in for the prototype. It does what `plan.json` beside it says, keeps what it was
+# started with in `asked.json`, and writes what the prototype writes: an answer a file, then
+# `data.js` and the pages.
+PROTOTYPE = """\
+import argparse, json, os, sys, time
+from pathlib import Path
+
+here = Path(__file__).resolve().parent
+plan = json.loads((here / "plan.json").read_text())
+parser = argparse.ArgumentParser()
+for option in ("--repo", "--ref", "--name", "--sessions", "--out"):
+    parser.add_argument(option)
+args = parser.parse_args()
+out = Path(args.out)
+(here / "asked.json").write_text(json.dumps({"args": vars(args), "env": dict(os.environ)}))
+print("sessions 1 session files 1 in the snapshot 1", flush=True)
+print("turn calls to make: 4 of 6", flush=True)
+for number in range(plan.get("answers", 3)):
+    answer = {"told": [], "evidence": [], "_meta": {"cost_usd": plan.get("cost", 0.01)}}
+    (out / f"aaaaaaaa.turn.{number}.{plan.get('tag', 'a')}.json").write_text(json.dumps(answer))
+for line in plan.get("says", []):
+    print(line, flush=True)
+(out / "aaaaaaaa.turn.9.a.raw.json").write_text(plan.get("raw", "{}"))
+time.sleep(plan.get("sleep", 0))
+if plan.get("fails"):
+    print(plan["fails"], file=sys.stderr)
+    raise SystemExit(1)
+(out / "data.js").write_text("window.PROJECT = {\\"name\\": \\"%s\\"};\\n" % args.name)
+for name in ("scorecard.html", "queue.html", "reader.html"):
+    (out / name).write_text("<!doctype html><title>%s</title><script src=data.js></script>" % name)
+(out / "lib.js").write_text("// helpers\\n")
+print("page", out / "project_map.html")
+"""
+
+# A stand-in for the GitHub command: signed in, with no pull requests.
+GH = """\
+import sys
+args = sys.argv[1:]
+if args[:2] == ["auth", "status"]:
+    raise SystemExit(0)
+if args[:2] == ["pr", "list"]:
+    print("[]")
+raise SystemExit(0)
+"""
+
+
+@pytest.fixture
+def settings(tmp_path, monkeypatch):
+    """A data folder with the calibration sessions converted, and a Docent key that no test
+    here has a use for."""
+    from test_judge_readings import _rows
+
+    data = tmp_path / "data"
+    messages = data / "intermediate" / "messages"
+    messages.mkdir(parents=True)
+    for session_id in IDS:
+        _full(_rows()).to_parquet(messages / f"{session_id}.parquet", index=False)
+    sample = tmp_path / "pilot_sample.csv"
+    sample.write_text("session_id,role\n" + "".join(f"{sid},calibration\n" for sid in IDS))
+    monkeypatch.setattr(runs, "PILOT_SAMPLE", sample)
+    monkeypatch.setattr(runs, "QUEUE", tmp_path / "rating_queue.csv")  # not seeded here
+    environ = {"CA_DATA_DIR": str(data), "DOCENT_API_KEY": KEY, "HF_TOKEN": "a-hub-token"}
+    return load_settings(env_file=tmp_path / "no.env", environ=environ)
+
+
+def _git(folder: Path, *args: str) -> str:
+    command = ["git", "-C", str(folder), "-c", "user.name=T", "-c", "user.email=t@example.com"]
+    return subprocess.run([*command, *args], capture_output=True, text=True, check=True).stdout
+
+
+def _command(folder: Path, name: str, source: str) -> Path:
+    """A stand-in command, as a program in `folder`."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_text(f"#!{sys.executable}\n{source}", encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+def _entry(kind: str, second: int, content: object, **more) -> dict:
+    message = {"role": kind, "content": content}
+    if kind == "assistant":
+        message = {"id": f"msg_{second}", "model": "claude-opus-4-6", "type": "message", **message}
+    return {
+        "sessionId": SESSION,
+        "version": "2.1.0",
+        "cwd": "/work/tidebot",
+        "gitBranch": "main",
+        "userType": "external",
+        "isSidechain": False,
+        "type": kind,
+        "timestamp": f"2026-03-01T10:00:{second:02d}.000Z",
+        "uuid": f"{kind[0]}-{second}",
+        "message": message,
+        **more,
+    }
+
+
+def _session_log() -> bytes:
+    """A made-up session that writes a code file, is asked about it, and changes it."""
+    path = "/work/tidebot/src/calc.py"
+    write = {"type": "tool_use", "id": "toolu_1", "name": "Write"}
+    edit = {"type": "tool_use", "id": "toolu_2", "name": "Edit"}
+    change = {"file_path": path, "old_string": "    return sum(xs)"}
+    entries = [
+        _entry("user", 1, "build calc with a total that sums and a mean"),
+        _entry("assistant", 2, [{"type": "text", "text": "I'll write it."}]),
+        _entry("assistant", 3, [{**write, "input": {"file_path": path, "content": V1}}]),
+        _entry("user", 4, [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}]),
+        _entry("assistant", 5, [{"type": "text", "text": "Done: total and mean."}]),
+        _entry("user", 6, "why does total sum that way? a generator will break it"),
+        _entry(
+            "assistant",
+            7,
+            [{**edit, "input": {**change, "new_string": "    return sum(x for x in xs)"}}],
+        ),
+        _entry("user", 8, [{"type": "tool_result", "tool_use_id": "toolu_2", "content": "ok"}]),
+        _entry("assistant", 9, [{"type": "text", "text": "Fixed: it takes any iterable now."}]),
+        _entry("user", 10, "ok, I ran it on the table and the mean matches"),
+    ]
+    return "".join(json.dumps(entry) + "\n" for entry in entries).encode()
+
+
+class Project:
+    """A made-up project on a made-up machine: a git checkout, the folder Claude Code keeps
+    its sessions in, the commands a map needs, and the prototype's stand-in."""
+
+    def __init__(self, tmp_path: Path, settings, **plan) -> None:
+        self.home = tmp_path / "home"
+        self.repo = self.home / "code" / "tidebot"
+        (self.repo / "src").mkdir(parents=True)
+        _git(self.repo, "init", "-q", "-b", "main")
+        (self.repo / "src" / "calc.py").write_text(FINAL)
+        (self.repo / "src" / "notes.md").write_text("not code\n")
+        (self.repo / "run.sh").write_text("#!/bin/sh\npython -m src.calc\n")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "calc")
+        self.projects = self.home / ".claude" / "projects"
+        self.logs = self.projects / "-work-tidebot"
+        self.logs.mkdir(parents=True)
+        (self.logs / f"{SESSION}.jsonl").write_bytes(_session_log())
+        other = self.projects / "-work-Tidebot-tools"  # the same project, in another folder
+        other.mkdir()
+        (other / "bbbbbbbb-1111-4222-8333-444444444444.jsonl").write_bytes(LOG)
+        elsewhere = self.projects / "-work-garden"  # another project: not read
+        elsewhere.mkdir()
+        (elsewhere / "cccccccc-1111-4222-8333-444444444444.jsonl").write_bytes(LOG)
+        self.bin = tmp_path / "bin"
+        _command(self.bin, "gh", GH)
+        self.script = tmp_path / "prototype" / "project_map.py"
+        self.script.parent.mkdir()
+        self.script.write_text(PROTOTYPE)
+        self.plan(**plan)
+        self.environ = {
+            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            "HOME": str(self.home),
+            "CA_DATA_DIR": str(settings.data_dir),
+            "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
+            # None of these may reach the program, or Claude Code under it.
+            "ANTHROPIC_API_KEY": "a-key-that-would-be-billed",
+            "DOCENT_API_KEY": KEY,
+            "HF_TOKEN": "a-hub-token",
+        }
+        self.settings = settings
+
+    def plan(self, **plan) -> None:
+        (self.script.parent / "plan.json").write_text(json.dumps(plan))
+
+    @property
+    def asked(self) -> dict:
+        return json.loads((self.script.parent / "asked.json").read_text())
+
+    def maps(self, **more) -> Maps:
+        given = {
+            "script": self.script,
+            "projects": self.projects,
+            "home": self.home,
+            "environ": self.environ,
+            "every": 0.05,
+            "key": KEY_OF_THE_MAPS,
+            **more,
+        }
+        return Maps(self.settings, **given)
+
+    def form(self, **fields) -> dict:
+        asked = {"repo": "~/code/tidebot", "name": "", "ref": "main", "model": "haiku"}
+        return {"token": TOKEN, **asked, "codex": "on", **fields}
+
+
+@pytest.fixture
+def claude(tmp_path, monkeypatch) -> StandIn:
+    """The stand-in for Claude Code, signed in with a plan, where the pages look for it."""
+    command = StandIn(tmp_path / "bin")
+    monkeypatch.setattr(judge_claude_code, "COMMAND", str(command.path))
+    return command
+
+
+def _pages(project: Project, **more):
+    """The pages on the made-up machine: the app's client and its maps."""
+    maps = more.pop("maps", None) or project.maps()
+    local = LocalLogs(root=project.projects, home=project.home)
+    client, jobs, _ = _client(project.settings, claude_code=True, maps=maps, local=local, **more)
+    return client, maps, jobs
+
+
+def _ended(maps: Maps, slug: str, seconds: float = 30.0) -> str:
+    """Wait for the map being made to end, and return how it ended."""
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        state, job = maps.made(slug).state, maps.of(slug)
+        if state != MAKING and maps.made(slug).finished and (job is None or job.closed):
+            return state
+        time.sleep(0.05)
+    raise AssertionError("the map was still being made")
+
+
+def _made(client, project: Project, maps: Maps, **fields) -> str:
+    """Start a map from the form with its box ticked, wait for it, and return its name."""
+    sent = client.post("/maps", data={**project.form(**fields), "mine": "on"})
+    assert sent.status_code == 303, _text(sent)
+    slug = sent.headers["location"].rsplit("/", 1)[1]
+    _ended(maps, slug)
+    return slug
+
+
+# The page, and what a map would read
+
+
+def test_the_page_offers_the_form_and_the_projects_found_here(settings, tmp_path, claude):
+    project = Project(tmp_path, settings)
+    client, _, _ = _pages(project)
+    # The bar and the first page lead to it.
+    home = _text(client.get("/"))
+    assert '<a href="/maps">Oversight map</a>' in home
+    assert '<a class=plain href="/maps">Oversight map</a>' in home
+
+    page = _text(client.get("/maps"))
+
+    assert "No map has been made on this machine yet." in page
+    assert "It is the PI's prototype" in page and "a rough picture, not a measurement" in page
+    assert 'action="/maps/check"' in page and "Nothing is asked or sent by this." in page
+    # The folder can be filled in from the projects with sessions here, by where they ran.
+    assert '<a href="/maps?repo=%2Fwork%2Ftidebot#make" title="/work/tidebot">tidebot</a>' in page
+    assert 'value="origin/main"' in page and 'value="haiku" checked> Haiku' in page
+    filled = _text(client.get("/maps", params={"repo": "~/code/tidebot", "model": "sonnet"}))
+    assert 'name=repo value="~/code/tidebot"' in filled and 'value="sonnet" checked' in filled
+    # Looking at the page started nothing.
+    assert not (project.script.parent / "asked.json").exists()
+
+
+def test_a_look_says_what_a_map_would_read_and_asks_nothing(settings, tmp_path, claude):
+    project = Project(tmp_path, settings)
+    client, maps, _ = _pages(project, max_usd=20)
+    maps.limit_usd = 20
+
+    looked = client.post("/maps/check", data=project.form())
+
+    page = _text(looked)
+    assert looked.status_code == 200
+    assert "Claude Code 9.9.9 is signed in with a Claude plan." in page
+    assert "The project: tidebot, in ~/code/tidebot." in page
+    # Of the three files in the snapshot, two are of the kinds the map reads.
+    commit = _git(project.repo, "log", "-1", "--format=%h %ad", "--date=short").strip()
+    assert f"The snapshot: main ({commit}), with 2 code files." in page
+    # The sessions are the ones of the folders whose name holds the project's, in either case.
+    assert "2 sessions in ~/.claude/projects" in page
+    assert "-work-Tidebot-tools (1), -work-tidebot (1)." in page and "garden" not in page
+    # What is left out is said with why: the made-up checkout has no remote, and the made-up
+    # machine no Codex threads.
+    assert "No pull requests are read: the checkout has no GitHub remote called origin." in page
+    assert "Codex threads are left out. <span class=note>This machine has none.</span>" in page
+    # What starting it does is said before the button, with a box to tick.
+    assert "The sessions' text goes to Anthropic under the login above." in page
+    assert "On a Claude plan this draws on the plan's usage" in page
+    assert "passes $20.00." in page
+    assert "<input type=checkbox name=mine required> These sessions are mine to send" in page
+    assert '<input type=hidden name=repo value="~/code/tidebot">' in page
+    # Nothing was started, and nothing was kept.
+    assert not (project.script.parent / "asked.json").exists() and not maps.folder.exists()
+    assert not claude.asked
+
+
+def test_a_look_says_which_layers_a_map_is_made_with(settings, tmp_path, claude):
+    project = Project(tmp_path, settings)
+    client, maps, _ = _pages(project)
+    wanted = Wanted(repo=str(project.repo), ref="main")
+    # A checkout of a GitHub repo, on a machine with Codex threads and the command to read them.
+    _git(project.repo, "remote", "add", "origin", "https://github.com/a-dev/tidebot.git")
+    (project.home / ".codex").mkdir()
+    (project.home / ".codex" / "state_5.sqlite").write_bytes(b"")
+    maps._has = lambda command: True
+
+    page = _text(client.post("/maps/check", data=project.form()))
+
+    assert "The project's pull requests are read too." in page
+    assert "The project's Codex threads are read too, where there are any." in page
+    found = maps.look(wanted, SIGNED_IN)
+    assert (found.name, found.codex, found.no_pull_requests) == ("tidebot", True, "")
+    # The prototype is told to read them.
+    assert _made(client, project, maps) == "tidebot-haiku"
+    assert project.asked["env"]["MAP_CODEX"] == "1"
+
+    # Without the command that reads Codex threads, or with the box unticked, they are left out.
+    maps._has = lambda command: command != "zstd"
+    assert maps.look(wanted, SIGNED_IN).no_codex == oversight.NO_ZSTD
+    unticked = _text(client.post("/maps/check", data=project.form(codex="")))
+    assert "Codex threads are left out. <span class=note>As the form says.</span>" in unticked
+    # With the GitHub command signed out the map can still be made, without that layer.
+    _command(project.bin, "gh", "raise SystemExit(1)\n")
+    found = maps.look(wanted, SIGNED_IN)
+    assert found.ready and found.no_pull_requests == oversight.GH_SIGNED_OUT
+    page = _text(client.post("/maps/check", data=project.form()))
+    assert "No pull requests are read: the GitHub command isn't signed in (gh auth login)." in page
+    assert "how long each pull request was open, and whether an AI reviewed it" in page
+    # On a machine without the command the same holds: the prototype, which can't be started
+    # without one, is given a `gh` that says no.
+    maps._has = lambda command: command not in ("gh", "zstd")
+    page = _text(client.post("/maps/check", data=project.form()))
+    assert "No pull requests are read: the GitHub command (gh) isn't on this machine." in page
+    assert _made(client, project, maps) == "tidebot-haiku"
+    first = project.asked["env"]["PATH"].split(os.pathsep)[0]
+    assert first == str(maps.folder / ".bin")
+    assert subprocess.run([f"{first}/gh", "pr", "list"], capture_output=True).returncode == 1
+    assert [made.slug for made in maps.listed()] == ["tidebot-haiku"]  # the folder is no map
+
+
+def test_what_keeps_a_map_from_being_made_is_said(settings, tmp_path, claude):
+    project = Project(tmp_path, settings)
+    client, maps, _ = _pages(project)
+
+    def refused(**fields) -> str:
+        looked = client.post("/maps/check", data=project.form(**fields))
+        assert looked.status_code == 409
+        page = _text(looked)
+        assert "A map can't be made yet." in page and "Make the map" not in page
+        return page
+
+    assert "Type the folder the project is in." in refused(repo="")
+    assert "Give the project's folder in full, from / or from ~." in refused(repo="code/tidebot")
+    assert "There is no folder ~/code/nowhere on this machine." in refused(repo="~/code/nowhere")
+    assert "~/code isn't a git checkout." in refused(repo="~/code")
+    # A snapshot the checkout doesn't have, with the ones it has.
+    assert "The checkout has no snapshot called origin/main. It has main, HEAD." in refused(
+        ref="origin/main"
+    )
+    assert "The snapshot is a branch, a tag or a commit, by its name." in refused(ref="--all")
+    # A name no folder of sessions goes by.
+    page = refused(name="seedbank")
+    assert "No Claude Code session of a project called seedbank is on this machine" in page
+    assert "That judge isn't one the map can ask." in refused(model="opus")
+    # A snapshot with nothing the map reads.
+    _git(project.repo, "checkout", "-q", "--orphan", "docs")
+    _git(project.repo, "rm", "-rfq", ".")
+    (project.repo / "README.md").write_text("words\n")
+    _git(project.repo, "add", "-A")
+    _git(project.repo, "commit", "-q", "-m", "docs")
+    assert "The snapshot docs has no file of the kinds the map reads" in refused(ref="docs")
+    # Claude Code signed out.
+    claude.plan(signed_in="none")
+    assert "Claude Code isn't signed in on this machine." in refused()
+    # None of it started anything, and a start is refused for the same reasons.
+    sent = client.post("/maps", data={**project.form(), "mine": "on"})
+    assert sent.status_code == 409 and "Nothing was started." in _text(sent)
+    assert not (project.script.parent / "asked.json").exists() and not maps.listed()
+
+
+def test_a_name_finds_its_folders_in_either_case_and_a_map_has_a_folder_of_its_own(settings):
+    maps = Maps(settings, projects=Path("/h/.claude/projects"), home=Path("/h"))
+    assert maps.pattern("my_Proj 2") == (
+        "/h/.claude/projects/*[mM][yY]-[pP][rR][oO][jJ]-2*/[0-9a-f]*-*.jsonl"
+    )
+    # Another judge's answers are kept apart: the prototype doesn't ask again what it has.
+    assert slug_of("My Proj_2", "haiku") == "my-proj-2-haiku"
+    assert slug_of("My Proj_2", "sonnet") == "my-proj-2-sonnet" and slug_of("--", "haiku") == (
+        "project-haiku"
+    )
+    assert maps.short("/h/code/x") == "~/code/x" and maps.short("/elsewhere") == "/elsewhere"
+    kept = ["aaaa.parts.F1.json", "aaaa.claims.json", "aaaa.turn.12.b.json", "areas.json"]
+    assert all(is_answer(name) for name in kept)
+    others = ["aaaa.turn.12.b.raw.json", RECORD, "data.js", "parts_prompt.md", "areas.raw.json"]
+    assert not any(is_answer(name) for name in others)
+
+
+# Making one
+
+
+def test_a_map_is_made_by_the_prototype_and_its_pages_are_read_here(settings, tmp_path, claude):
+    project = Project(tmp_path, settings, answers=3, cost=0.25)
+    client, maps, _ = _pages(project)
+
+    slug = _made(client, project, maps)
+
+    assert slug == "tidebot-haiku" and maps.made(slug).state == MADE
+    # The prototype was started as its own command is, on what the look found.
+    asked = project.asked
+    assert asked["args"] == {
+        "repo": str(project.repo),
+        "ref": "main",
+        "name": "tidebot",
+        "sessions": f"{project.projects}/*[tT][iI][dD][eE][bB][oO][tT]*/[0-9a-f]*-*.jsonl",
+        "out": str(settings.data_dir / "oversight-maps" / slug),
+    }
+    env = asked["env"]
+    assert (env["MAP_MODEL"], env["MAP_CODEX"]) == ("haiku", "0")
+    assert env["JUDGE_PAGES_PID"] == str(os.getpid()) and env["HOME"] == str(project.home)
+    # It runs with what a judge reached through Claude Code runs with: no key of the page's,
+    # no key that would be billed in place of the login, and none of the account's extras.
+    assert all(env[name] == value for name, value in ALWAYS.items())
+    assert not {"ANTHROPIC_API_KEY", "DOCENT_API_KEY", "HF_TOKEN"} & set(env)
+    assert "CLAUDE_CODE_MAX_OUTPUT_TOKENS" not in env
+    # What the pages keep of it, in its own folder.
+    record = json.loads((maps.folder / slug / RECORD).read_text())
+    assert (record["name"], record["repo"], record["ref"]) == ("tidebot", "~/code/tidebot", "main")
+    assert (record["state"], record["logs"], record["answers"]) == (MADE, 2, 3)
+    assert record["cost_usd"] == 0.75 and record["finished"] >= record["started"]
+
+    # Its own page: how it stands, the way to its three pages, and what the prototype said.
+    page = _text(client.get(f"/maps/{slug}"))
+    assert "<h1>Oversight map of tidebot</h1>" in page and ">Made</span>" in page
+    assert f'<a class=go href="/maps/{slug}/scorecard">Open the scorecard</a>' in page
+    assert f'<a class=plain href="/maps/{slug}/queue">Review queue</a>' in page
+    assert "<b>$0.75</b><span>at list price, for every answer</span>" in page
+    assert (
+        "<b>2</b><span>sessions read</span>" in page and "<b>3</b><span>answers kept</span>" in page
+    )
+    assert "turn calls to make: 4 of 6" in page
+    assert "Do the feature areas look sensible for your project?" in page
+    assert f"oversight-maps/{slug}." in page
+    assert "only the headline numbers are safe to pass on" in page
+    # The list has it, with the way to each page.
+    listed = _text(client.get("/maps"))
+    assert f'<a href="/maps/{slug}">tidebot</a>' in listed and ">$0.75</td>" in listed
+    assert f'<a href="/maps/{slug}/reader">Code reader</a>' in listed
+
+    # Each of the three pages is the prototype's own, in a frame under the pages' bar. The
+    # frame is boxed in, and its address holds the key of the maps.
+    files = f"/maps/{slug}/files/{KEY_OF_THE_MAPS}"
+    for name, words in PAGES.items():
+        frame = _text(client.get(f"/maps/{slug}/{name}"))
+        assert f'<iframe class=map sandbox="allow-scripts" src="{files}/{name}.html"' in frame
+        assert f'<a href="/maps/{slug}/{name}" aria-current=page>{words}</a>' in frame
+        assert 'class="judge-pages framed"' in frame and "Oversight map of <b>tidebot</b>" in frame
+    for name, kind in SERVED.items():
+        served = client.get(f"{files}/{name}")
+        assert served.status_code == 200 and served.headers["content-type"] == kind
+        assert served.headers["cache-control"] == "no-store"
+    assert client.get(f"{files}/data.js").text.startswith("window.PROJECT")
+
+    # Made again, it goes on in the same folder: what was answered is there already.
+    project.plan(answers=5, cost=0.25)
+    again = _text(client.post("/maps/check", data=project.form()))
+    assert "A map of tidebot by this judge is here already" in again
+    assert _made(client, project, maps) == slug
+    record = json.loads((maps.folder / slug / RECORD).read_text())
+    assert record["answers"] == 5 and record["cost_usd"] == 1.25
+    assert maps.of(slug).answers == 2  # the ones that came back this time
+
+
+def test_a_map_isnt_started_without_the_box_ticked_or_the_pages_token(settings, tmp_path, claude):
+    project = Project(tmp_path, settings)
+    client, maps, _ = _pages(project)
+
+    unticked = client.post("/maps", data=project.form())
+
+    assert unticked.status_code == 409
+    page = _text(unticked)
+    assert "Nothing was started. Tick that these sessions are yours to send" in page
+    assert 'name=repo value="~/code/tidebot"' in page  # the form is as it was filled in
+    for address in ("/maps", "/maps/check", "/maps/tidebot-haiku/stop"):
+        fields = {**project.form(), "mine": "on", "token": "another"}
+        assert client.post(address, data=fields).status_code == 403
+    assert not (project.script.parent / "asked.json").exists() and not maps.listed()
+
+
+def test_a_map_being_made_shows_how_far_it_is_and_can_be_stopped(settings, tmp_path, claude):
+    project = Project(tmp_path, settings, answers=4, cost=0.5, sleep=60)
+    client, maps, _ = _pages(project)
+    sent = client.post("/maps", data={**project.form(), "mine": "on"})
+    slug = sent.headers["location"].rsplit("/", 1)[1]
+    job = maps.of(slug)
+    until = time.monotonic() + 30
+    while job.answers < 4 and time.monotonic() < until:
+        time.sleep(0.05)
+
+    status = client.get(f"/maps/{slug}/status").json()
+    assert status["running"] and status["lines"][-1] == "turn calls to make: 4 of 6"
+    assert status["count"] == (
+        "4 answers so far, $2.00 at list price by Claude Code's figure. 4 of the 4 questions"
+        " about what the human said are answered."
+    )
+    page = _text(client.get(f"/maps/{slug}"))
+    assert "<b>Being made.</b>" in page and f'action="/maps/{slug}/stop"' in page
+    assert "Stopping keeps the answers it has." in page and "Open the scorecard" not in page
+    # While it is made no other is started, and no judge is asked through Claude Code.
+    second = client.post("/maps", data={**project.form(), "mine": "on"})
+    assert second.status_code == 409 and "A map is being made" in _text(second)
+    assert _upload(client, LOG).json()["numbers"] == [1]
+    run = client.post("/runs", data={"token": TOKEN, **DIRECT, "own": "1", "mine": "on"})
+    assert run.status_code == 409 and "an oversight map is being made" in _text(run)
+
+    stopped = client.post(f"/maps/{slug}/stop", data={"token": TOKEN})
+
+    assert stopped.status_code == 303 and _ended(maps, slug) == STOPPED
+    assert job.process.wait(timeout=10) != 0
+    page = _text(client.get(f"/maps/{slug}"))
+    assert ">Stopped</span>" in page and "It was stopped from this page." in page
+    # The answers it had are kept, and it can be made again from its page.
+    assert len([path for path in (maps.folder / slug).iterdir() if is_answer(path.name)]) == 4
+    assert "Check what it would read now" in page and maps.current is None
+    assert not client.get(f"/maps/{slug}/status").json()["running"]
+
+
+def test_a_map_stops_by_itself_when_its_answers_pass_the_limit(settings, tmp_path, claude):
+    project = Project(tmp_path, settings, answers=6, cost=0.5, sleep=60)
+    client, maps, _ = _pages(project, maps=project.maps(limit_usd=2.0))
+
+    slug = _made(client, project, maps)
+
+    made = maps.made(slug)
+    assert made.state == STOPPED and made.cost_usd > 2.0
+    assert made.why.startswith("It was stopped by the pages: its answers had come to $")
+    assert made.why.endswith(" at list price, over the limit of $2.00.")
+    assert "over the limit of $2.00." in _text(client.get(f"/maps/{slug}"))
+
+
+def test_a_map_that_fails_says_why_and_what_failed(settings, tmp_path, claude):
+    says = ["FAILED turn aaaaaaaa 3 a ValueError substring not found", "FAILED parts aaaaaaaa F1 x"]
+    limit = json.dumps({"is_error": True, "result": "You've hit your session limit · resets 3pm"})
+    project = Project(tmp_path, settings, says=says, raw=limit, fails="KeyError: 'result'")
+    client, maps, _ = _pages(project)
+
+    slug = _made(client, project, maps)
+
+    made = maps.made(slug)
+    assert (made.state, made.failed, made.ready) == (FAILED, 2, False)
+    assert made.why == (
+        "The prototype stopped with an error: KeyError: 'result'. Claude Code said the login"
+        " had reached a usage limit, so calls failed. Its message says when the limit resets:"
+        " making the map again then asks only for what is missing."
+    )
+    page = _text(client.get(f"/maps/{slug}"))
+    assert ">Failed</span>" in page and "KeyError: 'result'" in page
+    assert "2 calls to the judge failed the last time" in page
+    assert "Open the scorecard" not in page
+    assert client.get(f"/maps/{slug}/scorecard").status_code == 404
+    assert client.get(f"/maps/{slug}/files/{KEY_OF_THE_MAPS}/data.js").status_code == 404
+    # What it said is read from its folder by pages started later.
+    later, _, _ = _pages(project)
+    assert "FAILED turn aaaaaaaa 3 a ValueError" in _text(later.get(f"/maps/{slug}"))
+
+
+def test_a_run_in_progress_keeps_a_map_from_being_started(settings, tmp_path, claude):
+    project = Project(tmp_path, settings)
+    client, maps, jobs = _pages(project)
+    jobs._job = runs.Job("a-run", tmp_path / "a-run")  # a run that hasn't ended
+
+    sent = client.post("/maps", data={**project.form(), "mine": "on"})
+
+    assert sent.status_code == 409 and "A run is in progress" in _text(sent)
+    assert not maps.listed()
+
+
+# Reading one
+
+
+def test_a_maps_pages_are_boxed_in_and_given_to_these_pages_alone(settings, tmp_path, claude):
+    project = Project(tmp_path, settings)
+    client, maps, _ = _pages(project)
+    slug = _made(client, project, maps)
+    files = f"/maps/{slug}/files/{KEY_OF_THE_MAPS}"
+
+    # A map's page runs as a site of its own, which can't reach these pages or the token of
+    # their forms. It loads its own files and nothing else, and sends nothing anywhere.
+    served = client.get(f"{files}/scorecard.html")
+    policy = served.headers["content-security-policy"]
+    assert policy.startswith("sandbox allow-scripts; default-src 'none';")
+    assert "allow-same-origin" not in policy and "connect-src" not in policy
+    assert "script-src 'unsafe-inline' http://testserver;" in policy
+    assert policy.endswith("form-action 'none'; frame-ancestors http://testserver")
+    assert served.headers["referrer-policy"] == "no-referrer"
+    assert served.headers["x-content-type-options"] == "nosniff"
+    assert TOKEN not in served.text and TOKEN not in _text(client.get(f"/maps/{slug}/scorecard"))
+    # Without the key in its address nothing is given: a page of another site can't know it.
+    assert maps.key == KEY_OF_THE_MAPS != TOKEN
+    first, second = project.maps(key=None).key, project.maps(key=None).key
+    assert first != second and len(first) >= 20  # made anew each time the pages start
+    for address in (
+        f"/maps/{slug}/files/data.js",
+        f"/maps/{slug}/files/another-key/data.js",
+        f"/maps/{slug}/files/{TOKEN}/data.js",
+        f"/maps/{slug}/files//data.js",
+    ):
+        assert client.get(address).status_code == 404
+    # Only the prototype's five files are served, and only from a map's own folder.
+    folder = maps.folder / slug
+    for name in (RECORD, "judge-pages.log", "aaaaaaaa.turn.0.a.json"):
+        assert (folder / name).is_file()
+        assert client.get(f"{files}/{name}").status_code == 404
+    assert client.get(f"{files}/project_map.html").status_code == 404
+    assert client.get(f"{files}/..%2F{slug}%2Fdata.js").status_code == 404
+    assert (
+        client.get(f"/maps/..%2F..%2Fintermediate/files/{KEY_OF_THE_MAPS}/data.js").status_code
+        == 404
+    )
+    assert client.get("/maps/no-such-map").status_code == 404
+    assert client.get(f"/maps/{slug}/settings").status_code == 404
+    with pytest.raises(MapError):
+        maps.file("../" + slug, "data.js")
+    # A file that leads out of the folder isn't followed.
+    secret = tmp_path / "secret.js"
+    secret.write_text("window.SECRET = 1;")
+    (folder / "lib.js").unlink()
+    (folder / "lib.js").symlink_to(secret)
+    assert client.get(f"{files}/lib.js").status_code == 404
+
+
+def test_a_map_the_prototypes_own_command_wrote_is_listed_and_one_cut_off_says_so(
+    settings, tmp_path, claude
+):
+    project = Project(tmp_path, settings)
+    client, maps, _ = _pages(project)
+    by_hand = maps.folder / "by-hand"
+    by_hand.mkdir(parents=True)
+    for name in SERVED:
+        (by_hand / name).write_text("made by the command")
+    (maps.folder / "half").mkdir()  # no pages and no record: not a map
+    (maps.folder / "Not A Map").mkdir()
+    cut = maps.folder / "cut-haiku"
+    cut.mkdir()
+    record = {"name": "cut", "state": MAKING, "started": "2026-12-01T10:00:00+00:00"}
+    (cut / RECORD).write_text(json.dumps(record))
+
+    assert [(made.slug, made.state, made.ready) for made in maps.listed()] == [
+        ("by-hand", BY_HAND, True),
+        ("cut-haiku", CUT_OFF, False),
+    ]
+    listed = _text(client.get("/maps"))
+    assert "Made by its own command" in listed and '<a href="/maps/by-hand/scorecard">' in listed
+    assert client.get("/maps/by-hand/reader").status_code == 200
+    assert "Open the scorecard" in _text(client.get("/maps/by-hand"))
+    page = _text(client.get("/maps/cut-haiku"))
+    assert ">Cut off</span>" in page
+    assert "The pages were stopped while it was being made, and it stopped with them." in page
+
+
+def test_the_pages_without_the_oversight_map(settings, tmp_path, claude):
+    project = Project(tmp_path, settings)
+    for without in ({"maps": False}, {"claude_code": False}):
+        local = LocalLogs(root=project.projects, home=project.home)
+        client, _, _ = _client(settings, **{"claude_code": True, "local": local, **without})
+        assert "Oversight map" not in _text(client.get("/"))
+        assert client.get("/maps").status_code == 404
+        assert client.post("/maps/check", data=project.form()).status_code == 404
+    # A checkout without the prototype says so in place of the form.
+    client, maps, _ = _pages(project, maps=project.maps(script=tmp_path / "none.py"))
+    page = _text(client.get("/maps"))
+    assert "The oversight map's prototype isn't in this checkout" in page
+    assert 'action="/maps/check"' not in page
+    with pytest.raises(MapError):
+        maps.start(maps.look(Wanted(repo=str(project.repo), ref="main"), SIGNED_IN))
+
+
+# The program
+
+
+def _gone(pid: int) -> bool:
+    """Whether a process has ended: also one that nothing has collected yet."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    state = Path(f"/proc/{pid}/stat")
+    return state.exists() and state.read_text().rsplit(")", 1)[-1].split()[0] == "Z"
+
+
+def test_the_program_stops_with_the_pages(tmp_path):
+    """When what started it goes away without stopping it, the program stops itself, and
+    the call it had going with it."""
+    script, mark = tmp_path / "long.py", tmp_path / "started"
+    script.write_text(
+        "import subprocess, sys, time\n"
+        "call = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+        f"open({str(mark)!r}, 'w').write(str(call.pid))\n"
+        "time.sleep(120)\n"
+    )
+    # The pages' part: start the program as they do, then go away once it is under way.
+    pages = (
+        "import os, subprocess, sys, time\n"
+        "env = {**os.environ, 'JUDGE_PAGES_PID': str(os.getpid())}\n"
+        "command = [sys.executable, '-m', 'comprehension_analysis.judge_ui.oversight_child']\n"
+        f"command.append({str(script)!r})\n"
+        "program = subprocess.Popen(command, env=env, start_new_session=True)\n"
+        f"while not os.path.exists({str(mark)!r}) or not open({str(mark)!r}).read():\n"
+        "    time.sleep(0.05)\n"
+        "print(program.pid)\n"
+    )
+    started = subprocess.run(
+        [sys.executable, "-c", pages], capture_output=True, text=True, timeout=60, check=True
+    )
+    program, call = int(started.stdout), int(mark.read_text())
+
+    until = time.monotonic() + 30
+    while time.monotonic() < until and not (_gone(program) and _gone(call)):
+        time.sleep(0.1)
+    assert _gone(program) and _gone(call)
+
+    # Started for pages that are already gone, it doesn't begin.
+    mark.unlink()
+    env = {**os.environ, "JUDGE_PAGES_PID": str(os.getpid() + 1)}  # not the one starting it
+    command = [sys.executable, "-m", "comprehension_analysis.judge_ui.oversight_child"]
+    late = subprocess.Popen([*command, str(script)], env=env, start_new_session=True)
+    assert late.wait(timeout=30) != 0 and not mark.exists()
+
+
+def test_the_pages_keep_to_the_prototypes_own_names():
+    """What the pages take from the prototype, held to the prototype's own files: a change
+    there shows here."""
+    source = SCRIPT.read_text()
+    kinds = re.search(r"^CODE_EXT = (\(.*\))$", source, re.M).group(1)
+    assert tuple(json.loads(kinds.replace("(", "[").replace(")", "]"))) == CODE
+    for option in ("--repo", "--ref", "--name", "--sessions", "--out"):
+        assert f'ap.add_argument("{option}"' in source
+    assert 'os.environ.get("MAP_MODEL", "haiku")' in source
+    assert 'os.environ.get("MAP_CODEX", "1")' in source
+    assert 'print("turn calls to make:", ' in source and oversight.TURN_CALLS.match(
+        "turn calls to make: 12 of 40"
+    )
+    for kind in ("parts", "claims", "turn", "areas"):
+        assert f'print("FAILED {kind}"' in source
+        assert oversight.A_FAILED_CALL.match(f"FAILED {kind} aaaaaaaa x")
+    assert '(OUT / "data.js").write_text(' in source
+    pages = {path.name for path in (SCRIPT.parent / "pages").iterdir()}
+    assert pages == set(SERVED) - {"data.js"}
+    # The pages load their own files and nothing else, and keep nothing in the browser: all
+    # that the box they are served in lets them do.
+    for path in (SCRIPT.parent / "pages").iterdir():
+        text = path.read_text()
+        assert "http://" not in text and "https://" not in text, path.name
+        asks_more = r"localStorage|sessionStorage|document\.cookie|\bfetch\(|XMLHttpRequest|<form\b"
+        assert not re.search(asks_more, text), path.name
+    assert {f"{name}.html" for name in PAGES} == {name for name in SERVED if name.endswith("html")}
+
+
+def test_the_prototype_itself_makes_a_map_the_pages_serve(settings, tmp_path, claude):
+    """The whole way with the prototype's own file. Claude Code is the stand-in, answering each
+    of the prototype's four questions with a made-up answer in the shape it asks for."""
+    project = Project(tmp_path, settings)
+
+    def said(answer: dict) -> str:
+        """An answer as `claude -p --output-format json` prints one."""
+        return json.dumps({"result": json.dumps(answer), "total_cost_usd": 0.01, "usage": {}})
+
+    part = {"what": "sums the values and takes their mean", "lines": [[1, 9]], "role": "behaviour"}
+    saw = {"id": "S1.F1.1", "kind": "questioned", "basis": "own_reading", "why": "asked why"}
+    claude.plan(
+        answers=[
+            {"when": "<human_turn>", "raw": said({"told": ["S1.F1.1"], "evidence": [saw]})},
+            {"when": "<code>", "raw": said({"kind": "core_logic", "parts": [part]})},
+            {"when": "[A ", "raw": said({"claims": []})},
+        ],
+        **{
+            "else": {"raw": said({"areas": [{"name": "Sums", "about": "x", "parts": ["S1.F1.1"]}]})}
+        },
+    )
+    # Only the session that wrote code in the project is read.
+    (project.projects / "-work-Tidebot-tools").rename(project.projects / "-work-other")
+    maps = project.maps(script=SCRIPT, cwd=tmp_path)
+    client, maps, _ = _pages(project, maps=maps)
+
+    slug = _made(client, project, maps)
+
+    made = maps.made(slug)
+    assert made.state == MADE, (made.why, maps.said(slug)[-12:])
+    assert (made.logs, made.failed, made.ready) == (1, 0, True)
+    # One answer on the file's parts, two on each thing the human said and on the session's
+    # end, and one on the areas: each through Claude Code, with none of the page's keys.
+    assert made.answers == 10 and made.cost_usd == pytest.approx(0.10)
+    calls = [asked for asked in claude.asked if "--system-prompt-file" in asked["args"]]
+    assert len(calls) == 10 and {
+        call["args"][call["args"].index("--model") + 1] for call in calls
+    } == {"haiku"}
+    assert all(call["cwd"] == str(maps.folder / slug) for call in calls)
+    assert not any(
+        {"DOCENT_API_KEY", "HF_TOKEN", "ANTHROPIC_API_KEY"} & set(c["env"]) for c in calls
+    )
+    assert all(call["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false" for call in calls)
+    # What the prototype wrote is what the pages serve.
+    files = f"/maps/{slug}/files/{KEY_OF_THE_MAPS}"
+    data = client.get(f"{files}/data.js").text
+    assert data.startswith("window.PROJECT = ") and '"name": "tidebot"' in data
+    assert "sums the values and takes their mean" in data and "src/calc.py" in data
+    assert "Inspected by you" in client.get(f"{files}/lib.js").text
+    assert "<title>" in client.get(f"{files}/scorecard.html").text
+    page = _text(client.get(f"/maps/{slug}"))
+    assert "inspected by the human" in page and "Open the scorecard" in page
+
+    # Made again, on a machine without the GitHub command: nothing is asked twice, and the
+    # prototype makes the map with the `gh` it is given, which says no.
+    maps._has = lambda command: command != "gh"
+    assert _made(client, project, maps) == slug
+    made = maps.made(slug)
+    assert made.state == MADE, (made.why, maps.said(slug)[-12:])
+    assert (made.answers, maps.of(slug).answers) == (10, 0)
+    assert len([asked for asked in claude.asked if "--system-prompt-file" in asked["args"]]) == 10
+    assert "turn calls to make: 0 of 8" in maps.said(slug)
