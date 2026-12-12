@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import contextlib
 import glob
+import hashlib
 import json
 import os
 import re
@@ -76,6 +77,7 @@ REF = re.compile(r"^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,200}$")  # a commi
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,80}$")
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,100}$")
 LINES = 400  # of what the prototype printed, kept for the page
+CUT_OFF_ANSWER = ".cut-off"  # added to the name of an answer that can't be read
 # What the program is given of this process's environment beside what Claude Code gets: how
 # the GitHub command is signed in, and where this project's data and code are.
 ALSO_PASSED_ON = (
@@ -177,6 +179,7 @@ class Look:
     name: str = ""
     commit: str = ""  # the snapshot's commit: its short hash and its day
     code_files: int = 0
+    project: str = ""  # which project it is, whatever folder it is checked out in
     pattern: str = ""  # the glob of the session logs, as the prototype is given it
     folders: tuple[Folder, ...] = ()
     codex: bool = False  # whether Codex threads are read
@@ -251,11 +254,29 @@ class MapJob:
             return sum(1 for name in self.costs if ".turn." in name)
 
 
-def slug_of(name: str, model: str) -> str:
-    """A map's folder: the project and the judge. Another judge's answers are another map's,
-    since the prototype keeps what was answered and doesn't ask it again."""
-    plain = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:60].strip("-")
-    return f"{plain or 'project'}-{model}"
+def key_of(name: str) -> str:
+    """What of a project's name decides the sessions a map reads: its letters and digits,
+    in lower case, with a dash for anything else. It is what `Maps.pattern` looks for, so two
+    names with one key read the same sessions."""
+    return "".join(c.lower() if c.isascii() and c.isalnum() else "-" for c in name)
+
+
+def mark_of(name: str, project: str) -> str:
+    """A short mark of which project a map is of: its name's key, whole, and the project's
+    own identity (`Maps._identity`). Two projects whose names read alike, or are the same,
+    don't get one folder between them."""
+    return hashlib.sha256(f"{key_of(name)}\n{project}".encode()).hexdigest()[:8]
+
+
+def slug_of(name: str, model: str, mark: str = "") -> str:
+    """A map's folder: the project's name as far as it reads well, the judge, and the mark of
+    which project it is. Another judge's answers are another map's, and so are another
+    project's: the prototype keeps what was answered, the grouping into areas too, and
+    doesn't ask it again. Without a mark it is the folder as it was first named."""
+    plain = re.sub(r"-+", "-", key_of(name)).strip("-")
+    if not mark:
+        return f"{plain[:60].strip('-') or 'project'}-{model}"
+    return f"{plain[:48].strip('-') or 'project'}-{model}-{mark}"
 
 
 def is_answer(name: str) -> bool:
@@ -314,6 +335,7 @@ class Maps:
         cwd: Path | None = None,
         every: float = 2.0,
         key: str | None = None,
+        grace: float = 5.0,
     ) -> None:
         self.settings = settings
         self.script = script or SCRIPT
@@ -324,6 +346,7 @@ class Maps:
         self.python = python or sys.executable
         self.cwd = cwd  # where the program runs; None: where the pages do
         self.every = every  # seconds between looks at what a map being made has cost
+        self.grace = grace  # seconds a stopped program's calls have to end by themselves
         # What a map's pages are asked for by, in their address: another site's page, which
         # can't know it, can't load them. It isn't the token the pages' forms carry.
         self.key = key or secrets.token_urlsafe(16)
@@ -488,14 +511,7 @@ class Maps:
         """The glob of the sessions of a project called `name`: the logs in every folder of
         the projects folder whose name holds it, in either case. Claude Code names a folder
         for the path its session ran in, with a dash for what isn't a letter or a digit."""
-        held = "".join(
-            f"[{c.lower()}{c.upper()}]"
-            if c.isascii() and c.isalpha()
-            else c
-            if c.isascii() and c.isdigit()
-            else "-"
-            for c in name
-        )
+        held = "".join(f"[{c}{c.upper()}]" if c.isalpha() else c for c in key_of(name))
         return f"{glob.escape(str(self.projects))}/*{held}*/[0-9a-f]*-*.jsonl"
 
     def look(self, wanted: Wanted, login: Login | None) -> Look:
@@ -532,9 +548,11 @@ class Maps:
                 " in the name box."
             )
             return replace(found, repo=str(repo), problems=tuple(problems))
-        slug = slug_of(name, wanted.model)
-        found = replace(found, repo=str(repo), name=name, slug=slug)
+        found = replace(found, repo=str(repo), name=name)
         commit, files = self._snapshot(git, wanted.ref, problems)
+        project = self._identity(git, wanted.ref, repo, remote) if commit else ""
+        slug = self._slug(name, wanted.model, project, repo)
+        found = replace(found, project=project, slug=slug)
         pattern = self.pattern(name)
         folders = self._folders(pattern)
         if not folders:
@@ -616,6 +634,33 @@ class Maps:
             problems.append(f"The snapshot {ref} has no file of the kinds the map reads ({kinds}).")
         return commit, files
 
+    def _identity(self, git: list[str], ref: str, repo: Path, remote: str) -> str:
+        """Which project the checkout is of, the same from every clone and working tree of
+        it: the commit its snapshot's history starts from. A clone cut short has no such
+        commit, and goes by where it was cloned from, or failing that by its folder."""
+        if self._run([*git, "rev-parse", "--is-shallow-repository"])[1] != "true":
+            first = self._run([*git, "rev-list", "--max-parents=0", ref], seconds=120)[1].split()
+            if first:
+                return f"starts at {min(first)}"
+        where = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", remote)  # however it is reached,
+        where = re.sub(r"^[^/:@]*@", "", where)  # and whoever by
+        where = re.sub(r"\.git$", "", where).replace(":", "/").lower()
+        return f"cloned from {where}" if where else f"in {repo}"
+
+    def _slug(self, name: str, model: str, project: str, repo: Path) -> str:
+        """The map's folder. A map made before folders carried the project's mark keeps the
+        folder it has, when its record says it is of this checkout and this name: its
+        answers aren't left behind."""
+        first = self.folder / slug_of(name, model)
+        try:
+            record = json.loads((first / RECORD).read_text(encoding="utf-8"))
+            same = record.get("repo") == self.short(repo)
+            if same and key_of(str(record.get("name") or "")) == key_of(name):
+                return first.name
+        except (OSError, ValueError, AttributeError):
+            pass
+        return slug_of(name, model, mark_of(name, project))
+
     def _folders(self, pattern: str) -> list[Folder]:
         """The folders whose logs the pattern takes in, with how many and how large."""
         found: dict[str, list[int]] = {}
@@ -651,6 +696,7 @@ class Maps:
                 "name": look.name,
                 "name_typed": look.wanted.name.strip(),
                 "repo": self.short(look.repo),
+                "project": look.project,
                 "ref": look.wanted.ref,
                 "model": look.wanted.model,
                 "codex": look.codex,
@@ -662,6 +708,7 @@ class Maps:
                 "why": "",
                 "failed": 0,
             }
+            cut_off = self._set_aside(folder)
             job = MapJob(
                 slug=look.slug,
                 folder=folder,
@@ -670,6 +717,12 @@ class Maps:
                 started=started,
                 limit_usd=self.limit_usd,
             )
+            if cut_off:
+                files = "1 answer was" if cut_off == 1 else f"{cut_off:,} answers were"
+                job.lines.append(
+                    f"(the pages: {files} cut off while being written, and set aside to be"
+                    " asked again)"
+                )
             self._write(job)
             command = [
                 self.python,
@@ -739,6 +792,18 @@ class Maps:
         stand_in.chmod(0o755)
         return folder
 
+    @staticmethod
+    def _set_aside(folder: Path) -> int:
+        """Rename the answers in a map's folder that can't be read, and say how many. An
+        answer is cut off when the program is stopped, or the machine is, while it is being
+        written. The prototype doesn't ask again what it has a file for, and would fail on
+        that file each time it is run: set aside, the question is asked again."""
+        cut_off = [path for path in _answers(folder) if cost_of(path) is None]
+        for path in cut_off:
+            with contextlib.suppress(OSError):
+                path.replace(path.with_name(path.name + CUT_OFF_ANSWER))
+        return len(cut_off)
+
     def stop(self, slug: str, why: str = STOPPED_HERE) -> bool:
         """Stop the map being made, with every call it has going. The answers it has are
         kept: making it again asks only for the rest."""
@@ -752,27 +817,40 @@ class Maps:
         return True
 
     def _end(self, job: MapJob) -> None:
-        """Stop the program's whole group: itself, and each call to Claude Code it started."""
+        """Stop the program's whole group: itself, and each call to Claude Code it started.
+        They are asked to stop, and what is left of the group after `grace` seconds is
+        killed. The program itself goes at once when asked, so it is the group that is
+        watched: a call that doesn't heed the asking isn't left to run on."""
         process = job.process
-        if process is None or process.poll() is not None:
+        if process is None:
+            return
+        group = process.pid  # the program leads a group of its own (start_new_session)
+
+        def send(what: int) -> bool:
+            """Signal the group. False when nothing is left of it."""
+            try:
+                if hasattr(os, "killpg"):
+                    os.killpg(group, what)
+                elif process.poll() is not None:  # no groups here: the program alone
+                    return False
+                elif what:
+                    process.send_signal(what)
+            except OSError:  # nothing left of it, or nothing of ours
+                return False
+            return True
+
+        if not send(signal.SIGTERM):
             return
 
-        def send(what: int) -> None:
-            with contextlib.suppress(OSError):
-                if hasattr(os, "killpg"):
-                    os.killpg(process.pid, what)
-                else:  # no groups here: the program alone
-                    process.send_signal(what)
-
-        send(signal.SIGTERM)
-
         def make_sure() -> None:
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                send(getattr(signal, "SIGKILL", signal.SIGTERM))
+            until = time.monotonic() + self.grace
+            while send(0):  # asks nothing of the group: only whether it is there
+                if time.monotonic() >= until:
+                    send(getattr(signal, "SIGKILL", signal.SIGTERM))
+                    return
+                time.sleep(0.1)
 
-        threading.Thread(target=make_sure, daemon=True).start()
+        threading.Thread(target=make_sure, name=f"map-stop-{job.slug}", daemon=True).start()
 
     def _read(self, job: MapJob) -> None:
         """Take down what the program prints until it ends, then record how it ended."""

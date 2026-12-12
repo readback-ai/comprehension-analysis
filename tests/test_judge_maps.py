@@ -40,6 +40,8 @@ from comprehension_analysis.judge_ui.oversight import (
     Maps,
     Wanted,
     is_answer,
+    key_of,
+    mark_of,
     slug_of,
 )
 
@@ -81,6 +83,10 @@ for number in range(plan.get("answers", 3)):
     (out / f"aaaaaaaa.turn.{number}.{plan.get('tag', 'a')}.json").write_text(json.dumps(answer))
 for line in plan.get("says", []):
     print(line, flush=True)
+if plan.get("stubborn"):  # a call that doesn't heed being asked to stop
+    import subprocess
+    call = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)"
+    (here / "stubborn.pid").write_text(str(subprocess.Popen([sys.executable, "-c", call]).pid))
 (out / "aaaaaaaa.turn.9.a.raw.json").write_text(plan.get("raw", "{}"))
 time.sleep(plan.get("sleep", 0))
 if plan.get("fails"):
@@ -228,6 +234,12 @@ class Project:
         (self.script.parent / "plan.json").write_text(json.dumps(plan))
 
     @property
+    def slug(self) -> str:
+        """Its map's folder: its name, the judge, and the mark of which project it is."""
+        first = _git(self.repo, "rev-list", "--max-parents=0", "main").strip()
+        return slug_of("tidebot", "haiku", mark_of("tidebot", f"starts at {first}"))
+
+    @property
     def asked(self) -> dict:
         return json.loads((self.script.parent / "asked.json").read_text())
 
@@ -358,7 +370,7 @@ def test_a_look_says_which_layers_a_map_is_made_with(settings, tmp_path, claude)
     found = maps.look(wanted, SIGNED_IN)
     assert (found.name, found.codex, found.no_pull_requests) == ("tidebot", True, "")
     # The prototype is told to read them.
-    assert _made(client, project, maps) == "tidebot-haiku"
+    assert _made(client, project, maps) == project.slug
     assert project.asked["env"]["MAP_CODEX"] == "1"
 
     # Without the command that reads Codex threads, or with the box unticked, they are left out.
@@ -378,11 +390,11 @@ def test_a_look_says_which_layers_a_map_is_made_with(settings, tmp_path, claude)
     maps._has = lambda command: command not in ("gh", "zstd")
     page = _text(client.post("/maps/check", data=project.form()))
     assert "No pull requests are read: the GitHub command (gh) isn't on this machine." in page
-    assert _made(client, project, maps) == "tidebot-haiku"
+    assert _made(client, project, maps) == project.slug
     first = project.asked["env"]["PATH"].split(os.pathsep)[0]
     assert first == str(maps.folder / ".bin")
     assert subprocess.run([f"{first}/gh", "pr", "list"], capture_output=True).returncode == 1
-    assert [made.slug for made in maps.listed()] == ["tidebot-haiku"]  # the folder is no map
+    assert [made.slug for made in maps.listed()] == [project.slug]  # the folder is no map
 
 
 def test_what_keeps_a_map_from_being_made_is_said(settings, tmp_path, claude):
@@ -430,16 +442,100 @@ def test_a_name_finds_its_folders_in_either_case_and_a_map_has_a_folder_of_its_o
     assert maps.pattern("my_Proj 2") == (
         "/h/.claude/projects/*[mM][yY]-[pP][rR][oO][jJ]-2*/[0-9a-f]*-*.jsonl"
     )
-    # Another judge's answers are kept apart: the prototype doesn't ask again what it has.
+    assert key_of("my_Proj 2") == key_of("My-proj.2") == "my-proj-2"
+    # A map's folder: the name as far as it reads well, the judge, and a mark of which
+    # project it is. Another judge's answers are kept apart, as the prototype doesn't ask
+    # again what it has.
+    mark = mark_of("My Proj_2", "starts at 1f")
+    assert slug_of("My Proj_2", "haiku", mark) == f"my-proj-2-haiku-{mark}" and len(mark) == 8
+    assert slug_of("My Proj_2", "sonnet", mark) == f"my-proj-2-sonnet-{mark}"
+    assert slug_of("--", "haiku", mark) == f"project-haiku-{mark}"
+    # Names that read the same sessions are one map's. Names that only look alike once they
+    # are cut to length are not, and neither are two projects of one name.
+    assert mark_of("My Proj_2", "starts at 1f") == mark_of("my-proj 2", "starts at 1f")
+    long = "a" * 70
+    assert slug_of(long + "x", "haiku", "m") == slug_of(long + "y", "haiku", "m")
+    assert mark_of(long + "x", "starts at 1f") != mark_of(long + "y", "starts at 1f")
+    assert mark_of("tidebot", "starts at 1f") != mark_of("tidebot", "starts at 2e")
+    assert oversight.SLUG.match(slug_of(long + " " + long, "sonnet", mark))
+    # The folder as it was first named, which a map made then keeps.
     assert slug_of("My Proj_2", "haiku") == "my-proj-2-haiku"
-    assert slug_of("My Proj_2", "sonnet") == "my-proj-2-sonnet" and slug_of("--", "haiku") == (
-        "project-haiku"
-    )
     assert maps.short("/h/code/x") == "~/code/x" and maps.short("/elsewhere") == "/elsewhere"
     kept = ["aaaa.parts.F1.json", "aaaa.claims.json", "aaaa.turn.12.b.json", "areas.json"]
     assert all(is_answer(name) for name in kept)
     others = ["aaaa.turn.12.b.raw.json", RECORD, "data.js", "parts_prompt.md", "areas.raw.json"]
     assert not any(is_answer(name) for name in others)
+
+
+def test_two_projects_dont_share_a_maps_folder_and_one_project_has_one(settings, tmp_path, claude):
+    project = Project(tmp_path, settings)
+    client, maps, _ = _pages(project)
+    first = _made(client, project, maps)
+    (maps.folder / first / "areas.json").write_text('{"areas": ["of the first project"]}')
+
+    # Another project of the same name, in another folder: its sessions go by the same name,
+    # so it would have had the first one's folder, its answers and its grouping into areas.
+    other = project.home / "elsewhere" / "tidebot"
+    other.mkdir(parents=True)
+    _git(other, "init", "-q", "-b", "main")
+    (other / "main.py").write_text("print('another project')\n")
+    _git(other, "add", "-A")
+    _git(other, "commit", "-q", "-m", "another project")
+    second = _made(client, project, maps, repo="~/elsewhere/tidebot")
+
+    assert second != first and re.fullmatch(r"tidebot-haiku-[0-9a-f]{8}", second)
+    assert {made.slug for made in maps.listed()} == {first, second}
+    kept = json.loads((maps.folder / first / RECORD).read_text())
+    assert (
+        kept["repo"] == "~/code/tidebot"
+        and "first project" in (maps.folder / first / "areas.json").read_text()
+    )
+    assert not (maps.folder / second / "areas.json").exists()
+    # The list tells the two apart by the folder each is of.
+    listed = _text(client.get("/maps"))
+    assert "<br><span class=note>~/code/tidebot</span>" in listed
+    assert "<br><span class=note>~/elsewhere/tidebot</span>" in listed
+    page = _text(client.get(f"/maps/{second}"))
+    assert "Of ~/elsewhere/tidebot. Snapshot main, judge Haiku." in page
+    assert json.loads((maps.folder / second / RECORD).read_text())["repo"] == "~/elsewhere/tidebot"
+
+    # The same project from another clone of it, or by a name that reads the same sessions,
+    # is the same map: what was answered isn't asked again.
+    clone = project.home / "clones" / "tidebot-2"
+    clone.parent.mkdir()
+    subprocess.run(["git", "clone", "-q", str(project.repo), str(clone)], check=True)
+    wanted = Wanted(repo=str(clone), name="tidebot", ref="main")
+    assert maps.look(wanted, SIGNED_IN).slug == first
+    assert maps.look(
+        Wanted(repo=str(project.repo), name="Tidebot", ref="main"), SIGNED_IN
+    ).slug == (first)
+    assert "A map of tidebot by this judge is here already" in _text(
+        client.post("/maps/check", data=project.form(repo="~/clones/tidebot-2", name="tidebot"))
+    )
+    # A clone cut short doesn't have the commit the history starts from: it goes by where it
+    # was cloned from.
+    short = project.home / "clones" / "short"
+    source = f"file://{project.repo}"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", source, str(short)], check=True)
+    found = maps.look(Wanted(repo=str(short), name="tidebot", ref="main"), SIGNED_IN)
+    assert found.project == f"cloned from {str(project.repo).lower()}" and found.slug != first
+
+
+def test_a_map_made_before_folders_had_the_mark_keeps_its_folder(settings, tmp_path, claude):
+    project = Project(tmp_path, settings)
+    client, maps, _ = _pages(project)
+    old = maps.folder / "tidebot-haiku"
+    old.mkdir(parents=True)
+    record = {"name": "tidebot", "repo": "~/code/tidebot", "ref": "main", "model": "haiku"}
+    (old / RECORD).write_text(json.dumps({**record, "state": MADE}))
+    (old / "aaaaaaaa.turn.0.a.json").write_text('{"_meta": {"cost_usd": 0.5}}')
+
+    # Made again from the same checkout, by the same name, it goes on where its answers are.
+    assert _made(client, project, maps) == "tidebot-haiku"
+    assert maps.of("tidebot-haiku").before == {"aaaaaaaa.turn.0.a.json"}
+    # Another checkout's map by that folder name isn't taken for this one's.
+    (old / RECORD).write_text(json.dumps({**record, "repo": "~/elsewhere/tidebot"}))
+    assert maps.look(Wanted(repo=str(project.repo), ref="main"), SIGNED_IN).slug == project.slug
 
 
 # Making one
@@ -451,7 +547,8 @@ def test_a_map_is_made_by_the_prototype_and_its_pages_are_read_here(settings, tm
 
     slug = _made(client, project, maps)
 
-    assert slug == "tidebot-haiku" and maps.made(slug).state == MADE
+    assert slug == project.slug and maps.made(slug).state == MADE
+    assert re.fullmatch(r"tidebot-haiku-[0-9a-f]{8}", slug)
     # The prototype was started as its own command is, on what the look found.
     asked = project.asked
     assert asked["args"] == {
@@ -571,6 +668,54 @@ def test_a_map_being_made_shows_how_far_it_is_and_can_be_stopped(settings, tmp_p
     assert not client.get(f"/maps/{slug}/status").json()["running"]
 
 
+def test_stopping_a_map_ends_a_call_that_doesnt_heed_being_asked(settings, tmp_path, claude):
+    """The program itself goes at once when asked to stop. A call of its own that doesn't is
+    killed once the time it is given has passed, and not left to run on."""
+    project = Project(tmp_path, settings, sleep=60, stubborn=True)
+    client, maps, _ = _pages(project, maps=project.maps(grace=0.5))
+    sent = client.post("/maps", data={**project.form(), "mine": "on"})
+    slug = sent.headers["location"].rsplit("/", 1)[1]
+    mark = project.script.parent / "stubborn.pid"
+    until = time.monotonic() + 30
+    while not (mark.exists() and mark.read_text()) and time.monotonic() < until:
+        time.sleep(0.05)
+    call = int(mark.read_text())
+    assert not _gone(call)
+
+    assert client.post(f"/maps/{slug}/stop", data={"token": TOKEN}).status_code == 303
+
+    assert _ended(maps, slug) == STOPPED
+    # Asked, it is still there; it is gone once it has been killed.
+    until = time.monotonic() + 15
+    while not _gone(call) and time.monotonic() < until:
+        time.sleep(0.05)
+    assert _gone(call)
+
+
+def test_answers_cut_off_while_written_are_set_aside_and_asked_again(settings, tmp_path, claude):
+    project = Project(tmp_path, settings, answers=2)
+    client, maps, _ = _pages(project)
+    slug = _made(client, project, maps)
+    folder = maps.folder / slug
+    # As a stop, or the machine going down, leaves a file that was being written. The
+    # prototype doesn't ask again what it has a file for, and fails on one it can't read.
+    (folder / "aaaaaaaa.parts.F1.json").write_text("")
+    (folder / "aaaaaaaa.turn.1.a.json").write_text('{"told": [], "evid')
+
+    assert _made(client, project, maps) == slug
+
+    assert (folder / "aaaaaaaa.parts.F1.json.cut-off").exists()
+    assert not (folder / "aaaaaaaa.parts.F1.json").exists()
+    assert (folder / "aaaaaaaa.turn.1.a.json.cut-off").read_text() == '{"told": [], "evid'
+    # The one the stand-in writes anew counts as an answer of this time: it wasn't one before.
+    job = maps.of(slug)
+    assert job.before == {"aaaaaaaa.turn.0.a.json"} and job.answers == 1
+    assert job.said[0] == (
+        "(the pages: 2 answers were cut off while being written, and set aside to be asked again)"
+    )
+    assert "set aside to be asked again" in _text(client.get(f"/maps/{slug}"))
+
+
 def test_a_map_stops_by_itself_when_its_answers_pass_the_limit(settings, tmp_path, claude):
     project = Project(tmp_path, settings, answers=6, cost=0.5, sleep=60)
     client, maps, _ = _pages(project, maps=project.maps(limit_usd=2.0))
@@ -619,6 +764,41 @@ def test_a_run_in_progress_keeps_a_map_from_being_started(settings, tmp_path, cl
 
     assert sent.status_code == 409 and "A run is in progress" in _text(sent)
     assert not maps.listed()
+
+
+def test_a_run_and_a_map_are_let_in_one_at_a_time(settings, tmp_path, claude, monkeypatch):
+    """Whether the other is going is looked at where the start is made, and not before the
+    checks that take a while: a form sent while those are made doesn't get through beside it."""
+    project = Project(tmp_path, settings, sleep=60)
+    client, maps, jobs = _pages(project)
+    look = maps.look
+
+    def look_while_a_run_gets_in(wanted, login):
+        found = look(wanted, login)
+        jobs._job = runs.Job("a-run", tmp_path / "a-run")
+        return found
+
+    maps.look = look_while_a_run_gets_in
+    sent = client.post("/maps", data={**project.form(), "mine": "on"})
+    assert sent.status_code == 409 and "A run is in progress" in _text(sent)
+    assert not maps.listed()
+
+    # The other way round: a map gets in while a run's login is being checked.
+    maps.look, jobs._job = look, None
+    assert _upload(client, LOG).json()["numbers"] == [1]
+    login = judge_claude_code.login
+
+    def login_while_a_map_gets_in(*args, **kwargs):
+        if maps.current is None:
+            maps.start(look(Wanted(repo=str(project.repo), ref="main"), SIGNED_IN))
+        return login(*args, **kwargs)
+
+    monkeypatch.setattr(judge_claude_code, "login", login_while_a_map_gets_in)
+    run = client.post("/runs", data={"token": TOKEN, **DIRECT, "own": "1", "mine": "on"})
+    assert run.status_code == 409 and "an oversight map is being made" in _text(run)
+    assert jobs.current is None and maps.current is not None
+    maps.stop(maps.current.slug)
+    _ended(maps, project.slug)
 
 
 # Reading one
@@ -735,12 +915,14 @@ def _gone(pid: int) -> bool:
 
 
 def test_the_program_stops_with_the_pages(tmp_path):
-    """When what started it goes away without stopping it, the program stops itself, and
-    the call it had going with it."""
+    """When what started it goes away without stopping it, the program ends itself, and the
+    call it had going with it: also one that wouldn't heed being asked to stop."""
     script, mark = tmp_path / "long.py", tmp_path / "started"
     script.write_text(
         "import subprocess, sys, time\n"
-        "call = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+        "deaf = 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN);'\n"
+        "deaf += ' time.sleep(120)'\n"
+        "call = subprocess.Popen([sys.executable, '-c', deaf])\n"
         f"open({str(mark)!r}, 'w').write(str(call.pid))\n"
         "time.sleep(120)\n"
     )
@@ -864,3 +1046,14 @@ def test_the_prototype_itself_makes_a_map_the_pages_serve(settings, tmp_path, cl
     assert (made.answers, maps.of(slug).answers) == (10, 0)
     assert len([asked for asked in claude.asked if "--system-prompt-file" in asked["args"]]) == 10
     assert "turn calls to make: 0 of 8" in maps.said(slug)
+
+    # With an answer cut off while it was written, the prototype by itself would fail on that
+    # file every time. Set aside by the pages, that one question is asked again.
+    cut = sorted((maps.folder / slug).glob("aaaaaaaa.turn.*.a.json"))[0]
+    cut.write_text("")
+    assert _made(client, project, maps) == slug
+    made = maps.made(slug)
+    assert made.state == MADE, (made.why, maps.said(slug)[-12:])
+    assert (made.answers, maps.of(slug).answers) == (10, 1)
+    assert len([asked for asked in claude.asked if "--system-prompt-file" in asked["args"]]) == 11
+    assert json.loads(cut.read_text())["evidence"] and cut.with_name(cut.name + ".cut-off").exists()

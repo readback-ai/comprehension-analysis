@@ -450,8 +450,10 @@ def test_a_session_the_rating_queue_comes_to_list_is_a_queue_session(
 
 
 def test_a_log_converted_by_an_older_converter_is_converted_again(settings):
-    own = _own(settings)
+    client, _, own = _client(settings)
     own.add([Log(LOG, UPLOADED, "x.jsonl")], may_send=True)
+    again = "<button class=plain name=do value=convert>Convert the listed sessions again"
+    assert again not in _text(client.get("/sessions"))  # nothing on the list needs it
     entry = own.entry(1)
     path = own.messages / f"{entry.session_id}.parquet"
     rows = pd.read_parquet(path)
@@ -459,10 +461,20 @@ def test_a_log_converted_by_an_older_converter_is_converted_again(settings):
     rows.loc[rows["kind"] == "local_command", ["kind", "is_human_turn"]] = ["slash_command", True]
     rows.to_parquet(path, index=False)
     assert own.ready() == {1: "converted by an older converter"}
+    # A run can't read it as it is, and the list has the way to mend that: bringing the same
+    # file in again wouldn't, as the session is on the list already.
+    page = _text(client.get("/sessions"))
+    assert "(converted by an older converter)" in page and again in page
+    assert "already Uploaded session 1" in _upload(client, LOG, send="on").json()["what"]
+    assert own.ready() == {1: "converted by an older converter"}
 
+    done = client.post("/sessions/own", data={"token": TOKEN, "do": "convert"})
+
+    page = _text(done)
+    assert done.status_code == 200 and "<b>Converted 1 sessions.</b>" in page
+    assert own.ready() == {1: ""} and again not in page
+    assert "(converted by an older converter)" not in page
     assert own.convert_again() == (True, "Converted 1 sessions.")
-
-    assert own.ready() == {1: ""}
     # One that can no longer be converted keeps what it had.
     (own.logs / f"{entry.session_id}.jsonl").write_bytes(b"not a log any more\n")
     ok, said = own.convert_again()

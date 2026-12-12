@@ -95,6 +95,7 @@ from comprehension_analysis.judge_ui.pool import (
     DRAWN,
     MOST_DRAWN,
     MOST_NAMED,
+    NEEDS_CONVERTING,
     NEW_RELEASE,
     Added,
     Entry,
@@ -815,13 +816,14 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             # Where the sessions go is said beside a box, and the box has to be ticked.
             if not asked.mine:
                 raise RunError(NOT_MINE)
-            if place.maps is not None and place.maps.current is not None:
-                raise RunError(A_MAP_IS_BEING_MADE)
             login = place.claude_login(fresh=True)
             if login is None or login.problem:
                 raise RunError(login.problem if login else "Claude Code isn't used here")
         collection = "" if asked.direct else asked.collection
-        return place.start(plan, collection, viewer, settings=used)
+        with place.admission:
+            if asked.direct and place.maps is not None and place.maps.current is not None:
+                raise RunError(A_MAP_IS_BEING_MADE)
+            return place.start(plan, collection, viewer, settings=used)
 
     @router.post("/runs")
     async def send(request: Request):
@@ -1339,6 +1341,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "run_on": run_on(sent) or run_on(open_, direct_judge()),
             "kept": (KEPT_NOTE_DIRECT if open_ else KEPT_NOTE) if brought and not sent else "",
             "direct": place.claude_code,
+            # Whether a listed session is one a run can't read until it is converted again.
+            "convert": any(why in NEEDS_CONVERTING for why in ready.values()),
             "problem": problem,
             "found": seen,
             "repo": repo,
@@ -1565,7 +1569,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
     @router.post("/sessions/own")
     async def change_own_sessions(request: Request):
         """What the list's buttons do to the ticked sessions: start a run on them, mark
-        them as ones that may be sent or as kept here, or remove them."""
+        them as ones that may be sent or as kept here, or remove them. One button is for the
+        whole list: convert its sessions again, with the current converter."""
         need_runner(at(request))
         fields = await form(request)
         own = own_here()
@@ -1589,6 +1594,9 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 if one(fields, "sure") != "on":
                     raise OwnError("tick the box that says to remove them: it can't be undone")
                 done = ("Removed.", await run_in_threadpool(own.remove, ticked))
+            elif what == "convert":
+                _, said = await run_in_threadpool(own.convert_again)
+                done = (said, [])
             else:
                 raise HTTPException(400, "No such thing to do")
         except PoolError as error:
@@ -1738,6 +1746,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         return {
             "slug": made.slug,
             "name": made.name,
+            "repo": made.repo,
             "snapshot": made.ref,
             "judge": oversight.MODELS.get(made.model, made.model),
             "when": place.when(at_) if at_ else "",
@@ -1885,10 +1894,11 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 raise MapError(
                     "Tick that these sessions are yours to send: their text goes to Anthropic."
                 )
-            if place.current() is not None:
-                raise MapError("A run is in progress: wait for it to finish.")
             found = maps.look(wanted, place.claude_login(fresh=True))
-            return maps.start(found).slug
+            with place.admission:
+                if place.current() is not None:
+                    raise MapError("A run is in progress: wait for it to finish.")
+                return maps.start(found).slug
 
         try:
             slug = await run_in_threadpool(begin)
@@ -1960,7 +1970,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             if finished and made.state != oversight.MAKING:
                 times += f", ended {place.when(finished)}"
             times += "."
-        what = " ".join(part for part in (f"{about}." if about else "", times) if part)
+        where = f"Of {made.repo}." if made.repo else ""
+        what = " ".join(part for part in (where, f"{about}." if about else "", times) if part)
         figures = []
         if made.state != oversight.MAKING and made.started:
             if made.cost_usd is not None:

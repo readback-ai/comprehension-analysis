@@ -1250,7 +1250,14 @@ def _own_part(site: Site, own: Mapping, token: str) -> str:
             " good: the log and its conversion. A run already made keeps its labels, and"
             " Docent keeps what it was sent.</label>"
             "<button class=plain name=do value=remove>Remove from this machine</button></p>"
-            "</form>"
+            + (
+                "<p><button class=plain name=do value=convert>Convert the listed sessions"
+                " again</button> <span class=note>With the current converter, each from its"
+                " log as it was brought in: for the ones a run can't read.</span></p>"
+                if own.get("convert")
+                else ""
+            )
+            + "</form>"
         )
     else:
         listed = "<p class=note>None yet.</p>"
@@ -1512,7 +1519,9 @@ def _map_row(site: Site, made: Mapping) -> str:
     cost = usd(made["cost_usd"]) if made["cost_usd"] is not None else ""
     logs = f"{made['logs']:,}" if made["logs"] else ""
     return (
-        f'<tr><td><a href="{to}">{escape(made["name"])}</a></td>'
+        f'<tr><td><a href="{to}">{escape(made["name"])}</a>'
+        + (f"<br><span class=note>{escape(made['repo'])}</span>" if made.get("repo") else "")
+        + "</td>"
         f"<td>{escape(made['snapshot'])}</td><td>{escape(made['judge'])}</td>"
         f"<td>{escape(made['when'])}</td><td class=num>{logs}</td><td class=num>{cost}</td>"
         f"<td>{state_badge(MAP_STATE.get(made['state'], 'by-hand'), made['state_words'])}</td>"

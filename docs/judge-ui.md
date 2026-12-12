@@ -311,6 +311,10 @@ session outside the study population, and a log Entire split over several files,
 be read short. A subagent's transcript that Entire keeps in a file of its own isn't read
 either: the converter reads the main log.
 
+A session converted by an older converter can't be read by a run, and the list says so
+beside it. **Convert the listed sessions again**, which shows when one needs it, converts each
+from its log as it was brought in, with the current converter.
+
 **Remove from this machine** deletes a session's log and its conversion for good. A run already
 made keeps its labels, and Docent keeps what it was sent.
 
@@ -395,15 +399,20 @@ What holds for a map made here:
   (`--max-usd`, $50 unless given).
 - **Nothing is asked twice.** The prototype keeps each answer in the map's folder. Stopping
   loses none of them, and making the map again asks only what has no answer: the sessions
-  that are new, and the calls that failed. Another judge's map is another folder.
+  that are new, and the calls that failed. An answer cut off while it was being written is
+  set aside and asked again: by itself the prototype would fail on that file each time.
+  Another judge's map is another folder.
 - **It stops with the pages.** The prototype runs as a program of its own. Stop, the limit
   and the end of the pages each stop it together with every call it has going: a map is
-  never left asking a model with nobody there. While one is being made no other is started,
-  and no judge is asked through Claude Code.
+  never left asking a model with nobody there. A call that doesn't stop when asked is killed
+  five seconds later. While a map is being made no other is started, and no judge is asked
+  through Claude Code.
 - **Where it is kept.** Under `oversight-maps/` in the data folder, a folder a map, named
-  for the project and the judge. It holds the sessions' text and the judge's answers, so it
-  stays out of git and on this machine: only the headline numbers are safe to pass on. A map
-  the prototype's own command wrote into that folder (`--out`) is listed too.
+  for the project and the judge, with a mark of which project it is: two projects of one
+  name don't share a folder, and one project has the same folder from every clone of it. It
+  holds the sessions' text and the judge's answers, so it stays out of git and on this
+  machine: only the headline numbers are safe to pass on. A map the prototype's own command
+  wrote into that folder (`--out`) is listed too.
 - **Its pages are boxed in.** They are the prototype's own, with scripts of their own, and
   they show the sessions' text. Their address holds a key made anew each time the pages
   start, so a page of another site can't load them. Each runs as a site of its own

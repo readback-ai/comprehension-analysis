@@ -18,6 +18,7 @@ run can read like the calibration sessions; and sessions brought in from outside
 from __future__ import annotations
 
 import secrets
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -209,6 +210,9 @@ class Place:
         self.local = local  # this machine's own Claude Code logs, to find one by; None: not here
         self.claude_code = claude_code  # whether a judge is reached through Claude Code here
         self.maps = maps  # where the oversight map is made and kept; None: not here
+        # Held while a run or a map is let in. Whether the other is going is looked at and
+        # the start is made as one step, so two forms sent at once can't both get through.
+        self.admission = threading.Lock()
         self._token = token or secrets.token_urlsafe(16)
         self._viewer = local_viewer(all_sessions)
         self._login: tuple[float, Login] | None = None

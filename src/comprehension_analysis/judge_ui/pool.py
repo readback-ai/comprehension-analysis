@@ -103,11 +103,18 @@ def run_converter(session_ids: Sequence[str], settings: Settings | None = None) 
     return done.returncode == 0, said[-4000:]
 
 
+# Why a run can't read a session as it is converted: converting it again may mend each.
+NOT_YET_CONVERTED = "not converted yet"
+OLD_CONVERTER = "converted by an older converter"
+UNREADABLE = "can't be read"
+NEEDS_CONVERTING = (NOT_YET_CONVERTED, OLD_CONVERTER, UNREADABLE)
+
+
 def readable(messages: Path, session_id: str) -> str:
     """Why a run can't read the session converted in `messages`; empty when it can."""
     path = messages / f"{session_id}.parquet"
     if not path.exists():
-        return "not converted yet"
+        return NOT_YET_CONVERTED
     about = path.stat()
     key = (str(path), about.st_mtime_ns, about.st_size)
     if key not in _READABLE:
@@ -116,7 +123,7 @@ def readable(messages: Path, session_id: str) -> str:
             _READABLE[key] = ""
         except RunError as error:
             old = "convert it again" in str(error)
-            _READABLE[key] = "converted by an older converter" if old else "can't be read"
+            _READABLE[key] = OLD_CONVERTER if old else UNREADABLE
     return _READABLE[key]
 
 

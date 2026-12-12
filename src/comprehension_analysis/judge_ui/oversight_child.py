@@ -24,13 +24,14 @@ PARENT = "JUDGE_PAGES_PID"  # the process to stop with, as the pages give it
 
 
 def stop_with(parent: int, every: float = 2.0) -> None:
-    """Wait until the process that started this one is no longer its parent, then stop this
+    """Wait until the process that started this one is no longer its parent, then end this
     process and what it started: its whole group, when the group is its own."""
     while os.getppid() == parent:
         time.sleep(every)
     try:
         if os.getpgrp() == os.getpid():  # never a group this program was only put in
-            os.killpg(os.getpgrp(), signal.SIGTERM)
+            # Killed, not asked: nobody is left to wait for a call that doesn't heed asking.
+            os.killpg(os.getpgrp(), signal.SIGKILL)
     finally:
         os._exit(1)
 
