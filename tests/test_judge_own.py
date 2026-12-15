@@ -100,6 +100,7 @@ def _client(settings, own=None, **more) -> tuple[TestClient, Jobs, OwnSessions]:
     own = own or _own(settings)
     jobs = Jobs()
     more.setdefault("local", False)  # never the logs of the machine the tests run on
+    more.setdefault("claude_code", False)  # nor its Claude Code: test_judge_direct.py's way
     app = create_app(
         settings, hosts=("testserver",), token=TOKEN, jobs=jobs, new_release=None, own=own, **more
     )
@@ -1276,7 +1277,14 @@ def test_a_machine_without_claude_codes_folder_has_the_file_alone(settings, tmp_
 
 
 def test_the_pages_without_a_list_of_sessions_brought_in(settings):
-    app = create_app(settings, hosts=("testserver",), token=TOKEN, new_release=None, own=False)
+    app = create_app(
+        settings,
+        hosts=("testserver",),
+        token=TOKEN,
+        new_release=None,
+        own=False,
+        claude_code=False,
+    )
     client = TestClient(app)
 
     form = _text(client.get("/new"))

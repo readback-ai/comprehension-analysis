@@ -6,6 +6,9 @@ run sent by this process in the background, and whoever started the page looking
 app that hosts the pages gives `add_judge_routes` a place of its own, which says who is signed
 in and starts runs somewhere that can hold a key.
 
+Your own machine may also have Claude Code, signed in. A judge reached through it
+(`judge_claude_code`) is asked from here under that login, and Docent is sent nothing.
+
 A place may also hold new sessions (pool.py): sessions outside the study's release, which a
 run can read like the calibration sessions; and sessions brought in from outside SWE-chat
 (own.py): an uploaded log, or what Entire.io saved in a public GitHub repo (github.py).
@@ -14,6 +17,7 @@ run can read like the calibration sessions; and sessions brought in from outside
 from __future__ import annotations
 
 import secrets
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,10 +27,13 @@ from pathlib import Path
 import pandas as pd
 from fastapi import Request
 
+from comprehension_analysis import judge_claude_code
 from comprehension_analysis.config import Settings
+from comprehension_analysis.judge_claude_code import Login
 from comprehension_analysis.judge_prompts import PROMPTS_DIR, PromptError, version_hash
 from comprehension_analysis.judge_runner import (
     CANDIDATES,
+    CLAUDE_CODE,
     RUNS_FOLDER,
     Plan,
     run_folder,
@@ -40,6 +47,7 @@ from comprehension_analysis.judge_ui.pool import Pool, readable, run_converter
 from comprehension_analysis.judge_ui.runs import Job, Jobs, calibration_ids, calibration_rows
 
 DEFAULT_MAX_USD = 50.0
+LOGIN_KEPT = 60.0  # seconds an answer from Claude Code on its login is good for
 HIDDEN_HERE = (
     "The judge's labels on this session aren't shown here: it is outside the calibration"
     " sessions, and a rater who hasn't finished labeling it mustn't see them. Someone who"
@@ -112,6 +120,9 @@ class Place:
     offers_gold = True  # reading on the raters' episodes, and the score against them
     shows_collection = True  # the way to a run's Docent collection
     can_check = True  # the page that asks Docent's catalog about the judge's model
+    # Whether a judge reached through Claude Code can be run: only where the pages run on
+    # the machine of the person whose login it is, which that place has to say.
+    claude_code = False
     no_gold = "needs the label export"
     no_runs = "No runs yet. Start one, or make one with run-judge."
     locked = (
@@ -127,6 +138,29 @@ class Place:
     charged = (
         "Cost is tokens at the model's list price. Docent's Usage page and the provider's"
         " billing page have what was charged."
+    )
+    # The same, where a judge is reached through Claude Code.
+    sending_direct = (
+        "Sending writes each session to a file of the run's own on this machine and has Claude"
+        " Code read it to the model, under the login Claude Code has here. Nothing is uploaded"
+        " to Docent. What Anthropic keeps of a session, and whether it may train on it, follows"
+        " that login: on a Pro, Max or Ultra plan sessions are used for training when the"
+        " account's privacy setting allows it, and on a Team or Enterprise plan or an API key"
+        " they aren't."
+    )
+    charged_direct = (
+        " For a judge reached through Claude Code it is Claude Code's own figure for the same"
+        " tokens at list price: a Claude plan isn't charged by the call."
+    )
+    interrupted_direct = (
+        "This run didn't reach its end: the program running it stopped. What it had read is"
+        " below. A judge reached through Claude Code has no collection to go on in: a new run"
+        " asks everything again."
+    )
+    usage_limit = (
+        "Claude Code said the login had reached a usage limit, so the calls from there on"
+        " failed. Its message says when the limit resets. The readings can be sent again"
+        " then, or sooner if usage credits are turned on for the account, which are charged."
     )
     interrupted = (
         "This run didn't reach its end: the program running it stopped. What it had read is"
@@ -160,6 +194,7 @@ class Place:
         own: OwnSessions | None = None,
         github: GitHub | None = None,
         local: LocalLogs | None = None,
+        claude_code: bool = False,
     ) -> None:
         self.settings = settings
         self.max_usd = max_usd
@@ -169,8 +204,10 @@ class Place:
         self.own = own  # the sessions brought in here; None: none are
         self.github = github  # where a public repo's sessions are pulled from; None: nowhere
         self.local = local  # this machine's own Claude Code logs, to find one by; None: not here
+        self.claude_code = claude_code  # whether a judge is reached through Claude Code here
         self._token = token or secrets.token_urlsafe(16)
         self._viewer = local_viewer(all_sessions)
+        self._login: tuple[float, Login] | None = None
 
     # What the pages read
 
@@ -236,6 +273,22 @@ class Place:
 
     # What a run needs, and what one may cost
 
+    def offers(self, candidate: str) -> bool:
+        """Whether a run by this candidate can be started from here."""
+        known = CANDIDATES.get(candidate)
+        return known is not None and (self.claude_code or known.via != CLAUDE_CODE)
+
+    def claude_login(self, fresh: bool = False) -> Login | None:
+        """Whether Claude Code is on this machine and how it is signed in, as it says itself.
+        It is asked again after a minute, or at once when `fresh`. None where no judge is
+        reached through it."""
+        if not self.claude_code:
+            return None
+        now = time.monotonic()
+        if fresh or self._login is None or now - self._login[0] > LOGIN_KEPT:
+            self._login = (now, judge_claude_code.login())
+        return self._login[1]
+
     def setup(self) -> dict:
         """What a run needs and whether it is here: `checks` of (state, text, how to fix it),
         with state ok, missing or optional; and whether the sessions can be converted from
@@ -252,6 +305,24 @@ class Place:
                     "No Docent key.",
                     f"Add a line DOCENT_API_KEY=... to {where}, then start this page again."
                     " Docent makes a key under Settings, API Keys.",
+                )
+            )
+        login = self.claude_login()
+        if login is not None and not login.problem:
+            checks.append(
+                (
+                    "ok",
+                    login.words,
+                    "A judge reached through Claude Code is asked under this login, and needs"
+                    " no Docent key.",
+                )
+            )
+        elif login is not None:
+            checks.append(
+                (
+                    "optional",
+                    login.problem,
+                    "Only a judge reached through Claude Code needs it.",
                 )
             )
         rows = self.ready_rows()

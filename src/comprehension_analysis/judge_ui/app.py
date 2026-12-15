@@ -40,10 +40,12 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from comprehension_analysis.config import SWE_CHAT_REVISION, Settings, load_settings
+from comprehension_analysis.judge_claude_code import PLAN, SIGNED_IN
 from comprehension_analysis.judge_prompts import PromptError, version_hash
 from comprehension_analysis.judge_readings import READINGS
 from comprehension_analysis.judge_runner import (
     CANDIDATES,
+    CLAUDE_CODE,
     Candidate,
     DocentBackend,
     Plan,
@@ -136,6 +138,26 @@ KEPT_NOTE = (
     "They are kept on this machine, so no run can read them yet. To run a judge on them, tick"
     " them on the list below and choose They may be sent."
 )
+# The same, where a judge can be reached through Claude Code.
+KEPT_NOTE_DIRECT = (
+    "They are kept on this machine. A judge reached through Claude Code can read them as they"
+    " are: it asks Anthropic under the login Claude Code has here, and Docent is sent nothing."
+    " For any other judge, tick them on the list below and choose They may be sent."
+)
+ONLY_DIRECT = "only a judge reached through Claude Code can read it"
+NOT_MINE = (
+    "tick that these sessions may be sent to Anthropic under the login Claude Code has on this"
+    " machine"
+)
+DIRECT_NOTE = (
+    "This judge was asked through Claude Code, under the login Claude Code has on this"
+    " machine. The sessions this run read went to Anthropic, and Docent was sent nothing. The"
+    " cost is Claude Code's own figure for the tokens at list price."
+)
+DIRECT_ON_A_PLAN = " A Claude plan isn't charged by the call: the run drew on the plan's usage."
+DIRECT_BILLED = " The login was a key's, so each call was billed to that key's account."
+# What Claude Code says when a login's usage, or its spending limit, has run out.
+USAGE_LIMIT = re.compile(r"(?i)\bhit your\b.*\blimit\b|\b(?:usage|spend) limit\b")
 ROUTED = (
     "This judge's model is reached through OpenRouter, which picks who serves each call. The"
     " sessions this run read went to OpenRouter and to each provider named above, as well as"
@@ -150,6 +172,11 @@ OWN_NOTE = (
     "Sessions you brought in yourself. A run reads them on their own, and only the ones"
     " marked, on the Add sessions page, as ones that may be sent."
 )
+OWN_NOTE_DIRECT = (
+    " A judge reached through Claude Code can also read one kept on this machine: it asks"
+    " Anthropic under Claude Code's own login, and Docent is sent nothing."
+)
+COLLECTION_NOTE_DIRECT = " A judge reached through Claude Code has no collection."
 TOKEN_HEADER = "x-judge-token"  # what an upload carries in place of a form's token field
 
 
@@ -168,10 +195,18 @@ class Asked:
     episodes: str
     readings: tuple[str, ...]  # empty: all of them
     collection: str  # empty: a new one
+    # Ticked where a run through Claude Code is sent: its sessions may go to Anthropic under
+    # the login Claude Code has here. It isn't one of the choices, so it is asked each time.
+    mine: bool = False
 
     @property
     def judge(self) -> str:
         return f"{self.candidate.name}/{self.version}"
+
+    @property
+    def direct(self) -> bool:
+        """Whether the judge is asked from this machine, with nothing sent to Docent."""
+        return self.candidate.via == CLAUDE_CODE
 
     def fields(self) -> list[tuple[str, str]]:
         """The same choices as a form's fields, to send again or to fill the form with."""
@@ -236,7 +271,15 @@ def _asked(
     if collection and collection not in collections:
         raise RunError("pick a new collection, or one of an earlier run's")
     return Asked(
-        CANDIDATES[candidate_name], version, rows, new, own, episodes, readings, collection
+        CANDIDATES[candidate_name],
+        version,
+        rows,
+        new,
+        own,
+        episodes,
+        readings,
+        collection,
+        mine=one("mine") == "on",
     )
 
 
@@ -443,6 +486,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         judges = [
             (f"{name}/{version}", f"{_named(name)}, prompts {version}")
             for name in CANDIDATES
+            if place.offers(name)
             for version in prompt_versions(name)
         ]
         rows = place.ready_rows()
@@ -463,10 +507,15 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         own = None
         if place.own is not None:
             ready = place.own.ready()
-            own = [
-                (entry.number, _new_words(entry), ready.get(entry.number, ""))
-                for entry in place.own.entries()
-            ]
+            # One kept on this machine can still be ticked where a judge reached through
+            # Claude Code could read it: the form doesn't know yet which judge is picked.
+            direct = place.own.ready(direct=True) if place.claude_code else ready
+            own = []
+            for entry in place.own.entries():
+                why = ready.get(entry.number, "")
+                open_ = bool(why) and not direct.get(entry.number, "")
+                note = f"{why}: {ONLY_DIRECT}" if open_ else ""
+                own.append((entry.number, _new_words(entry), "" if open_ else why, note))
         # Nothing is ticked until the person ticks it: a run costs money, and which sessions it
         # reads is theirs to say.
         picked_own = {int(number) for number in params.get("own") or [] if str(number).isdigit()}
@@ -481,14 +530,15 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "new_note": NEW_NOTE,
             "own": own,
             "own_title": own_title(),
-            "own_note": OWN_NOTE,
+            "own_note": OWN_NOTE + (OWN_NOTE_DIRECT if place.claude_code else ""),
             "episodes": [
                 ("own", "The judge's own", ""),
                 ("gold", "The raters' agreed ones", "" if gold else place.no_gold),
             ],
             "readings": [(name, READING_WORDS.get(name, name)) for name in READINGS],
             "collections": [("", "A new collection"), *known.items()],
-            "collection_note": place.collection_note,
+            "collection_note": place.collection_note
+            + (COLLECTION_NOTE_DIRECT if place.claude_code else ""),
             "locked": place.locked,
             "picked": {
                 "judge": (params.get("judge") or [judges[0][0] if judges else ""])[0],
@@ -516,14 +566,24 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
     def planned(asked: Asked) -> tuple[Plan, Settings]:
         """The run a form asks for, loaded, and the settings of the release its sessions are
         from: the study's, the new sessions', or those of the sessions brought in."""
+        if not place.offers(asked.candidate.name):
+            raise RunError(f"{asked.candidate.name} can't be run from here")
         if asked.episodes == "gold" and not place.offers_gold:
             raise RunError(f"the raters' episodes can't be read on here: it {place.no_gold}")
         if asked.own and place.own is not None:
-            own, ready = brought(), place.own.ready()
+            # A judge asked from this machine sends Docent nothing, so it can read a session
+            # kept here. No other can, and none reads one that is in the rating queue.
+            own, ready = brought(), place.own.ready(direct=asked.direct)
             for number in asked.own:
-                # Kept on this machine, or in the rating queue: it isn't sent, whoever asks.
-                if number in own and ready.get(number):
-                    raise RunError(f"a run can't read {own[number].name} ({ready[number]})")
+                if number not in own or not ready.get(number):
+                    continue
+                way = ""
+                if ready[number] == KEPT_HERE and own[number].sendable and place.claude_code:
+                    way = (
+                        ": mark it on the list as one that may be sent, or pick a judge"
+                        " reached through Claude Code"
+                    )
+                raise RunError(f"a run can't read {own[number].name} ({ready[number]}){way}")
             session_ids = [own[number].session_id for number in asked.own if number in own]
             used, messages = place.own.settings, place.own.messages
         elif asked.new and place.pool is not None:
@@ -572,8 +632,9 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         setup = {
             **place.setup(),
             "can_check": place.can_check,
+            "claude_judge": direct_judge(),
             "no_runs": place.no_runs,
-            "charged": place.charged,
+            "charged": place.charged + (place.charged_direct if place.claude_code else ""),
         }
         return pages.home_page(
             site,
@@ -589,26 +650,40 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         need_runner(viewer)
         params = {key: request.query_params.getlist(key) for key in request.query_params}
         # From the list of new sessions with none ticked: say so, where they can be ticked.
-        said = ""
+        said, note = "", ""
         if params.get("from") == ["list"]:
             if not (params.get("new") or params.get("own")):
                 said = NOTHING_TICKED
             elif place.own is not None:  # a ticked session that no run can read: say why
-                ready, own = place.own.ready(), brought()
+                own = brought()
+                # What no run can read, and what only a judge asked from this machine can.
+                ready = place.own.ready(direct=place.claude_code)
+                kept = place.own.ready()
                 ticked = [int(n) for n in params.get("own") or [] if str(n).isdigit()]
                 held = [n for n in ticked if n in own and ready[n]]
+                here = [n for n in ticked if n in own and kept[n] and not ready[n]]
                 if held:
                     said = (
                         "A run can't read "
                         + ", or ".join(f"{own[n].name} ({ready[n]})" for n in held)
                         + "."
                     )
-                if any(ready[n] == KEPT_HERE for n in held):
+                if any(ready[n] == KEPT_HERE and own[n].sendable for n in held):
                     said += (
                         " A session kept on this machine can be marked, on the list, as one"
                         " that may be sent."
                     )
-        return pages.new_page(site, choices(params, runs(), viewer), said)
+                if here:
+                    names = ", ".join(own[n].name for n in here)
+                    note = (
+                        f"Kept on this machine: {names}. Only a judge reached through Claude"
+                        " Code can read a session kept here, so one is picked below. For"
+                        " another judge, mark the session on the list as one that may be sent."
+                    )
+                    judge = direct_judge()
+                    if judge and not params.get("judge"):
+                        params["judge"] = [judge]
+        return pages.new_page(site, choices(params, runs(), viewer), said, note)
 
     @router.get("/cost", response_class=HTMLResponse)
     def cost(request: Request) -> str:
@@ -628,6 +703,9 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         long = candidate.long_prompt
         readings = "all ten readings" if not asked.readings else ", ".join(asked.readings)
         where = "an earlier run's collection" if asked.collection else "a new Docent collection"
+        login = place.claude_login(fresh=True) if asked.direct else None
+        if asked.direct:
+            where = "no Docent collection: it is asked through Claude Code on this machine"
         return pages.cost_page(
             site,
             {
@@ -664,9 +742,15 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 "query": urlencode(asked.fields()),
                 "over_limit": price["refusal"],
                 "busy": place.current() is not None,
-                "sending": place.sending,
+                "sending": place.sending_direct if asked.direct else place.sending,
                 "stops": place.stops,
-                "reuses": bool(asked.collection),
+                "reuses": bool(asked.collection) and not asked.direct,
+                # A judge asked through Claude Code: how it is signed in here, or why it
+                # can't be asked, and whether a plan's usage or a key's account pays.
+                "direct": asked.direct,
+                "login": login.words if login else "",
+                "no_login": bool(login and login.problem),
+                "on_a_plan": bool(login and login.on_a_plan),
             },
             place.token(request),
         )
@@ -691,7 +775,15 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         refusal = priced(plan, found, used)["refusal"]
         if refusal:
             raise RunError(refusal)
-        return place.start(plan, asked.collection, viewer, settings=used)
+        if asked.direct:
+            # Where the sessions go is said beside a box, and the box has to be ticked.
+            if not asked.mine:
+                raise RunError(NOT_MINE)
+            login = place.claude_login(fresh=True)
+            if login is None or login.problem:
+                raise RunError(login.problem if login else "Claude Code isn't used here")
+        collection = "" if asked.direct else asked.collection
+        return place.start(plan, collection, viewer, settings=used)
 
     @router.post("/runs")
     async def send(request: Request):
@@ -839,10 +931,17 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         about = run.about
         if about.get("error") and not (job and job.error):
             view["notices"].append((f"The run was cut short: {about['error']}", "bad"))
+        direct = about.get("via") == CLAUDE_CODE
         if state == INTERRUPTED:
-            view["notices"].append((place.interrupted, "warn"))
+            view["notices"].append(
+                (place.interrupted_direct if direct else place.interrupted, "warn")
+            )
         if any(OUT_OF_CREDIT in str(failure.get("error")) for failure in about.get("failed") or []):
             view["notices"].append((place.out_of_credit, "warn"))
+        if direct and any(
+            USAGE_LIMIT.search(str(failure.get("error"))) for failure in about.get("failed") or []
+        ):
+            view["notices"].append((place.usage_limit, "warn"))
         tables = tables_of(run)
         # A collection holds the answers of every run made in it. Its link, the links into
         # it, and a run in it, are for someone who may see the labels on all of those runs'
@@ -932,6 +1031,15 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         )
         ended = f", ended {place.when(run.finished)}" if run.finished else ""
         by = place.started_by(name)
+        asked_by, direct_note = "", DIRECT_NOTE
+        if direct and isinstance(about.get("claude_code"), dict):
+            method = str(about["claude_code"].get("signed_in"))
+            how = SIGNED_IN.get(method, "")
+            asked_by = (
+                f" Asked through Claude Code {about['claude_code'].get('version') or ''}".rstrip()
+                + (f", signed in {how}." if how else ".")
+            )
+            direct_note += DIRECT_ON_A_PLAN if method in PLAN else DIRECT_BILLED if how else ""
         view.update(
             {
                 "title": f"The {place.when(run.started)} run",
@@ -940,13 +1048,14 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                     f" ({about.get('prompts')}), on {words(run.session_ids)},"
                     f" {EPISODE_WORDS.get(str(about.get('episodes')), '')} episodes."
                     f" Started {place.when(run.started)}{f' by {by}' if by else ''}{ended}."
+                    f"{asked_by}"
                 ),
                 "state": state,
                 "state_words": STATE_WORDS[state],
                 **run.totals(),
                 "readings": by_reading if open_ else [],
                 "max_new_tokens": int(about.get("max_new_tokens") or 0),
-                "routed": ROUTED if routed else "",
+                "routed": ROUTED if routed else direct_note if direct else "",
                 "troubles": troubles,
                 "failed": failed,
                 "not_sent": not_sent,
@@ -1026,6 +1135,11 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             raise HTTPException(404, "Not offered here")
         name = judge.partition("/")[0]
         candidate = CANDIDATES.get(name) or next(iter(CANDIDATES.values()))
+        if candidate.via == CLAUDE_CODE:
+            login = place.claude_login(fresh=True)
+            if login is None:
+                raise HTTPException(404, "Not offered here")
+            return pages.claude_check_page(site, login.words, not login.problem, login.on_a_plan)
         try:
             backend = DocentBackend.connect(settings, candidate, "", collection_id="")
             entries = backend.catalog()
@@ -1166,6 +1280,10 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 "holds": holds,
                 "any": bool(kept),
             }
+        sent = [entry.number for entry in brought if entry.may_send]
+        open_ = []
+        if not sent and direct_judge():
+            open_ = [entry.number for entry in brought if entry.sendable]
         return {
             "title": own_title(),
             "entries": entries,
@@ -1178,20 +1296,36 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "github": place.github is not None,
             "result": {"said": result[0], "notes": list(result[1])} if result else None,
             # A run can read the ones just brought in that may be sent. The rest are kept
-            # here, and the list is where that is changed.
-            "run_on": run_on([entry.number for entry in brought if entry.may_send]),
-            "kept": KEPT_NOTE if brought and not any(e.may_send for e in brought) else "",
+            # here: a judge reached through Claude Code can read them as they are, and for
+            # any other the list is where that is changed.
+            "run_on": run_on(sent) or run_on(open_, direct_judge()),
+            "kept": (KEPT_NOTE_DIRECT if open_ else KEPT_NOTE) if brought and not sent else "",
+            "direct": place.claude_code,
             "problem": problem,
             "found": seen,
             "repo": repo,
             "finder": finder_view(own, typed) if own.can_add else None,
         }
 
-    def run_on(numbers: Sequence[int]) -> str:
-        """The form for a run, with these sessions of the list ticked; empty for none."""
+    def run_on(numbers: Sequence[int], judge: str = "") -> str:
+        """The form for a run, with these sessions of the list ticked, and `judge` picked
+        when one is named; empty for none."""
         if not numbers:
             return ""
-        return f"{prefix}/new?{urlencode([('from', 'list'), *(('own', n) for n in numbers)])}"
+        picked = [("judge", judge)] if judge else []
+        fields = [("from", "list"), *picked, *(("own", n) for n in numbers)]
+        return f"{prefix}/new?{urlencode(fields)}"
+
+    def direct_judge() -> str:
+        """The first judge reached through Claude Code that can be run here, as the form
+        names it with its newest prompt version; empty when there is none."""
+        if not place.claude_code:
+            return ""
+        for name, candidate in CANDIDATES.items():
+            versions = prompt_versions(name) if candidate.via == CLAUDE_CODE else []
+            if versions:
+                return f"{name}/{versions[0]}"
+        return ""
 
     def finder_view(own: OwnSessions, typed: str) -> dict | None:
         """This machine's Claude Code logs that go by what was typed, as the page lists
@@ -1379,7 +1513,13 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         except PoolError as error:
             what = "nothing was brought in: " + settings.redact(str(error))
             return JSONResponse({"what": what}, status_code=409)
-        numbers = [entry.number for entry in done.entries if entry.may_send]
+        # The sessions a run can be started on from here: the ones that may be sent, and
+        # where a judge is reached through Claude Code, the ones kept on this machine too.
+        numbers = [
+            entry.number
+            for entry in done.entries
+            if entry.may_send or (entry.sendable and direct_judge())
+        ]
         return JSONResponse(
             {"what": done.outcomes[0], "added": bool(done.entries), "numbers": numbers}
         )
@@ -1546,13 +1686,16 @@ def create_app(
     own: OwnSessions | bool = True,
     github: GitHub | None = None,
     local: LocalLogs | bool = True,
+    claude_code: bool = True,
 ) -> FastAPI:
     """The app for your own machine: the judge pages at the root, for whoever runs it.
     `new_release` is the SWE-chat release new sessions come from, by its commit; None, or the
     study's own release, leaves new sessions out. `own` is the list of sessions brought in
     (False: none are). `github` is where public repos are asked for the sessions Entire saved
     in them; without it only a file can be brought in. `local` is this machine's Claude Code
-    logs, which the page finds a session in by its project's name (False: it doesn't look)."""
+    logs, which the page finds a session in by its project's name (False: it doesn't look).
+    `claude_code` says whether a judge reached through Claude Code can be run: it is asked
+    under the login Claude Code has on this machine (False: only the judges Docent reaches)."""
     app = FastAPI(title="Judge runs", docs_url=None, redoc_url=None)
     # Only this machine's own address is answered, so a page on another site can't reach the
     # app by pointing a name of its own at 127.0.0.1.
@@ -1570,6 +1713,7 @@ def create_app(
         own=(OwnSessions(settings) if own is True else own) or None,
         github=github if own else None,
         local=((LocalLogs() if local is True else local) or None) if own else None,
+        claude_code=claude_code,
     )
     add_judge_routes(app, place)
     return app

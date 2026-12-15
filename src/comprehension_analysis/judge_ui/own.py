@@ -284,14 +284,17 @@ class OwnSessions:
         found = next((e for e in self.entries() if e.session_id == session_id), None)
         return found is not None and not self.in_queue(found)
 
-    def ready(self) -> dict[int, str]:
-        """Each listed session, with why a run can't read it (empty when it can)."""
+    def ready(self, direct: bool = False) -> dict[int, str]:
+        """Each listed session, with why a run can't read it (empty when it can). `direct`
+        is for a run that asks the model from this machine and sends Docent nothing: it can
+        read a session kept here, when the session is one that could be marked. One whose
+        license doesn't let it be passed on stays where it is."""
         found = {}
         for entry in self.entries():
             why = readable(self.messages, entry.session_id)
             if not why and self.in_queue(entry):
                 why = IN_THE_QUEUE
-            if not why and not entry.may_send:
+            if not why and not entry.may_send and not (direct and entry.sendable):
                 why = KEPT_HERE
             found[entry.number] = why
         return found
