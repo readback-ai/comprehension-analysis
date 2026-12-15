@@ -93,6 +93,8 @@ body.judge-pages > header:not(.bar) a { color: inherit; text-decoration-color: #
 .state.finished { background: #e3f3e8; color: #1f6a3a; }
 .state.cut-short, .state.interrupted, .state.part-read { background: #fff1d6;
   color: #8a5300; }
+.state.failed { background: #fdecea; color: #a12a22; }
+.state.by-hand { background: #eceff3; color: #3d434c; }
 @media (prefers-reduced-motion: no-preference) {
   .state.running::before { animation: going 1.4s ease-in-out infinite; }
   @keyframes going { 50% { opacity: 0.25; } } }
@@ -105,6 +107,7 @@ body.judge-pages > header:not(.bar) a { color: inherit; text-decoration-color: #
   font-variant-numeric: tabular-nums; }
 .figure:first-child b { font-size: 32px; letter-spacing: -0.01em; }
 .figure span { font-size: 12.5px; color: var(--muted); }
+main.judge .figures + h2 { border-top: 0; padding-top: 0; margin-top: 30px; }
 
 /* Forms. */
 form .field { margin: 20px 0; }
@@ -227,6 +230,23 @@ header .marks { font-size: 12px; color: var(--muted); margin-top: 4px; }
 header .marks a { margin-right: 6px; }
 .msg:target { box-shadow: 0 0 0 2px var(--mark); }
 
+/* An oversight map's own pages, in a frame under the bar: the prototype's look is its own,
+   and the strip above it is the way back. */
+body.judge-pages.framed { height: 100vh; display: flex; flex-direction: column; }
+.mapbar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 18px; padding: 7px 28px;
+  border-bottom: 1px solid var(--line); background: var(--paper); font-size: 14px; }
+.mapbar a { color: inherit; text-decoration: none; }
+.mapbar > a:first-child:hover { text-decoration: underline; }
+.mapbar nav { display: flex; gap: 2px; }
+.mapbar nav a { padding: 4px 11px; border-radius: 6px; }
+.mapbar nav a:hover { background: var(--hush); }
+.mapbar nav a[aria-current] { background: #eceff3; font-weight: 600; }
+.mapbar .out { margin-left: auto; color: var(--muted); font-size: 13px; }
+.mapbar .out:hover { color: var(--ink); }
+iframe.map { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
+form .field input[type=text] { width: min(560px, 100%); box-sizing: border-box; }
+form .field .note { margin: 6px 0 0; }
+
 @media (max-width: 820px) {
   header.bar { padding: 6px 14px; gap: 10px; }
   main.judge { padding: 22px 16px 72px; }
@@ -272,25 +292,29 @@ class Site:
     prefix: str = ""
     links: tuple[tuple[str, str], ...] = ()
     new_sessions: bool = False
+    maps: bool = False  # whether the oversight map can be made and read here
 
 
-def document(title: str, body: str, script: str = "") -> str:
+def document(title: str, body: str, script: str = "", framed: bool = False) -> str:
+    """A whole page. `framed`: the body is the bar and a frame that fills what is under it."""
+    kind = '"judge-pages framed"' if framed else "judge-pages"
     return (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width, initial-scale=1">'
         f"<title>{escape(title)}</title><style>{STYLE}{JUDGE_STYLE}</style></head>"
-        f"<body class=judge-pages>{body}"
+        f"<body class={kind}>{body}"
         + (f"<script>{script}</script>" if script else "")
         + "</body></html>"
     )
 
 
 HOME = "Judge runs"  # the first page's title, and the name on every page's bar
+MAPS = "Oversight map"  # the page the oversight map is made and read from
 
 
 def bar(site: Site, current: str = "") -> str:
     """The top of a judge page: the pages' name, and the places to go, with the one the page
-    belongs to (`current`: runs, new or sessions) marked."""
+    belongs to (`current`: runs, new, sessions or maps) marked."""
 
     def to(place: str, address: str, text: str) -> str:
         here = " aria-current=page" if place == current else ""
@@ -300,6 +324,8 @@ def bar(site: Site, current: str = "") -> str:
     places += to("new", f"{site.prefix}/new", "Start a run")
     if site.new_sessions:
         places += to("sessions", f"{site.prefix}/sessions", "Add sessions")
+    if site.maps:
+        places += to("maps", f"{site.prefix}/maps", MAPS)
     places += "".join(to("", address, text) for text, address in site.links)
     return (
         f'<header class=bar><a class=brand href="{site.prefix}/">{HOME}</a>'
@@ -433,6 +459,7 @@ def home_page(
             if site.new_sessions
             else ""
         )
+        + (f' <a class=plain href="{site.prefix}/maps">{MAPS}</a>' if site.maps else "")
         + "</p>"
         f"<h2>Runs</h2>{runs_table(rows, site, setup['no_runs'])}"
         f"<p class=note>{escape(setup['charged'])}</p>"
@@ -1430,6 +1457,321 @@ def _listed_now(pool: Mapping | None, own: Mapping | None) -> str:
     if not have:
         return ""
     return f"<p class=note>On the lists now: {' and '.join(have)}.</p>"
+
+
+# The oversight map
+
+
+MAP_STATE = {  # a map's state, as the badge's kind
+    "making": "running",
+    "made": "finished",
+    "stopped": "cut-short",
+    "cut off": "interrupted",
+    "failed": "failed",
+    "by hand": "by-hand",
+}
+MAP_STATE_WORDS = {
+    "making": "Being made",
+    "made": "Made",
+    "stopped": "Stopped",
+    "cut off": "Cut off",
+    "failed": "Failed",
+    "by hand": "Made by its own command",
+}
+# What the prototype's own notes ask of whoever tries it (explore/README.md).
+MAP_ASKS = (
+    "Do the feature areas look sensible for your project?",
+    "Are the top rows of the review queue really code you have not looked at?",
+)
+MAP_PRIVATE = "Keep it on this machine: only the headline numbers are safe to pass on."
+
+
+def _map_fields(fields: Mapping) -> str:
+    """A map's form, carried on as it was filled in."""
+    kept = "".join(
+        f'<input type=hidden name={name} value="{escape(str(fields.get(name) or ""))}">'
+        for name in ("repo", "name", "ref", "model")
+    )
+    return kept + ("<input type=hidden name=codex value=on>" if fields.get("codex") else "")
+
+
+def _map_query(fields: Mapping) -> str:
+    """The same, as the form's own address takes it."""
+    kept = [(name, str(fields.get(name) or "")) for name in ("repo", "name", "ref", "model")]
+    kept.append(("codex", "on" if fields.get("codex") else "off"))
+    return "&".join(f"{name}={quote(value, safe='')}" for name, value in kept if value)
+
+
+def _map_row(site: Site, made: Mapping) -> str:
+    to = f"{site.prefix}/maps/{escape(made['slug'])}"
+    opens = (
+        " · ".join(f'<a href="{to}/{page}">{escape(words)}</a>' for page, words in made["pages"])
+        if made["ready"]
+        else "<span class=note>No pages yet</span>"
+    )
+    cost = usd(made["cost_usd"]) if made["cost_usd"] is not None else ""
+    logs = f"{made['logs']:,}" if made["logs"] else ""
+    return (
+        f'<tr><td><a href="{to}">{escape(made["name"])}</a></td>'
+        f"<td>{escape(made['snapshot'])}</td><td>{escape(made['judge'])}</td>"
+        f"<td>{escape(made['when'])}</td><td class=num>{logs}</td><td class=num>{cost}</td>"
+        f"<td>{state_badge(MAP_STATE.get(made['state'], 'by-hand'), made['state_words'])}</td>"
+        f"<td>{opens}</td></tr>"
+    )
+
+
+def maps_page(site: Site, view: Mapping, token: str) -> str:
+    """The oversight maps on this machine, and the form one is made with. `view` holds
+    `maps`, the form's `fields` as they are filled in, the `picks` to fill the folder in
+    with, the `models` to ask, and `missing`: why none can be made here, where that is so."""
+    intro = (
+        "<p class=lede>How much of a project's code somebody looked at, from that person's own"
+        " sessions with a coding agent.</p>"
+        "<p>The map lays the sessions over the code as it stands, and marks each part an agent"
+        " wrote: inspected by you, reviewed only by another AI, or looked at by nobody. It"
+        " comes as three pages: a scorecard by feature area, a review queue of what nobody has"
+        " looked at, and the code itself with every line marked.</p>"
+        "<p class=note>It is the PI's prototype (<code>explore/README.md</code>), run here as"
+        " it is. Its judge isn't calibrated: the numbers are a rough picture, not a"
+        " measurement.</p>"
+    )
+    problem = message(view.get("problem", ""), "bad")
+    if view["maps"]:
+        rows = "".join(_map_row(site, made) for made in view["maps"])
+        listed = (
+            "<table class=wide><thead><tr><th>Project</th><th>Snapshot</th><th>Judge</th>"
+            "<th>Made</th><th class=num>Sessions</th>"
+            "<th class=num title=\"Claude Code's figure for every answer in the map's folder,"
+            ' at list price">Cost</th><th></th><th>Open</th></tr></thead>'
+            f"<tbody>{rows}</tbody></table>"
+        )
+    else:
+        listed = "<p class=note>No map has been made on this machine yet.</p>"
+    if view.get("missing"):
+        form = message(view["missing"], "warn")
+    else:
+        fields = view["fields"]
+        picks = ""
+        if view["picks"]:
+            links = " ".join(
+                f'<a href="{site.prefix}/maps?repo={quote(pick["path"], safe="")}#make"'
+                f' title="{escape(pick["path"])}">{escape(pick["name"])}</a>'
+                for pick in view["picks"]
+            )
+            picks = f"<p class=jump>With Claude Code sessions on this machine: {links}</p>"
+        models = "".join(
+            f'<label class=pick><input type=radio name=model value="{escape(value)}"'
+            f"{' checked' if value == fields['model'] else ''}> {escape(words)}"
+            + (f" <span class=note>{escape(note)}</span>" if note else "")
+            + "</label>"
+            for value, words, note in view["models"]
+        )
+        form = (
+            f'<form method=post action="{site.prefix}/maps/check">{_token(token)}'
+            "<div class=field><label for=repo>The project's folder</label>"
+            f'<input type=text id=repo name=repo value="{escape(fields["repo"])}"'
+            ' placeholder="~/code/my-project" required autocomplete=off spellcheck=false>'
+            "<p class=note>A git checkout of the project on this machine. It is only read.</p>"
+            f"{picks}</div>"
+            "<div class=field><label for=name>The project's name</label>"
+            f'<input type=text id=name name=name value="{escape(fields["name"])}"'
+            ' placeholder="the repository\'s own name" autocomplete=off spellcheck=false>'
+            "<p class=note>Left empty, it is the repository's name. The sessions read are the"
+            " ones Claude Code ran in a folder whose name holds it.</p></div>"
+            "<div class=field><label for=ref>Snapshot</label>"
+            f'<input type=text id=ref name=ref value="{escape(fields["ref"])}"'
+            " autocomplete=off spellcheck=false>"
+            "<p class=note>The version of the code the sessions are laid over: a branch, a tag"
+            " or a commit of the checkout.</p></div>"
+            f"<fieldset><legend>Judge</legend>{models}</fieldset>"
+            f"<label class=pick><input type=checkbox name=codex"
+            f"{' checked' if fields['codex'] else ''}> Also read the project's Codex threads,"
+            " where this machine has any</label>"
+            "<p><button class=go>Check what it would read</button>"
+            " <span class=note>Nothing is asked or sent by this.</span></p></form>"
+        )
+    content = (
+        f"{intro}{problem}<h2>Maps on this machine</h2>{listed}<h2 id=make>Make a map</h2>{form}"
+    )
+    return page(MAPS, content, site, current="maps")
+
+
+def map_check_page(site: Site, view: Mapping, token: str) -> str:
+    """What a map would read, before anything is asked: `checks` of (state, text, more), the
+    `problems` that keep it from being made, and the form to start it when there are none."""
+    items = []
+    for state, text, more in view["checks"]:
+        extra = f" <span class=note>{escape(more)}</span>" if more else ""
+        items.append(f"<li class={state}>{escape(text)}{extra}</li>")
+    found = f"<div class=card><b>On this machine</b><ul class=checks>{''.join(items)}</ul></div>"
+    back = f"{site.prefix}/maps?{escape(_map_query(view['fields']))}#make"
+    if view["problems"]:
+        problems = "".join(f"<li>{escape(problem)}</li>" for problem in view["problems"])
+        content = (
+            f'<div class="card bad"><b>A map can\'t be made yet.</b><ul>{problems}</ul></div>'
+            f'{found}<p><a class=go href="{back}">Back to the form</a></p>'
+        )
+        return page(f"{MAPS}: what it would read", content, site, current="maps")
+    notes = "".join(f"<p class=note>{escape(note)}</p>" for note in view["notes"])
+    limit = (
+        f" It stops by itself if Claude Code's figure for its answers passes {view['limit']}."
+        if view.get("limit")
+        else ""
+    )
+    start = (
+        "<h2>What starting it does</h2>"
+        f"<p>The prototype reads those sessions and asks {escape(view['judge'])}, through"
+        " Claude Code, about each code file a session wrote and, twice, about each thing the"
+        " human said. The sessions' text goes to Anthropic under the login above. Nothing goes"
+        " to Docent, and nothing is uploaded anywhere else.</p>"
+        f"<p>{escape(view['pays'])}</p>"
+        "<p>For scale, the prototype's notes give about $6 at list price on Haiku for 11"
+        " sessions with about 660 human turns. A small project takes a few minutes, a large"
+        f" one an hour or more.{escape(limit)} The answers are kept in the map's folder:"
+        " stopping loses none of them, and making the map again asks only what wasn't"
+        " answered.</p>"
+        f'<form method=post action="{site.prefix}/maps">{_token(token)}'
+        f"{_map_fields(view['fields'])}"
+        "<label class=pick><input type=checkbox name=mine required> These sessions are mine"
+        " to send: their text may go to Anthropic under that login.</label>"
+        "<p><button class=go>Make the map</button>"
+        f' <a class=plain href="{back}">Change something</a></p></form>'
+    )
+    return page(f"{MAPS}: what it would read", f"{found}{notes}{start}", site, current="maps")
+
+
+def map_page(site: Site, view: Mapping, token: str) -> str:
+    """One map: where it stands, the way to its pages, and what the prototype said."""
+    to = f"{site.prefix}/maps/{escape(view['slug'])}"
+    badge = state_badge(MAP_STATE.get(view["state"], "by-hand"), view["state_words"])
+    lede = f"<p class=lede>{badge} {escape(view['what'])}</p>"
+    opens = ""
+    if view["ready"]:
+        first, *rest = view["pages"]
+        opens = (
+            f'<p><a class=go href="{to}/{first[0]}">Open the {escape(first[1].lower())}</a> '
+            + " ".join(f'<a class=plain href="{to}/{page}">{escape(w)}</a>' for page, w in rest)
+            + "</p>"
+        )
+    said = "\n".join(view["lines"])
+    script = ""
+    if view["running"]:
+        script = (
+            f"const url = {json.dumps(to + '/status')};"
+            "const log = document.getElementById('log'), count = document.getElementById('count');"
+            "async function look() { try { const reply = await fetch(url);"
+            " const status = await reply.json();"
+            " if (!status.running) { location.reload(); return; }"
+            " const down = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;"
+            " log.textContent = status.lines.join('\\n'); count.textContent = status.count;"
+            " if (down) log.scrollTop = log.scrollHeight; } catch (error) {}"
+            " setTimeout(look, 2000); } setTimeout(look, 2000);"
+            " log.scrollTop = log.scrollHeight;"
+        )
+        older = (
+            "<p class=note>The pages below are from the last time it was made: they change"
+            " when this making ends.</p>"
+            if view["ready"]
+            else ""
+        )
+        content = (
+            f'{lede}<div class="card warn"><b>Being made.</b> The prototype is asking the'
+            f" judge. <span id=count>{escape(view['count'])}</span>"
+            f'<form method=post action="{to}/stop">{_token(token)}'
+            "<p><button class=plain>Stop</button></p></form>"
+            "<p class=note>Stopping keeps the answers it has. This page can be shut: the map"
+            " goes on for as long as the pages run, and stops if they are stopped.</p></div>"
+            f"<h2>What the prototype says</h2><pre class=log id=log>{escape(said)}</pre>"
+            f"{older}{opens}"
+        )
+        return page(view["title"], content, site, script, current="maps")
+    notice = ""
+    if view["why"]:
+        kind = "bad" if view["state"] == "failed" else "warn"
+        notice = message(view["why"], kind)
+    if view["failed"]:
+        calls = "1 call" if view["failed"] == 1 else f"{view['failed']:,} calls"
+        notice += message(
+            f"{calls} to the judge failed the last time, and what they would have answered is"
+            " missing from the map. Making it again asks only for those.",
+            "warn",
+        )
+    if view["ready"] and view["state"] not in ("made", "by hand"):
+        opens = "<p class=note>The pages are from the last time it was made in full.</p>" + opens
+    figures = ""
+    if view["figures"]:
+        figures = (
+            "<div class=figures>"
+            + "".join(_figure(value, label) for value, label in view["figures"])
+            + "</div>"
+        )
+    asks = ""
+    if view["ready"]:
+        asks = (
+            "<h2>What its author asks of whoever tries it</h2><ul>"
+            + "".join(f"<li>{escape(ask)}</li>" for ask in MAP_ASKS)
+            + "</ul>"
+        )
+    reported = ""
+    if said:
+        reported = (
+            f"<h2>What the prototype said</h2><pre class=log>{escape(said)}</pre>"
+            "<p class=note>Its closing lines are counts and shares, with no paths and none of"
+            " the sessions' text.</p>"
+        )
+    again = ""
+    if view.get("fields"):
+        again = (
+            "<h2>Make it again</h2><p>The prototype reads the sessions that are new since, and"
+            " asks only what it has no answer to. The snapshot is the code as the checkout has"
+            " it then.</p>"
+            f'<form method=post action="{site.prefix}/maps/check">{_token(token)}'
+            f"{_map_fields(view['fields'])}"
+            "<button class=plain>Check what it would read now</button></form>"
+        )
+    content = (
+        f"{lede}{notice}{opens}{figures}{asks}{reported}{again}"
+        f"<p class=note>{escape(view['where'])} {MAP_PRIVATE}</p>"
+    )
+    return page(view["title"], content, site, current="maps")
+
+
+# The strip marks the page the frame was opened at. The frame is boxed in, so where a link
+# inside it has gone since can't be seen from here: from then on the strip marks none.
+MAP_FRAME_SCRIPT = """
+(() => {
+  const frame = document.querySelector('iframe.map');
+  let loads = 0;
+  frame.addEventListener('load', () => {
+    if (++loads < 2) return;
+    for (const place of document.querySelectorAll('.mapbar nav a[aria-current]'))
+      place.removeAttribute('aria-current');
+  });
+})();
+"""
+
+
+def map_frame_page(site: Site, view: Mapping) -> str:
+    """One of a map's three pages, as the prototype wrote it, in a frame under the bar. The
+    frame is boxed in (`sandbox`): the prototype's scripts run in it and reach nothing here."""
+    to = f"{site.prefix}/maps/{escape(view['slug'])}"
+    places = "".join(
+        f'<a href="{to}/{page}"'
+        f"{' aria-current=page' if page == view['page'] else ''}>{escape(words)}</a>"
+        for page, words in view["pages"]
+    )
+    file = f"{to}/files/{quote(view['key'], safe='')}/{view['page']}.html"
+    words = dict(view["pages"])[view["page"]]
+    body = (
+        f"{bar(site, 'maps')}"
+        f'<div class=mapbar><a href="{to}">{MAPS} of <b>{escape(view["name"])}</b></a>'
+        f"<nav>{places}</nav>"
+        f'<a class=out href="{file}" target=_blank rel=noopener>Open on its own</a></div>'
+        f'<iframe class=map sandbox="allow-scripts" src="{file}"'
+        f' title="{escape(words)} of {escape(view["name"])}"></iframe>'
+    )
+    title = f"{words}: {view['name']}"
+    return document(title, body, MAP_FRAME_SCRIPT, framed=True)
 
 
 # Docent's catalog, and converting
