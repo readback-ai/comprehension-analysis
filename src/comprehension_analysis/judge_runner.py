@@ -10,7 +10,9 @@ run's tables, which `score-judge` reads.
 
 The calls go through hosted Docent as scripted readings (spec §10, Substrate): one Docent
 reading per reading of ours, with one request per session. `Backend` is the one thing a run
-needs from it, so tests and a later local pipeline can stand in for it.
+needs from it, so tests can stand in for it. A candidate reached through Claude Code
+(`via`) goes another way: `judge_claude_code` asks the model from this machine, under
+Claude Code's own login, and Docent is sent nothing.
 
 Where the episodes come from is the caller's choice (`--episodes`):
 
@@ -24,7 +26,8 @@ verifier. A reading with nothing to ask of a session isn't sent, but the labels 
 judge (M1 none, M2 for a shell command) are still made and the log still says it was read.
 
 Before anything is sent, the command sizes the run and asks. `--dry-run` stops there, and
-`--check` only lists what Docent's catalog says about the candidate's model.
+`--check` only lists what Docent's catalog says about the candidate's model, or for a
+candidate reached through Claude Code, whether Claude Code is here and signed in.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ import csv
 import io
 import json
 import os
+import re
 import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -75,6 +79,12 @@ DETECTOR_OF = {verifier: detector for detector, verifier in VERIFIER_OF.items()}
 MAX_NEW_TOKENS = 32_000
 RUN_ARGUMENT = "run"  # the name a request's session goes by in Docent's result rows
 RUNS_FOLDER = "judge-runs"  # in the data folder: a folder per run
+# How a failed call's error starts when its reading failed as a whole, with no reason of the
+# session's own: what follows is Docent's word on the reading.
+NOT_COMPLETED = "the reading wasn't completed"
+# The plan a reading failed in, as the error Docent's SDK raises names it: "... failed in
+# reading plan <ID>: ...", or "Reading plan <ID> failed: ..." when no one step did.
+PLAN_ID = re.compile(r"(?i)\breading plan ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\b")
 
 
 class RunError(ValueError):
@@ -92,6 +102,10 @@ ROLE_NOTES = {
     CALIBRATION: "calibration only: not eligible as the judge",
     TRIAL: "a trial: not one of the spec's candidates",
 }
+# How a candidate's calls reach its model (spec §10, Substrate).
+DOCENT = "docent"  # hosted Docent asks the provider, with the key saved in its account
+CLAUDE_CODE = "claude-code"  # Claude Code asks, on this machine and under its own login
+VIA_NOTES = {DOCENT: "", CLAUDE_CODE: "through Claude Code"}
 
 
 @dataclass(frozen=True)
@@ -113,11 +127,13 @@ class Candidate:
     long_input: float = 1.0
     long_output: float = 1.0
     role: str = JUDGE
+    via: str = DOCENT
 
     @property
     def note(self) -> str:
-        """What to say of the candidate wherever it is picked; empty for a spec candidate."""
-        return ROLE_NOTES[self.role]
+        """What to say of the candidate wherever it is picked: how it is reached, when that
+        isn't Docent, and what it is here for; empty for a spec candidate."""
+        return "; ".join(part for part in (VIA_NOTES[self.via], ROLE_NOTES[self.role]) if part)
 
     def effort_for(self, reading: Reading) -> str:
         return self.high_effort if reading.high_effort else self.effort
@@ -226,6 +242,76 @@ CANDIDATES = {
             cache_write_usd=5.00,
             output_usd=20.00,
             role=CALIBRATION,
+        ),
+        # Claude Haiku 5.5, the small Claude model: not in the spec, here as a cheap read to
+        # try, at gpt-6.1-sol's efforts. A Claude model isn't eligible as the judge (spec §5).
+        # Anthropic lists (read Dec 7, 2026) $0.10 input, $0.01 cache reads, $0.125 cache
+        # writes and $0.50 output, and five times each for a request whose prompt is over
+        # 100,000 tokens, cache reads and writes counted in.
+        Candidate(
+            "claude-haiku-5.5",
+            "openrouter/anthropic/claude-haiku-5.5",
+            effort="medium",
+            high_effort="high",
+            input_usd=0.10,
+            cached_usd=0.01,
+            cache_write_usd=0.125,
+            output_usd=0.50,
+            long_prompt=100_000,
+            long_input=5.0,
+            long_output=5.0,
+            role=TRIAL,
+        ),
+        # GPT-6 Luna, OpenAI's small model: not in the spec, here as a cheap read to try that
+        # isn't a Claude model, at gpt-6.1-sol's efforts. OpenAI lists (read Dec 7, 2026) $0.10
+        # input, $0.01 cached input, $0.125 cache writes and $0.50 output, and above 272,000
+        # tokens twice the input and 1.5 times the output rate, as for its larger models.
+        Candidate(
+            "gpt-6-luna",
+            "openai/gpt-6-luna",
+            effort="medium",
+            high_effort="high",
+            input_usd=0.10,
+            cached_usd=0.01,
+            cache_write_usd=0.125,
+            output_usd=0.50,
+            long_prompt=272_000,
+            long_input=2.0,
+            long_output=1.5,
+            role=TRIAL,
+        ),
+        # The same two Claude models reached through Claude Code on this machine
+        # (`judge_claude_code`), each by the model's own ID so that a moved alias can't change
+        # which one answers. Under a Claude plan a call isn't charged: it draws on the plan's
+        # usage, and these list prices only say what the same tokens cost through the API.
+        # Within a plan's usage Claude Code asks for the one-hour cache, whose writes
+        # Anthropic lists at $0.20 for Haiku 5.5 and $4 for Sonnet 5.5.
+        Candidate(
+            "claude-code-haiku-5.5",
+            "claude-code/claude-haiku-5-5",
+            effort="medium",
+            high_effort="high",
+            input_usd=0.10,
+            cached_usd=0.01,
+            cache_write_usd=0.20,
+            output_usd=0.50,
+            long_prompt=100_000,
+            long_input=5.0,
+            long_output=5.0,
+            role=TRIAL,
+            via=CLAUDE_CODE,
+        ),
+        Candidate(
+            "claude-code-sonnet-5.5",
+            "claude-code/claude-sonnet-5-5",
+            effort="medium",
+            high_effort="high",
+            input_usd=2.00,
+            cached_usd=0.10,
+            cache_write_usd=4.00,
+            output_usd=10.00,
+            role=CALIBRATION,
+            via=CLAUDE_CODE,
         ),
     )
 }
@@ -413,7 +499,7 @@ def run_judge(
         try:
             replies = backend.read(calls)
         except Exception as error:  # one reading that fails doesn't take the others with it
-            replies = [Reply(None, f"the reading wasn't completed: {_brief(error)}")] * len(calls)
+            replies = [Reply(None, f"{NOT_COMPLETED}: {_brief(error)}")] * len(calls)
         if len(replies) != len(calls):
             raise RunError(f"{reading.name}: {len(replies)} replies for {len(calls)} calls")
         for call, reply in zip(calls, replies, strict=True):
@@ -735,20 +821,60 @@ class DocentBackend:
                 "reading": reading.name,
             },
         )
-        self.client.flush(open_in_browser=False, auto_approve=True)
-        reading_id = handle.id
+        failure = None
+        try:
+            self.client.flush(open_in_browser=False, auto_approve=True)
+        except RuntimeError as error:
+            # Docent fails a reading as a whole when every result in it failed, and what its
+            # SDK raises then says how many did, not why: each result says why (the first
+            # run on an uploaded session, Dec 3). So where the reading has an ID, its
+            # results are read all the same.
+            reading_id = self._failed_reading(handle, error)
+            if reading_id is None:
+                raise
+            failure = f"{NOT_COMPLETED}: {_brief(error)}"
+        else:
+            reading_id = handle.id
+        try:
+            results = self.client.get_reading_results(self.collection_id, reading_id)
+        except Exception:
+            if failure is None:
+                raise
+            results = []  # the reading's failure is what there is to say
         by_run: dict[str, dict] = {}
-        for row in self.client.get_reading_results(self.collection_id, reading_id):
+        for row in results:
             argument = (row.get("arguments_dict") or {}).get(RUN_ARGUMENT)
             run_id = argument.get("id") if isinstance(argument, dict) else argument
             by_run.setdefault(str(run_id), row)
         return [
-            self._reply(by_run.get(self.run_ids[call.session_id]), reading_id) for call in calls
+            self._reply(by_run.get(self.run_ids[call.session_id]), reading_id, failure)
+            for call in calls
         ]
 
-    def _reply(self, row: dict | None, reading_id: str) -> Reply:
+    def _failed_reading(self, handle, error: Exception) -> str | None:
+        """The ID of a reading that failed as a whole, where Docent gives it one: the one
+        its handle already holds, or the one its step holds in the plan the error names.
+        The handle's own `id` isn't asked: it waits on the reading again, and raises."""
+        held = getattr(handle, "_reading_id", None)
+        if held:
+            return str(held)
+        plan, alias = PLAN_ID.search(str(error)), getattr(handle, "alias", None)
+        if plan is None or alias is None:
+            return None
+        try:
+            steps = self.client.get_reading_plan(self.collection_id, plan.group(1)).get("steps")
+        except Exception:
+            return None  # the reading's failure stands as it was raised
+        for step in steps if isinstance(steps, list) else []:
+            if isinstance(step, dict) and step.get("alias") == alias and step.get("reading_id"):
+                return str(step["reading_id"])
+        return None
+
+    def _reply(self, row: dict | None, reading_id: str, failure: str | None = None) -> Reply:
+        """A session's result as a reply. `failure` is why the reading failed as a whole,
+        when it did: what a result that gives no reason of its own failed with."""
         if row is None:
-            return Reply(None, "Docent returned no result for this session")
+            return Reply(None, failure or "Docent returned no result for this session")
         record = {column: row.get(column) for column in LOG_COLUMNS if row.get(column) is not None}
         record["reading_id"] = reading_id
         served = record.get("model")
@@ -765,7 +891,7 @@ class DocentBackend:
         )
         output, error = row.get("output"), row.get("error")
         if error or not isinstance(output, dict):
-            return Reply(None, _brief(error) or "no output", record)
+            return Reply(None, _brief(error) or failure or "no output", record)
         return Reply(output, None, record)
 
 
@@ -854,26 +980,45 @@ def send_run(
     say=print,
     outcome: Outcome | None = None,
 ) -> tuple[Outcome, Path]:
-    """Send a planned run through Docent and write it to `folder` (default: a new one,
-    `run_folder`). `say` is told each step. What has been read is written before each reading
-    starts and when the run ends, however it ends: a run that stops early keeps it, and Docent
-    keeps the answers too. A caller that passes its own `outcome` can look at what has been
-    read from `say`, and stop the run there by raising: the run is written as cut short."""
+    """Send a planned run and write it to `folder` (default: a new one, `run_folder`):
+    through Docent, or for a candidate reached through Claude Code, from this machine
+    (`judge_claude_code`). `say` is told each step. What has been read is written before
+    each reading starts and when the run ends, however it ends: a run that stops early keeps
+    it, and Docent keeps the answers too. A caller that passes its own `outcome` can look at
+    what has been read from `say`, and stop the run there by raising: the run is written as
+    cut short."""
     candidate, version = plan.candidate, plan.version
     started = datetime.now(UTC)
-    backend = DocentBackend.connect(
-        settings,
-        candidate,
-        version,
-        collection_id=collection_id,
-        name=f"Judge run: {candidate.name} {version}, {len(plan.sessions)} sessions",
-        max_new_tokens=plan.max_new_tokens,
-    )
+    direct = candidate.via == CLAUDE_CODE
     folder = folder or run_folder(settings, candidate, version)
+    if direct:
+        if collection_id:
+            raise RunError(f"{candidate.name} is reached through Claude Code, not through Docent")
+        from comprehension_analysis.judge_claude_code import ClaudeCodeBackend
+
+        # The sessions are written for Claude Code under the run's own folder, and taken
+        # away again when the run ends.
+        backend = ClaudeCodeBackend.connect(
+            settings,
+            candidate,
+            version,
+            folder=folder / ".claude-code",
+            max_new_tokens=plan.max_new_tokens,
+        )
+    else:
+        backend = DocentBackend.connect(
+            settings,
+            candidate,
+            version,
+            collection_id=collection_id,
+            name=f"Judge run: {candidate.name} {version}, {len(plan.sessions)} sessions",
+            max_new_tokens=plan.max_new_tokens,
+        )
     folder.mkdir(parents=True, exist_ok=True)
     about = {
         "candidate": candidate.name,
         "model": candidate.model,
+        "via": candidate.via,
         "prompt_version": version,
         "prompts": version_hash(candidate.name, version),
         "episodes": plan.episodes,
@@ -886,9 +1031,14 @@ def send_run(
         "max_new_tokens": plan.max_new_tokens,
         "started": started.isoformat(timespec="seconds"),
     }
+    if direct:
+        about["claude_code"] = backend.about()
     outcome = Outcome() if outcome is None else outcome
     _write(folder, outcome, about)  # the run is there, with nothing read yet
-    say(f"Docent collection {backend.collection_id}: {backend.url}")
+    if direct:
+        say(f"{backend.login.words} Nothing is uploaded to Docent.")
+    else:
+        say(f"Docent collection {backend.collection_id}: {backend.url}")
 
     def heard(line: str) -> None:
         _write(folder, outcome, about)  # what has been read so far
@@ -896,7 +1046,10 @@ def send_run(
 
     try:
         uploaded = backend.upload(plan.sessions, settings.swe_chat_revision)
-        say(f"{uploaded} sessions uploaded, {len(plan.sessions) - uploaded} already there.")
+        if direct:
+            say(f"{uploaded} sessions written for Claude Code to read.")
+        else:
+            say(f"{uploaded} sessions uploaded, {len(plan.sessions) - uploaded} already there.")
         run_judge(
             plan.sessions,
             candidate,
@@ -918,6 +1071,8 @@ def send_run(
             {"session": number, "reading": reading, "error": settings.redact(error)}
             for number, reading, error in outcome.failed
         ]
+        if direct:
+            backend.close()  # the sessions written for Claude Code go, however the run ended
         _write(folder, outcome, about)
     return outcome, folder
 
@@ -953,6 +1108,11 @@ def _report_sizes(sizes: Sizes, candidate: Candidate, max_new_tokens: int) -> No
         f" {sizes.nothing_to_ask} readings have nothing to ask and aren't sent."
     )
     cost = sizes.cost(candidate, max_new_tokens)
+    if candidate.via == CLAUDE_CODE:
+        print(
+            "Through Claude Code a Claude plan isn't charged by the call: the run draws on the"
+            " plan's usage. What follows is what the same tokens cost at the API's list prices."
+        )
     print(
         f"Input at list price: ${cost['input']:,.2f}, or about ${cost['input_cached']:,.2f} if"
         " each session is read from the provider's cache after its first reading."
@@ -974,7 +1134,8 @@ def _report(outcome: Outcome, folder: Path, episodes: str, redact=str) -> None:
     print(
         f"Tokens: {tokens['input_tokens']:,} in, {tokens['output_tokens']:,} out."
         f" At list price that is ${cost:,.2f}: an upper bound, since cached input is priced"
-        " as fresh unless Docent reports it."
+        " as fresh unless Docent reports it. For a judge reached through Claude Code it is"
+        " Claude Code's own figure."
     )
     problems: Counter = Counter()
     for found in log["problems"]:
@@ -993,7 +1154,8 @@ def _report(outcome: Outcome, folder: Path, episodes: str, redact=str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Run a judge candidate's prompt version over sessions, through Docent"
+        description="Run a judge candidate's prompt version over sessions: through Docent, or"
+        " for a candidate reached through Claude Code, from this machine"
     )
     parser.add_argument("session_ids", nargs="*", help="SWE-chat session IDs to read")
     parser.add_argument("--sessions", type=Path, help="a file of session IDs (lines, or a CSV)")
@@ -1018,7 +1180,10 @@ def main() -> None:
         help="also write the first session's requests, as the judge reads them, to this folder",
     )
     parser.add_argument(
-        "--check", action="store_true", help="list Docent's catalog entries for the model and stop"
+        "--check",
+        action="store_true",
+        help="list Docent's catalog entries for the model, or say whether Claude Code is"
+        " signed in, and stop",
     )
     parser.add_argument("--yes", action="store_true", help="don't ask before sending")
     args = parser.parse_args()
@@ -1026,6 +1191,12 @@ def main() -> None:
     settings = load_settings()
     candidate = CANDIDATES[args.candidate]
     try:
+        if args.check and candidate.via == CLAUDE_CODE:
+            from comprehension_analysis.judge_claude_code import login
+
+            found = login()
+            print(found.problem or found.words)
+            return
         if args.check:
             backend = DocentBackend.connect(
                 settings, candidate, args.prompts, collection_id=args.collection or ""

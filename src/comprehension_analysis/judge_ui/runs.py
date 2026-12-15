@@ -33,9 +33,11 @@ PILOT_SAMPLE = REPO / "sampling" / "pilot_sample.csv"
 
 RUN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")  # a run's folder, and its address
 RUNNING, FINISHED, CUT_SHORT, INTERRUPTED = "running", "finished", "cut short", "interrupted"
+PART_READ = "part read"  # it reached its end, and some of its readings failed or weren't sent
 STATE_WORDS = {
     RUNNING: "Running",
     FINISHED: "Finished",
+    PART_READ: "Finished, not all read",
     CUT_SHORT: "Stopped early",
     INTERRUPTED: "Interrupted",
 }
@@ -135,14 +137,37 @@ class Run:
     def session_ids(self) -> list[str]:
         return [str(session_id) for session_id in self.about.get("sessions") or []]
 
+    @property
+    def planned(self) -> int:
+        """How many readings the run was to make: each of its readings, on each session."""
+        return len(self.about.get("readings") or []) * len(self.session_ids)
+
+    def unread(self) -> tuple[int, int]:
+        """How many of those failed, and how many weren't sent: what they build on (the
+        deliveries, a detector's findings) wasn't there. A reading of one session counts as
+        one."""
+        failed = self.about.get("failed")
+        counts = self.about.get("not_sent")
+        not_sent = 0
+        for count in counts.values() if isinstance(counts, dict) else []:
+            try:
+                not_sent += int(count)
+            except (TypeError, ValueError):
+                continue
+        return (len(failed) if isinstance(failed, list) else 0), not_sent
+
     def state(self, running: bool = False) -> str:
         """Where the run stands. A run with no end written and no one running it was
-        interrupted: its process stopped before it could say so."""
+        interrupted: its process stopped before it could say so. One that reached its end
+        without all of its readings is part read, not finished: a label it lacks wasn't
+        read, which isn't a no."""
         if running:
             return RUNNING
         if self.finished is None:
             return INTERRUPTED
-        return CUT_SHORT if self.about.get("error") else FINISHED
+        if self.about.get("error"):
+            return CUT_SHORT
+        return PART_READ if any(self.unread()) else FINISHED
 
     def table(self, name: str) -> pd.DataFrame:
         """One of the run's tables; empty when it isn't written yet, or can't be read."""
@@ -166,12 +191,14 @@ class Run:
         return rows
 
     def totals(self) -> dict[str, float]:
-        """Calls answered, tokens in and out, and their cost at list price."""
+        """Readings the log has a row for (read: by a call, or with nothing to ask), calls
+        answered, tokens in and out, and their cost at list price."""
         log = self.table("judge_runs")
         if log.empty:
-            return {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+            return {"read": 0, "calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
         answered = log[_numbers(log, "input_tokens") > 0]
         return {
+            "read": len(log),
             "calls": len(answered),
             "input_tokens": int(_numbers(log, "input_tokens").sum()),
             "output_tokens": int(_numbers(log, "output_tokens").sum()),
@@ -180,21 +207,27 @@ class Run:
 
     def by_reading(self) -> list[dict]:
         """A row per reading: how many sessions it has a log row for, how many of those
-        were answered by the model, tokens and cost."""
+        were answered by the model, tokens and cost; the longest answer, since one that
+        reaches the cap is cut off; and who served the calls, which for a model reached
+        through a router is whoever the router picked."""
         log = self.table("judge_runs")
         rows = []
         if log.empty:
             return rows
         for reading, group in log.groupby("reading", sort=False):
             efforts = sorted({str(e) for e in group["reasoning_effort"] if _said(e)})
+            answered = group[_numbers(group, "input_tokens") > 0]
+            served = sorted({str(p) for p in answered.get("provider", []) if _said(p)})
             rows.append(
                 {
                     "reading": str(reading),
                     "sessions": len(group),
-                    "calls": int((_numbers(group, "input_tokens") > 0).sum()),
+                    "calls": len(answered),
                     "effort": ", ".join(efforts),
                     "input_tokens": int(_numbers(group, "input_tokens").sum()),
                     "output_tokens": int(_numbers(group, "output_tokens").sum()),
+                    "longest": int(_numbers(group, "output_tokens").max()),
+                    "served": served,
                     "cost_usd": float(_numbers(group, "cost_usd").sum()),
                 }
             )

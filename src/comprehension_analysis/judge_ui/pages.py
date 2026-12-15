@@ -10,93 +10,233 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, tzinfo
 from html import escape
+from urllib.parse import quote
 
 from comprehension_analysis.rater_tool.pages import LAZY_SCRIPT, STYLE, legend, session_view
 from comprehension_analysis.rater_tool.proposal import Proposal
 
 JUDGE_STYLE = """
-header.bar { display: flex; align-items: center; gap: 18px; }
-header.bar h1 { flex: 1; }
-header.bar a { font-size: 13px; }
-main.judge { max-width: 980px; margin: 0 auto; padding: 14px 24px 80px; flex: none; }
-main.judge h2 { font-size: 15px; margin: 26px 0 8px; }
-main.judge h3 { font-size: 14px; margin: 18px 0 6px; }
-.note { color: var(--muted); font-size: 13px; }
-.card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; margin: 12px 0;
+/* The judge pages' own look, over the rater tool's (STYLE).
+   - The record is set in a reading serif: what was said in a session, and what the judge
+     wrote about it. The pages' own words and controls are in the system's sans.
+   - Every voice has a rule of its color down its left side: the human's blue, the agent's
+     green and a subagent's purple, as in the rater tool, and yellow for the judge. A yes
+     the judge gave is marked in the same yellow, as with a highlighter.
+   - The dark bar is these pages' alone. The rater tool's is white: a rater can tell at a
+     glance which of the two they are on. */
+body.judge-pages { --serif: Charter, "Bitstream Charter", "Iowan Old Style", Cambria, Georgia,
+    serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --bar: #1e2430; --rule: #cfd4dc; --hush: #f4f5f7; --judge: #f2cb4e; --judge-tint: #fff9df;
+  --judge-ink: #5c4300; --caution: #d98a12;
+  font-size: 15px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
+body.judge-pages :focus-visible { outline: 2px solid var(--caution); outline-offset: 2px;
+  border-radius: 3px; }
+
+header.bar { display: flex; align-items: center; gap: 20px; padding: 0 28px; min-height: 50px;
+  background: var(--bar); border-bottom: 0; }
+header.bar .brand { color: #fff; font-weight: 650; font-size: 15px; text-decoration: none;
+  letter-spacing: 0.01em; padding: 2px 0; box-shadow: inset 0 -3px 0 var(--judge); }
+header.bar nav { display: flex; flex-wrap: wrap; gap: 2px; margin-left: auto; }
+header.bar nav a { color: #c5ccd8; font-size: 14px; text-decoration: none; padding: 6px 12px;
+  border-radius: 6px; }
+header.bar nav a:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
+header.bar nav a[aria-current] { color: #fff; background: rgba(255, 255, 255, 0.15); }
+
+main.judge { max-width: 1020px; margin: 0 auto; padding: 30px 28px 96px; flex: none; }
+main.judge > h1 { font: 600 30px/1.2 var(--serif); letter-spacing: -0.012em;
+  margin: 0 0 10px; }
+main.judge h2 { font-size: 20px; font-weight: 650; line-height: 1.3; margin: 44px 0 10px;
+  padding-top: 18px; border-top: 1px solid var(--line); scroll-margin-top: 12px; }
+main.judge > h2:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+main.judge h3 { font: 600 19px/1.3 var(--serif); margin: 30px 0 8px;
+  scroll-margin-top: 12px; }
+main.judge p { margin: 10px 0; max-width: 78ch; }
+main.judge a { color: inherit; text-decoration-color: #aab1bd; text-decoration-thickness: 1px;
+  text-underline-offset: 2px; }
+main.judge a:hover { text-decoration-color: currentColor; }
+.note { color: var(--muted); font-size: 13.5px; }
+.lede { font-size: 15.5px; }
+.lede .state { margin-right: 6px; vertical-align: 1px; }
+.jump { color: var(--muted); font-size: 13.5px; display: flex; flex-wrap: wrap; gap: 6px 8px;
+  align-items: center; max-width: none; }
+main.judge .jump a { color: var(--ink); text-decoration: none; padding: 2px 10px;
+  border: 1px solid var(--rule); border-radius: 999px; }
+main.judge .jump a:hover { border-color: var(--ink); }
+.sub { font-weight: 600; font-size: 13.5px; color: #3d434c; margin: 20px 0 4px; }
+button + .note, a.go + .note, a.plain + .note { margin-left: 10px; }
+/* A session's own header, under the bar: not the bar, whose links are light on dark. */
+body.judge-pages > header:not(.bar) a { color: inherit; text-decoration-color: #aab1bd; }
+.hidden-labels { color: var(--muted); font-style: italic; }
+
+/* Notices. A caution has an amber rule; something that went wrong, a red one. */
+.card { border: 1px solid var(--line); border-radius: 10px; padding: 14px 18px; margin: 16px 0;
   background: var(--paper); }
-.card.warn { border-color: #ecd6a6; background: var(--mark-tint); }
-.card.bad { border-color: #f1b9b7; background: #fdf1f0; }
-.checks { list-style: none; padding: 0; margin: 6px 0; }
-.checks li { padding: 3px 0 3px 24px; position: relative; }
+.card.warn, .card.bad { border: 0; border-left: 4px solid var(--caution);
+  border-radius: 0 8px 8px 0; background: var(--mark-tint); padding: 12px 18px; }
+.card.bad { border-left-color: #c8372d; background: #fdf1f0; }
+.card ul { margin: 6px 0 2px; padding-left: 20px; }
+.checks { list-style: none; padding: 0; margin: 8px 0 10px; }
+.checks li { padding: 3px 0 3px 26px; position: relative; }
 .checks li::before { position: absolute; left: 2px; font-weight: 700; }
 .checks li.ok::before { content: "\\2713"; color: #2d6a3e; }
 .checks li.missing::before { content: "\\2717"; color: var(--alert); }
 .checks li.optional::before { content: "\\2013"; color: var(--muted); }
-.state { display: inline-block; font-size: 12px; font-weight: 600; padding: 0 8px;
-  border-radius: 9px; line-height: 20px; white-space: nowrap; }
+
+/* Where a run stands. */
+.state { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px;
+  font-weight: 600; padding: 2px 10px 2px 9px; border-radius: 999px; line-height: 18px;
+  white-space: nowrap; }
+.state::before { content: ""; width: 7px; height: 7px; border-radius: 50%;
+  background: currentColor; }
 .state.running { background: #e4ecff; color: #1f4fae; }
 .state.finished { background: #e3f3e8; color: #1f6a3a; }
-.state.cut-short, .state.interrupted { background: #fff1d6; color: #8a5300; }
-.figures { display: flex; flex-wrap: wrap; gap: 10px 32px; margin: 10px 0; }
-.figure b { display: block; font-size: 20px; font-weight: 650;
+.state.cut-short, .state.interrupted, .state.part-read { background: #fff1d6;
+  color: #8a5300; }
+@media (prefers-reduced-motion: no-preference) {
+  .state.running::before { animation: going 1.4s ease-in-out infinite; }
+  @keyframes going { 50% { opacity: 0.25; } } }
+
+/* What a run cost: the money first, the counts after it. */
+.figures { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 40px;
+  margin: 20px 0 16px; padding: 16px 0 14px; border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line); }
+.figure b { display: block; font-size: 22px; font-weight: 600; line-height: 1.2;
   font-variant-numeric: tabular-nums; }
-.figure span { font-size: 12px; color: var(--muted); }
-form .field { margin: 16px 0; }
-form .field > label, form legend { font-weight: 600; display: block; margin-bottom: 4px;
-  padding: 0; }
-fieldset { border: 0; padding: 0; margin: 16px 0; }
-label.pick { display: block; font-weight: 400; margin: 3px 0; }
-label.pick.off { color: var(--muted); }
-select, input { font: inherit; }
-button.go, a.go { background: var(--human); color: #fff; border: 0; border-radius: 6px;
-  padding: 7px 14px; cursor: pointer; text-decoration: none; display: inline-block; }
-button.go[disabled] { background: #b8c2d6; cursor: not-allowed; }
-button.plain, a.plain { background: var(--shade); border: 1px solid var(--line);
-  border-radius: 6px; padding: 5px 12px; cursor: pointer; color: var(--ink);
-  text-decoration: none; display: inline-block; }
+.figure:first-child b { font-size: 32px; letter-spacing: -0.01em; }
+.figure span { font-size: 12.5px; color: var(--muted); }
+
+/* Forms. */
+form .field { margin: 20px 0; }
+form .field > label, form legend { font-weight: 650; font-size: 16px; display: block;
+  margin-bottom: 6px; padding: 0; }
+fieldset { border: 0; padding: 0; margin: 22px 0; }
+label.pick { display: block; width: fit-content; min-width: min(340px, 100%);
+  box-sizing: border-box; font-weight: 400; margin: 1px -10px; padding: 5px 10px;
+  border-radius: 7px; cursor: pointer; }
+label.pick:hover { background: var(--hush); }
+label.pick:has(input:checked) { background: #eceff3; }
+label.pick.off { color: var(--muted); cursor: default; }
+label.pick.off:hover { background: none; }
+td label.pick { margin: 0; padding: 0; min-width: 0; white-space: nowrap; }
+td label.pick:hover, td label.pick:has(input:checked) { background: none; }
+tr:has(td input:checked) td { background: #f3f5f8; }
+p > label.pick { margin-bottom: 6px; }
+input[type=checkbox], input[type=radio] { accent-color: var(--ink); width: 15px; height: 15px;
+  margin: 0 7px 0 0; vertical-align: -2px; }
+select, input, textarea { font: inherit; }
+select, input[type=text], input[type=number], textarea { border: 1px solid var(--rule);
+  border-radius: 7px; padding: 6px 10px; background: var(--paper); color: var(--ink); }
+select { max-width: 100%; }
+textarea { width: 100%; max-width: 560px; box-sizing: border-box; }
+input[type=file]::file-selector-button { font: inherit; color: var(--ink);
+  background: var(--paper); border: 1px solid var(--rule); border-radius: 7px;
+  padding: 6px 13px; margin-right: 12px; cursor: pointer; }
+button.go, a.go, main.judge a.go { background: var(--ink); color: #fff;
+  border: 1px solid var(--ink); border-radius: 7px; padding: 8px 17px; font-weight: 600;
+  cursor: pointer; text-decoration: none; display: inline-block; }
+button.go:hover, a.go:hover { background: #000; }
+button.go[disabled] { background: #c3c8d0; border-color: #c3c8d0; cursor: not-allowed; }
+button.plain, a.plain, main.judge a.plain { background: var(--paper);
+  border: 1px solid var(--rule); border-radius: 7px; padding: 6px 13px; cursor: pointer;
+  color: var(--ink); text-decoration: none; display: inline-block; }
+button.plain:hover, a.plain:hover { border-color: var(--ink); }
 form.inline { display: inline; }
+
+/* The ways to add a session, at the top of their page. */
+.ways { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 8px; max-width: none; }
+main.judge .ways a.plain { padding: 9px 15px; font-weight: 600; }
+
+/* Finding a session on this machine by its project's name. */
+form.finder { display: flex; gap: 8px; margin: 8px 0 4px; }
+form.finder input[type=search] { flex: 1; max-width: 420px; border: 1px solid var(--rule);
+  border-radius: 7px; padding: 8px 12px; background: var(--paper); }
+.project { margin: 18px 0 6px; }
+.project > b { font-size: 15.5px; }
+main.judge .project table { margin: 4px 0 0; }
+main.judge .project td { padding-top: 6px; padding-bottom: 6px; }
+main.judge .project td:first-child { white-space: nowrap; }
+td.starts { font: 14.5px/1.5 var(--serif); width: 62%; }
+
+/* Tables: flush with the text's edge, quiet headings, figures in line. */
+main.judge table { margin: 8px 0 18px; }
+main.judge th, main.judge td { padding: 9px 22px 9px 0; vertical-align: top;
+  border-bottom-color: var(--line); font-size: 14px; }
+main.judge th { font-size: 12.5px; font-weight: 600; color: var(--muted);
+  vertical-align: bottom; border-bottom-color: var(--rule); padding-top: 4px;
+  padding-bottom: 6px; }
+main.judge th:last-child, main.judge td:last-child { padding-right: 0; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 table.wide { width: 100%; }
-pre.log { max-height: 260px; overflow: auto; }
-pre.score { font-size: 12px; overflow-x: auto; white-space: pre; }
-.hidden-labels { color: var(--muted); font-style: italic; }
-.sub { font-weight: 600; font-size: 13px; margin: 12px 0 2px; }
-textarea { font: inherit; width: 100%; max-width: 560px; box-sizing: border-box; }
-td label.pick { margin: 0; white-space: nowrap; }
-.explained { margin: 6px 0 10px; }
-main.judge table { margin: 6px 0 14px; }
-main.judge h3, main.judge h2 { scroll-margin-top: 12px; }
-/* A label's row, then the words it is about and the judge's reasons. */
-tr.unit.context td { border-bottom: 0; padding-bottom: 2px; }
-tr.about td { padding-top: 0; padding-bottom: 10px; }
-.quote { display: flex; gap: 10px; margin: 3px 0; align-items: baseline; }
-.quote .who { flex: none; width: 104px; color: var(--muted); font-size: 12px; }
-.quote .words { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 2px 8px;
-  border-left: 3px solid var(--tool); border-radius: 0 4px 4px 0; }
-.quote.human .words { border-left-color: var(--human); background: var(--human-tint); }
+pre.log { max-height: 260px; overflow: auto; background: var(--hush);
+  border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px;
+  font: 12.5px/1.65 var(--mono); }
+pre.score { font: 12px/1.5 var(--mono); overflow-x: auto; white-space: pre; padding: 12px 14px;
+  border-radius: 8px; }
+.explained { margin: 8px 0 12px; padding-left: 12px; border-left: 3px solid var(--judge); }
+.explained .text, .why .text { font: 14.5px/1.55 var(--serif); color: #26282c; }
+
+/* A label's row: its values, then the words it is about, each voice with its rule, and the
+   judge's reasons. */
+main.judge tr.unit td { border-bottom: 0; border-top: 1px solid var(--rule); padding-top: 13px;
+  padding-bottom: 5px; }
+main.judge tbody tr.unit:first-child td { border-top: 0; }
+main.judge tr.about td { padding-top: 0; padding-bottom: 16px; border-bottom: 0; }
+mark { background: var(--judge); color: var(--judge-ink); font-weight: 650; padding: 1px 8px;
+  border-radius: 4px; }
+td.no { color: var(--muted); }
+a.at, main.judge a.at { font: 600 13px/1 var(--mono); text-decoration: none;
+  background: #eceff3; padding: 3px 7px; border-radius: 5px; white-space: nowrap; }
+main.judge a.at:hover { background: var(--ink); color: #fff; }
+.quote { display: grid; grid-template-columns: 136px minmax(0, 1fr); gap: 12px; margin: 7px 0;
+  align-items: baseline; }
+.quote .who { color: var(--muted); font-size: 12.5px; text-align: right; }
+.quote .words { font: 15.5px/1.55 var(--serif); overflow-wrap: anywhere; padding: 3px 12px;
+  border-left: 3px solid var(--tool); }
+.quote.human .words { border-left-color: var(--human); background: var(--human-tint);
+  border-radius: 0 6px 6px 0; }
 .quote.agent .words { border-left-color: var(--agent); }
 .quote.subagent .words { border-left-color: var(--subagent); }
-.why { margin: 4px 0 8px; }
-.why .text { color: #333; }
-details.reasons { margin: 2px 0 0 114px; font-size: 13px; }
+.quote > i { color: var(--muted); font-size: 13.5px; }
+details.reasons { margin: 6px 0 0 148px; font-size: 13.5px; }
 details.reasons > summary { color: var(--muted); }
-details.key { margin: 8px 0 14px; }
+details.reasons > summary:hover { color: var(--ink); }
+.why { margin: 8px 0 10px; padding-left: 12px; border-left: 3px solid var(--judge); }
+.unread { color: #6b4200; background: var(--mark-tint); border-left: 3px solid var(--caution);
+  padding: 6px 14px; border-radius: 0 6px 6px 0; }
+main.judge p.unread { max-width: none; }
+details.key { margin: 12px 0 18px; border: 1px solid var(--line); border-radius: 10px;
+  padding: 10px 16px; }
+details.key > summary { font-weight: 650; }
+details.key[open] > summary { margin-bottom: 6px; }
 details.key > p { margin: 4px 0; }
-details.key > summary { font-weight: 600; }
 details.key td, details.key th { vertical-align: top; }
-a.at { font-family: ui-monospace, monospace; font-weight: 600; }
+main.judge details > summary { cursor: pointer; }
+
 /* The judge's labels under a message, on a session's own page. */
-.judged { margin: 8px 0 2px; padding: 5px 10px 6px; border: 1px solid #ecd6a6;
-  border-radius: 6px; background: var(--mark-tint); font-size: 13px; }
-.judged .by { font-weight: 700; font-size: 11px; letter-spacing: 0.04em; color: #7a4a00;
-  text-transform: uppercase; margin-right: 10px; }
+.judged { margin: 9px 0 2px; padding: 6px 12px 7px; border: 0;
+  border-left: 3px solid var(--judge); border-radius: 0 6px 6px 0;
+  background: var(--judge-tint); font-size: 13.5px; }
+.judged .by { font-weight: 700; font-size: 12.5px; color: var(--judge-ink);
+  margin-right: 12px; }
 .judged .lab { display: inline-block; margin-right: 16px; }
 .judged .lab b { font-weight: 650; }
 .judged details { margin-top: 4px; }
-.judged details > summary { color: #7a4a00; }
+.judged details > summary { color: var(--judge-ink); }
 header .marks { font-size: 12px; color: var(--muted); margin-top: 4px; }
 header .marks a { margin-right: 6px; }
 .msg:target { box-shadow: 0 0 0 2px var(--mark); }
+
+@media (max-width: 820px) {
+  header.bar { padding: 6px 14px; gap: 10px; }
+  main.judge { padding: 22px 16px 72px; }
+  main.judge > h1 { font-size: 25px; }
+  main.judge th, main.judge td { padding-right: 12px; }
+  .quote { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .quote .who { text-align: left; }
+  details.reasons { margin-left: 0; }
+  .figures { gap: 10px 26px; }
+}
 """
 
 # The key to the labels is open until it is shut, and then stays shut: in this browser, as
@@ -139,24 +279,40 @@ def document(title: str, body: str, script: str = "") -> str:
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width, initial-scale=1">'
         f"<title>{escape(title)}</title><style>{STYLE}{JUDGE_STYLE}</style></head>"
-        f"<body>{body}" + (f"<script>{script}</script>" if script else "") + "</body></html>"
+        f"<body class=judge-pages>{body}"
+        + (f"<script>{script}</script>" if script else "")
+        + "</body></html>"
     )
 
 
-def bar(title: str, site: Site) -> str:
-    """The top of a judge page: its title, and the places to go."""
-    more = "".join(f'<a href="{escape(to)}">{escape(text)}</a>' for text, to in site.links)
-    new = f'<a href="{site.prefix}/sessions">New sessions</a>' if site.new_sessions else ""
+HOME = "Judge runs"  # the first page's title, and the name on every page's bar
+
+
+def bar(site: Site, current: str = "") -> str:
+    """The top of a judge page: the pages' name, and the places to go, with the one the page
+    belongs to (`current`: runs, new or sessions) marked."""
+
+    def to(place: str, address: str, text: str) -> str:
+        here = " aria-current=page" if place == current else ""
+        return f'<a href="{escape(address)}"{here}>{escape(text)}</a>'
+
+    places = to("runs", f"{site.prefix}/", "All runs")
+    places += to("new", f"{site.prefix}/new", "Start a run")
+    if site.new_sessions:
+        places += to("sessions", f"{site.prefix}/sessions", "Add sessions")
+    places += "".join(to("", address, text) for text, address in site.links)
     return (
-        f"<header class=bar><h1>{escape(title)}</h1>"
-        f'<a href="{site.prefix}/">All runs</a><a href="{site.prefix}/new">Start a run</a>'
-        f"{new}{more}</header>"
+        f'<header class=bar><a class=brand href="{site.prefix}/">{HOME}</a>'
+        f"<nav>{places}</nav></header>"
     )
 
 
-def page(title: str, content: str, site: Site, script: str = "") -> str:
-    """A judge page: the bar with the places to go, then the content."""
-    return document(title, f"{bar(title, site)}<main class=judge>{content}</main>", script)
+def page(title: str, content: str, site: Site, script: str = "", current: str = "") -> str:
+    """A judge page: the bar with the places to go, the page's title, then the content. The
+    first page's title is the name on the bar."""
+    heading = "" if title == HOME else f"<h1>{escape(title)}</h1>"
+    body = f"{bar(site, current)}<main class=judge>{heading}{content}</main>"
+    return document(title, body, script)
 
 
 def usd(amount: float) -> str:
@@ -175,8 +331,10 @@ def when(moment: datetime | None, zone: tzinfo | None = None) -> str:
     return f"{local:%b} {local.day}, {hour}:{local:%M} {half}{named}"
 
 
-def state_badge(state: str, words: str) -> str:
-    return f'<span class="state {state.replace(" ", "-")}">{escape(words)}</span>'
+def state_badge(state: str, words: str, more: str = "") -> str:
+    """Where a run stands, as a badge; `more` is what to say when it is pointed at."""
+    title = f' title="{escape(more)}"' if more else ""
+    return f'<span class="state {state.replace(" ", "-")}"{title}>{escape(words)}</span>'
 
 
 def _token(token: str) -> str:
@@ -187,9 +345,11 @@ def _figure(value: str, label: str) -> str:
     return f"<div class=figure><b>{escape(value)}</b><span>{escape(label)}</span></div>"
 
 
-def message(text: str, kind: str = "") -> str:
-    """A notice at the top of a page. `kind` is warn or bad, or nothing."""
-    return f'<div class="card {kind}">{escape(text)}</div>' if text else ""
+def message(text: str, kind: str = "", lead: str = "") -> str:
+    """A notice at the top of a page. `kind` is warn or bad, or nothing; `lead` is what it
+    opens with, in bold."""
+    opening = f"<b>{escape(lead)}</b> " if lead else ""
+    return f'<div class="card {kind}">{opening}{escape(text)}</div>' if text else ""
 
 
 # The first page: what is set up, and the runs
@@ -211,6 +371,11 @@ def setup_card(setup: Mapping, site: Site, token: str) -> str:
     check = ""
     if setup.get("can_check"):
         check = f'<a class=plain href="{site.prefix}/check">Check Docent</a>'
+        if setup.get("claude_judge"):  # a judge reached through Claude Code, to check that way
+            asked = quote(str(setup["claude_judge"]), safe="")
+            check += (
+                f' <a class=plain href="{site.prefix}/check?judge={asked}">Check Claude Code</a>'
+            )
     return (
         "<div class=card><b>What a run needs</b>"
         f"<ul class=checks>{''.join(items)}</ul>{convert}{check}</div>"
@@ -222,6 +387,8 @@ def runs_table(rows: Sequence[Mapping], site: Site, no_runs: str) -> str:
         return f"<p class=note>{escape(no_runs)}</p>"
     body = []
     for row in rows:
+        # A run whose record doesn't list its readings has no number to be out of.
+        read = f"{row['read']:,} of {row['planned']:,}" if row["planned"] else f"{row['read']:,}"
         body.append(
             "<tr>"
             f'<td><a href="{site.prefix}/runs/{escape(row["name"])}">'
@@ -229,15 +396,16 @@ def runs_table(rows: Sequence[Mapping], site: Site, no_runs: str) -> str:
             f"<td>{escape(row['judge'])}</td>"
             f"<td>{escape(row['sessions'])}</td>"
             f"<td>{escape(row['episodes'])}</td>"
-            f"<td class=num>{row['calls']:,}</td>"
+            f"<td class=num>{read}</td>"
             f"<td class=num>{usd(row['cost_usd'])}</td>"
-            f"<td>{state_badge(row['state'], row['state_words'])}</td>"
+            f"<td>{state_badge(row['state'], row['state_words'], row.get('state_more', ''))}</td>"
             "</tr>"
         )
     return (
         "<table class=wide><thead><tr><th>Started</th><th>Judge and prompts</th><th>Sessions</th>"
-        "<th>Episodes</th><th class=num>Calls</th>"
-        '<th class=num title="Tokens at list price: an upper bound">Cost</th><th></th></tr>'
+        '<th>Episodes</th><th class=num title="The readings that came back, of the ones the'
+        ' run was to make: each of its readings, on each session">Readings</th>'
+        '<th class=num title="The answered calls\' tokens at list price">Cost</th><th></th></tr>'
         f"</thead><tbody>{''.join(body)}</tbody></table>"
     )
 
@@ -259,28 +427,38 @@ def home_page(
         )
     content = (
         f"{current}{setup_card(setup, site, token)}"
-        f'<p><a class=go href="{site.prefix}/new">Start a run</a></p>'
+        f'<p><a class=go href="{site.prefix}/new">Start a run</a>'
+        + (
+            f' <a class=plain href="{site.prefix}/sessions">Add sessions</a>'
+            if site.new_sessions
+            else ""
+        )
+        + "</p>"
         f"<h2>Runs</h2>{runs_table(rows, site, setup['no_runs'])}"
         f"<p class=note>{escape(setup['charged'])}</p>"
     )
-    return page("Judge runs", content, site)
+    return page(HOME, content, site, current="runs")
 
 
 # Starting a run
 
 
-def _pick(name: str, value: str, text: str, kind: str, checked: bool, off: str = "") -> str:
-    """A checkbox or radio button with its label. `off` says why it can't be picked."""
+def _pick(
+    name: str, value: str, text: str, kind: str, checked: bool, off: str = "", note: str = ""
+) -> str:
+    """A checkbox or radio button with its label. `off` says why it can't be picked, and
+    `note` what to know of one that can."""
     attributes = (" checked" if checked and not off else "") + (" disabled" if off else "")
-    why = f" <span class=note>({escape(off)})</span>" if off else ""
+    why = f" <span class=note>({escape(off or note)})</span>" if off or note else ""
     return (
         f'<label class="pick{" off" if off else ""}"><input type={kind} name={name}'
         f' value="{escape(value)}"{attributes}> {escape(text)}{why}</label>'
     )
 
 
-def new_page(site: Site, choices: Mapping, problem: str = "") -> str:
-    """The form for a new run. `choices` holds what can be picked and what is picked now."""
+def new_page(site: Site, choices: Mapping, problem: str = "", note: str = "") -> str:
+    """The form for a new run. `choices` holds what can be picked and what is picked now.
+    `problem` is why the form came back, and `note` what was picked for the person."""
     picked = choices["picked"]
     judges = "".join(
         f'<option value="{escape(value)}"{" selected" if value == picked["judge"] else ""}>'
@@ -326,22 +504,20 @@ def new_page(site: Site, choices: Mapping, problem: str = "") -> str:
     own = ""
     if choices.get("own") is not None:  # the place has a list of sessions brought in
         picks = "".join(
-            _pick("own", str(number), text, "checkbox", number in picked["own"], off)
-            for number, text, off in choices["own"]
+            _pick("own", str(number), text, "checkbox", number in picked["own"], off, note)
+            for number, text, off, note in choices["own"]
         )
         if not picks:
-            picks = (
-                "<p class=note>None brought in yet:"
-                f' <a href="{site.prefix}/sessions#own">bring some in</a>.</p>'
-            )
+            picks = "<p class=note>None brought in yet.</p>"
         if not new:
             sessions = f"<div class=sub>From the study: calibration</div>{sessions}"
         own = (
             f"<div class=sub>{escape(choices['own_title'])}</div>{picks}"
+            f'<p><a class=plain href="{site.prefix}/sessions#add">Add a session</a></p>'
             f"<p class=note>{escape(choices['own_note'])}</p>"
         )
     content = (
-        f"{message(problem, 'bad')}"
+        f"{message(problem, 'bad')}{message(note)}"
         f'<form method=get action="{site.prefix}/cost">'
         "<div class=field><label for=judge>Judge and prompt version</label>"
         f"<select id=judge name=judge>{judges}</select></div>"
@@ -359,7 +535,7 @@ def new_page(site: Site, choices: Mapping, problem: str = "") -> str:
         "<p><button class=go>Work out the cost</button>"
         " <span class=note>Nothing is sent yet.</span></p></form>"
     )
-    return page("Start a run", content, site)
+    return page("Start a run", content, site, current="new")
 
 
 def cost_page(site: Site, plan: Mapping, token: str) -> str:
@@ -388,6 +564,12 @@ def cost_page(site: Site, plan: Mapping, token: str) -> str:
             f" long as on earlier runs here: about {plan['typical_tokens']:,} tokens a call"
             f" ({usd(likely)})."
         )
+    if plan.get("own_count"):
+        expected += (
+            " The tokens are counted as OpenAI's models count them. Another maker's model"
+            " counts in its own way and is billed by its own count, which can be well above"
+            " this one."
+        )
     over = ""
     button = "<button class=go>Send to the judge</button>"
     if plan.get("over_limit"):
@@ -397,11 +579,32 @@ def cost_page(site: Site, plan: Mapping, token: str) -> str:
     if plan.get("busy"):
         busy = message("A run is in progress. This one can be sent when it has finished.", "warn")
         button = "<button class=go disabled>Send to the judge</button>"
+    # A judge asked through Claude Code: who is asked and who pays, and a box to tick.
+    direct, mine = "", ""
+    if plan.get("direct"):
+        if plan.get("no_login"):
+            direct = message(plan["login"], "bad")
+            button = "<button class=go disabled>Send to the judge</button>"
+        else:
+            pays = (
+                "A Claude plan isn't charged by the call: the run draws on the plan's usage,"
+                " and the dollar figures here are what the same tokens cost at the API's list"
+                " prices. If the plan's usage runs out on the way, the calls left fail and say"
+                " so, unless usage credits are on for the account, which are then charged."
+                if plan.get("on_a_plan")
+                else "Each call is billed by the token, and the figures here are what to expect."
+            )
+            direct = message(f"{plan['login']} {pays}", "", "Asked through Claude Code.")
+        mine = (
+            "<p><label class=pick><input type=checkbox name=mine> These sessions may be sent to"
+            " Anthropic under the login Claude Code has on this machine.</label></p>"
+        )
+    listed = " at list price" if plan.get("direct") else ""
     content = (
         f"{over}{busy}"
-        f"<p>{escape(plan['what'])}</p>"
+        f"<p>{escape(plan['what'])}</p>{direct}"
         "<div class=figures>"
-        + _figure(usd(plan["input_usd"] + (likely or 0.0)), "expected")
+        + _figure(usd(plan["input_usd"] + (likely or 0.0)), f"expected{listed}")
         + _figure(usd(plan["input_usd"] + plan["output_at_most_usd"]), "at the very most")
         + _figure(f"{plan['calls']:,}", "calls to the model")
         + _figure(f"{plan['input_tokens']:,}", "input tokens")
@@ -422,12 +625,12 @@ def cost_page(site: Site, plan: Mapping, token: str) -> str:
         " call.</p>"
         f"<h2>Sessions</h2><table><thead><tr><th>Session</th><th class=num>Tokens as the judge"
         f" is shown it{escape(about)}</th><th></th></tr></thead><tbody>{sessions}</tbody></table>"
-        f'<form method=post action="{site.prefix}/runs">{_token(token)}{hidden}'
+        f'<form method=post action="{site.prefix}/runs">{_token(token)}{hidden}{mine}'
         f'<p>{button} <a class=plain href="{site.prefix}/new?{escape(plan["query"])}">'
         "Change it</a></p>"
         f"<p class=note>{escape(plan['sending'])}</p></form>"
     )
-    return page("What this run would cost", content, site)
+    return page("What this run would cost", content, site, current="new")
 
 
 # A run
@@ -483,7 +686,7 @@ def _labels_table(
         if row.get("href"):
             at = f'<a class=at href="{escape(row["href"])}">{at}</a>'
         about = "".join(
-            f'<div class="quote {escape(who.split()[0].lower())}">'
+            f'<div class="quote {escape(re.sub(r"[^a-z]", "", who.split()[0].lower()))}">'
             f"<span class=who>{escape(who)} "
             + (f'<a href="{escape(to)}">{escape(where)}</a>' if to else escape(where))
             + f"</span><span class=words>{escape(words) or '<i>no text</i>'}</span></div>"
@@ -497,16 +700,20 @@ def _labels_table(
                 f"{_reasons(row['reasons'], link)}</details>"
             )
         marked = ' class="unit context"' if about else " class=unit"
-        body.append(
-            f"<tr{marked}><td>{at}</td>"
-            + "".join(f"<td>{escape(cell)}</td>" for cell in row["cells"])
-            + "</tr>"
-        )
+        body.append(f"<tr{marked}><td>{at}</td>" + "".join(map(_value, row["cells"])) + "</tr>")
         if about:
             body.append(f"<tr class=about><td colspan={len(head)}>{about}</td></tr>")
     return (
         f"<table class=wide><thead><tr>{cells}</tr></thead><tbody>{''.join(body)}</tbody></table>"
     )
+
+
+def _value(cell: str) -> str:
+    """A label's value in its table: a yes is marked, as with a highlighter, and a no is
+    quiet, so a column can be read down for where something was found."""
+    if cell == "Yes":
+        return "<td><mark>Yes</mark></td>"
+    return f"<td class=no>{escape(cell)}</td>" if cell == "No" else f"<td>{escape(cell)}</td>"
 
 
 def key_card(lines: Sequence[tuple[str, str, str, str]]) -> str:
@@ -558,6 +765,11 @@ def session_section(session: Mapping) -> str:
         return f"{base}#main-{number}" if base else ""
 
     parts = []
+    if session.get("unread"):
+        parts.append(
+            f"<p class=unread><b>{escape(session.get('unread_words') or 'Not read')}:</b>"
+            f" {escape('; '.join(session['unread']))}.</p>"
+        )
     if session.get("summary"):
         parts.append(f"<p>{escape(session['summary'])}</p>")
     if base:
@@ -637,8 +849,9 @@ def session_page(site: Site, view: Mapping) -> str:
     )
     back, words = view["back"]
     header = (
-        bar(view["title"], site)
-        + f'<header><div class=head><a href="{escape(back)}">{escape(words)}</a> ·'
+        bar(site, "runs" if on is not None else "sessions")
+        + f"<header><h1>{escape(view['title'])}</h1>"
+        f'<div class=head><a href="{escape(back)}">{escape(words)}</a> ·'
         f" {escape(view['about'])} This page quotes the session: keep it with the data.</div>"
         + (f"<div class=marks>{marks}</div>" if marks else "")
         + f"{legend()}</header>"
@@ -675,11 +888,13 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
             " setTimeout(look, 2000); } setTimeout(look, 2000);"
         )
     script += KEY_SCRIPT
-    notices = "".join(message(text, kind) for text, kind in run["notices"])
+    notices = "".join(message(*notice) for notice in run["notices"])  # text, kind, a lead
     figures = (
         "<div class=figures>"
         + _figure(usd(run["cost_usd"]), "at list price")
         + _figure(f"{run['calls']:,}", "calls answered")
+        + (_figure(f"{run['failed']:,}", "failed") if run.get("failed") else "")
+        + (_figure(f"{run['not_sent']:,}", "not sent") if run.get("not_sent") else "")
         + _figure(f"{run['input_tokens']:,}", "tokens in")
         + _figure(f"{run['output_tokens']:,}", "tokens out")
         + "</div>"
@@ -690,23 +905,40 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
             f"<tr><td>{escape(row['reading'])}</td><td>{escape(row['effort'])}</td>"
             f"<td class=num>{row['sessions']:,}</td><td class=num>{row['calls']:,}</td>"
             f"<td class=num>{row['input_tokens']:,}</td><td class=num>{row['output_tokens']:,}</td>"
-            f"<td class=num>{usd(row['cost_usd'])}</td></tr>"
+            f"<td class=num>{row['longest']:,}</td>"
+            f"<td class=num>{usd(row['cost_usd'])}</td>"
+            f"<td>{escape(', '.join(row['served']))}</td></tr>"
             for row in run["readings"]
         )
+        cap = (
+            f" The cap on an answer in this run was {run['max_new_tokens']:,} tokens, the"
+            " model's reasoning included: one that reaches it is cut off."
+            if run.get("max_new_tokens")
+            else ""
+        )
+        routed = f"<p class=note>{escape(run['routed'])}</p>" if run.get("routed") else ""
         readings = (
             "<h2 id=readings>Cost by reading</h2><table><thead><tr><th>Reading</th><th>Effort</th>"
             '<th class=num title="Sessions the reading has a row for in the log">Sessions</th>'
             '<th class=num title="Of those, the ones the model was asked">Calls</th>'
-            "<th class=num>Tokens in</th><th class=num>Tokens out</th><th class=num>Cost</th>"
-            f"</tr></thead><tbody>{body}</tbody></table>"
+            "<th class=num>Tokens in</th><th class=num>Tokens out</th>"
+            f'<th class=num title="The most tokens one answer took.{escape(cap)}">Longest'
+            " answer</th><th class=num>Cost</th>"
+            '<th title="Who answered the calls: as Docent names them, or Claude Code">Served'
+            " by</th>"
+            f"</tr></thead><tbody>{body}</tbody></table>{routed}"
         )
     troubles = ""
     if run["troubles"]:
-        troubles = (
-            "<h2>What didn't go through</h2><ul>"
-            + "".join(f"<li>{escape(line)}</li>" for line in run["troubles"])
-            + "</ul>"
-        )
+        items = []
+        for trouble in run["troubles"]:  # a line, or a line and a way to more: (words, address)
+            line, link = (trouble, None) if isinstance(trouble, str) else trouble
+            more = ""
+            if link:
+                words, to = link
+                more = f' <a href="{escape(to)}" target=_blank rel=noopener>{escape(words)}</a>'
+            items.append(f"<li>{escape(line)}{more}</li>")
+        troubles = f"<h2 id=troubles>What didn't go through</h2><ul>{''.join(items)}</ul>"
     sessions = "".join(session_section(session) for session in run["sessions"])
     score = ""
     if run.get("score"):
@@ -726,7 +958,7 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
         ]
         places += ['<a href="#score">Score</a>'] if score else []
         places += ['<a href="#readings">Cost by reading</a>'] if readings else []
-        jump = f"<p class=note>Jump to: {' · '.join(places)}</p>"
+        jump = f"<p class=jump>Jump to {' '.join(places)}</p>"
     links = []
     if run.get("collection_url"):
         links.append(
@@ -750,15 +982,38 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
             )
         said = f"<h2>What the judge said</h2>{about}{jump}{sessions}"
     content = (
-        f"<p>{state} {escape(run['what'])}</p>{notices}{figures}"
+        f"<p class=lede>{state} {escape(run['what'])}</p>{notices}{figures}"
         f"<p>{' '.join(links)}</p>"
         f"{progress}{troubles}{said}{score}{readings}"
         f"<p class=note>{escape(run['files'])}</p>"
     )
-    return page(run["title"], content, site, script)
+    return page(run["title"], content, site, script, current="runs")
 
 
 # New sessions
+
+
+# The search box: what it finds is swapped in while someone types. Without scripts the box is
+# a form like any other, and Find asks for the page again.
+FIND_SCRIPT = """
+(() => {
+  const form = document.querySelector('form.finder');
+  const found = document.getElementById('found');
+  if (!form || !found) return;
+  const box = form.querySelector('input[type=search]');
+  let asked = 0, waiting;
+  box.addEventListener('input', () => {
+    clearTimeout(waiting);
+    waiting = setTimeout(async () => {
+      const mine = ++asked;
+      try {
+        const reply = await fetch(form.dataset.find + '?q=' + encodeURIComponent(box.value));
+        if (reply.ok && mine === asked) found.innerHTML = await reply.text();
+      } catch (error) {}
+    }, 220);
+  });
+})();
+"""
 
 
 def _pool_part(site: Site, pool: Mapping, token: str) -> str:
@@ -812,10 +1067,12 @@ def _pool_part(site: Site, pool: Mapping, token: str) -> str:
         )
     else:
         listed = "<p class=note>None yet.</p>"
+        if pool["can_add"]:
+            listed = '<p class=note>None yet. <a href="#draw">Add one</a>.</p>'
     add = ""
     if pool["can_add"]:
         add = (
-            "<h3>Add sessions</h3>"
+            "<h3 id=draw>Add sessions</h3>"
             f'<form method=post action="{site.prefix}/sessions/draw">{_token(token)}'
             "<div class=field><label for=count>Draw at random</label>"
             f"<input id=count type=number name=count min=1 max={pool['most_drawn']} value=5>"
@@ -851,16 +1108,20 @@ UPLOAD_SCRIPT = """
   const form = document.getElementById('upload');
   if (!form) return;
   const card = document.getElementById('upload-said');
-  const show = lines => {
+  const show = (lines, numbers = []) => {
     card.querySelector('ul').replaceChildren(...lines.map(text => {
       const line = document.createElement('li'); line.textContent = text; return line;
     }));
+    const run = card.querySelector('p');
+    run.hidden = !numbers.length;
+    run.querySelector('a').href =
+      form.dataset.new + '?from=list' + numbers.map(n => '&own=' + Number(n)).join('');
     card.hidden = !lines.length;
     if (lines.length) card.scrollIntoView({block: 'nearest'});
   };
   try {
-    const kept = sessionStorage.getItem('own-said');
-    if (kept) { show(JSON.parse(kept)); sessionStorage.removeItem('own-said'); }
+    const kept = JSON.parse(sessionStorage.getItem('own-said') || 'null');
+    if (kept) { show(kept.lines || [], kept.numbers || []); sessionStorage.removeItem('own-said'); }
   } catch (error) {}
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -870,7 +1131,7 @@ UPLOAD_SCRIPT = """
     if (files.length > most) { show(['At most ' + most + ' files at a time.']); return; }
     const send = form.querySelector('input[name=send]').checked ? '1' : '';
     form.querySelector('button').disabled = true;
-    const lines = [];
+    const lines = [], numbers = [];
     for (const [place, file] of files.entries()) {
       show([...lines, 'File ' + (place + 1) + ' of ' + files.length + ': bringing it in…']);
       let what;
@@ -879,11 +1140,15 @@ UPLOAD_SCRIPT = """
           form.action + '?name=' + encodeURIComponent(file.name) + '&send=' + send,
           {method: 'POST', body: file, headers: {
             'X-Judge-Token': form.dataset.token, 'Content-Type': 'application/octet-stream'}});
-        what = (await reply.json()).what || 'refused (' + reply.status + ')';
+        const said = await reply.json();
+        what = said.what || 'refused (' + reply.status + ')';
+        numbers.push(...(said.numbers || []));
       } catch (error) { what = 'it could not be sent to the page'; }
       lines.push(file.name + ': ' + what + '.');
     }
-    try { sessionStorage.setItem('own-said', JSON.stringify(lines)); } catch (error) {}
+    try {
+      sessionStorage.setItem('own-said', JSON.stringify({lines, numbers}));
+    } catch (error) {}
     location.replace(form.dataset.back + '?at=' + Date.now() + '#own');
   });
 })();
@@ -891,24 +1156,40 @@ UPLOAD_SCRIPT = """
 
 SENDING = (
     "A run uploads the sessions it reads to Docent, which keeps a copy, and sends them on to"
-    " the model provider. So a session brought in is kept on this machine, and no run can"
-    " read it, until it is marked as one that may be sent. Mark only a session that is yours"
-    " to send, or that is public under a license that allows it. The PI's rule for people's"
-    " own sessions is that they never go to Docent (#134): leave those unmarked. Nothing is"
-    " redacted on the way in, and these are not study data: collecting sessions for the study"
-    " waits on the PI's review (#31)."
+    " the model's provider: for a judge reached through OpenRouter, to OpenRouter and to"
+    " whichever provider it picks for each call, which the run's page names. So a session"
+    " brought in is kept on this machine, and no run can read it, until it is marked as one"
+    " that may be sent. Mark only a session that is yours to send, or that is public under a"
+    " license that allows it. The PI's rule for people's own sessions is that they never go"
+    " to Docent (#134): leave those unmarked. Nothing is redacted on the way in: a log holds"
+    " whatever passed through the session, a key or a sign-in code that was typed or printed"
+    " included. These are not study data: collecting sessions for the study waits on the"
+    " PI's review (#31)."
+)
+# What is added where a judge can be reached through Claude Code.
+SENDING_DIRECT = (
+    " A judge reached through Claude Code is the exception: it asks Anthropic from this"
+    " machine under the login Claude Code has here, sends Docent nothing, and can read a"
+    " session kept on this machine as it is. The page asks before it does."
 )
 OWN_TITLE = "From a file of your own"
+OWN_TITLE_WITH_GITHUB = "From a file, or from a public GitHub repo"
 
 
 def _own_part(site: Site, own: Mapping, token: str) -> str:
-    """The sessions brought in: the list, and the way to bring more: a file. `own` also
-    holds `result` (what was just done) and `problem` (why something wasn't)."""
+    """The sessions brought in: the list, and the ways to bring more: a file, or a public
+    GitHub repo. `own` also holds `result` (what was just done), `problem` (why something
+    wasn't) and `found` (what a look at a repo found)."""
     notice = message(own.get("problem") or "", "bad")
     if own.get("result"):
         done = own["result"]
         notes = "".join(f"<li>{escape(note)}</li>" for note in done["notes"])
-        notice += f"<div class=card><b>{escape(done['said'])}</b><ul>{notes}</ul></div>"
+        run = ""
+        if own.get("kept"):
+            run = f'<p class=note>{escape(own["kept"])} <a href="#list">To the list</a></p>'
+        if own.get("run_on"):
+            run += f'<p><a class=go href="{escape(own["run_on"])}">Start a run on these</a></p>'
+        notice += f"<div class=card><b>{escape(done['said'])}</b><ul>{notes}</ul>{run}</div>"
     rows = []
     for entry in own["entries"]:
         why = f" <span class=note>({escape(entry['why'])})</span>" if entry["why"] else ""
@@ -948,11 +1229,27 @@ def _own_part(site: Site, own: Mapping, token: str) -> str:
         listed = "<p class=note>None yet.</p>"
     add = ""
     if own["can_add"]:
-        add = (
-            "<h3>Bring in a file</h3>"
+        finder = own.get("finder")
+        if finder is not None:
+            add = (
+                "<h3 id=add>Find a session on this machine</h3>"
+                f'<form class=finder method=get action="{site.prefix}/sessions#add"'
+                f' data-find="{site.prefix}/sessions/find">'
+                "<input type=search name=find autocomplete=off spellcheck=false"
+                f' placeholder="Type a project\'s name" aria-label="A project\'s name"'
+                f' value="{escape(finder["typed"])}"> <button class=plain>Find</button></form>'
+                f"<p class=note>Looks in {escape(finder['where'])}, where Claude Code keeps a"
+                " log of each session on this machine. Nothing is copied or sent by"
+                " looking.</p>"
+                f"<div id=found>{found_logs(site, finder, token)}</div>"
+                "<h3 id=file>Or choose a file yourself</h3>"
+            )
+        else:
+            add = "<h3 id=add>Bring in a file</h3>"
+        add += (
             f'<form id=upload action="{site.prefix}/sessions/upload"'
             f' data-token="{escape(token)}" data-back="{site.prefix}/sessions"'
-            f' data-most="{own["most_files"]}">'
+            f' data-new="{site.prefix}/new" data-most="{own["most_files"]}">'
             '<div class=field><input type=file multiple accept=".jsonl,.json,.txt,.log"></div>'
             "<label class=pick><input type=checkbox name=send> These may be sent to Docent and"
             " the model provider: they are mine to send.</label>"
@@ -964,32 +1261,175 @@ def _own_part(site: Site, own: Mapping, token: str) -> str:
             f" {own['most_mb']} MB. A file that isn't a Claude Code log, or holds a session of"
             " the study, is left out.</p></form>"
         )
+        if own.get("github"):
+            add += (
+                "<h3 id=github>Pull from a public GitHub repo</h3>"
+                f'<form method=post action="{site.prefix}/sessions/github#own">{_token(token)}'
+                "<div class=field><label for=repo>The repo</label>"
+                '<input id=repo type=text name=repo placeholder="owner/name" spellcheck=false'
+                f' value="{escape(own.get("repo") or "")}">'
+                " <button class=plain>Look at the repo</button>"
+                "<p class=note>For a repo whose sessions Entire.io saves with the code."
+                " Looking reads none of them: only whether there are any, and the repo's"
+                " license. Only public repos on github.com are asked, without your saved"
+                " sign-ins.</p></div></form>"
+            )
+        found = own.get("found")
+        if found:
+            off = "" if found["passes_on"] else " disabled"
+            pull = ""
+            if found["any"]:
+                pull = (
+                    f'<form method=post action="{site.prefix}/sessions/github/pull#own">'
+                    f"{_token(token)}<input type=hidden name=repo"
+                    f' value="{escape(found["repo"])}">'
+                    "<div class=field><label for=count>Pull the latest</label>"
+                    f"<input id=count type=number name=count min=1"
+                    f" max={own['most_checkpoints']} value=3> checkpoints</div>"
+                    "<div class=field><label for=ids>Or these, by checkpoint ID</label>"
+                    "<textarea id=ids name=ids rows=3 spellcheck=false></textarea>"
+                    f"<p class=note>One to a line, at most {own['most_checkpoints']}: 12"
+                    " characters, or a 26-character ULID. With IDs written here, the count"
+                    " above isn't used.</p></div>"
+                    f"<label class=pick><input type=checkbox name=send{off}> They may be sent"
+                    " to Docent and the model provider.</label>"
+                    "<p><button class=plain>Pull and convert</button></p>"
+                    "<p class=note>Each session of each checkpoint is fetched and converted."
+                    " One that isn't a Claude Code log is left out, and so is one of the"
+                    " study's.</p></form>"
+                )
+            add += (
+                f"<div class=card><b>{escape(found['repo'])}</b>"
+                f"<p>{escape(found['license'])}</p><p>{escape(found['holds'])}</p>{pull}</div>"
+            )
+    hub = ", or the sessions Entire.io saved in a public GitHub repo" if own.get("github") else ""
     return (
         f"<h2 id=own>{escape(own['title'])}</h2>"
-        f"{notice}<div class=card id=upload-said hidden><b>Files brought in</b><ul></ul></div>"
+        f"{notice}<div class=card id=upload-said hidden><b>Files brought in</b><ul></ul>"
+        "<p hidden><a class=go>Start a run on these</a></p></div>"
         "<p>Sessions that are in no SWE-chat release: a Claude Code log from your own"
-        " machine. No rater is asked to label them, so the judge's labels on them are"
-        " shown to everyone here. A page names one by its number on this list."
-        f" {escape(own['where'])}</p>"
+        f" machine{hub}. No rater is asked to label them, so the judge's labels on them are"
+        " shown to everyone here.</p>"
         f'<div class="card warn"><b>Kept on this machine until you say otherwise.</b>'
-        f" {escape(SENDING)}</div>"
-        f"<h3>On the list</h3>{listed}{add}"
+        f" {escape(SENDING)}{escape(SENDING_DIRECT) if own.get('direct') else ''}</div>"
+        # Bringing one in comes before the list: it is what the page is opened for.
+        f"{add}<h3 id=list>On the list</h3>"
+        f"<p class=note>A page names one by its number on this list. {escape(own['where'])}</p>"
+        f"{listed}"
+    )
+
+
+def _size(size: int) -> str:
+    """A file's size as a person reads it."""
+    return f"{size / 1e6:,.1f} MB" if size >= 1e6 else f"{max(1, round(size / 1e3)):,} kB"
+
+
+def found_logs(site: Site, finder: Mapping, token: str) -> str:
+    """The logs on this machine that go by what was typed, to tick and bring in: a project
+    at a time, each session with when it was last written, its size and how the human's
+    first words start. The search box swaps this in while someone types."""
+    projects = finder["projects"]
+    if not projects:
+        if finder["typed"]:
+            return "<p class=note>No project on this machine goes by that name.</p>"
+        return f"<p class=note>No Claude Code sessions in {escape(finder['where'])}.</p>"
+    parts = []
+    for project in projects:
+        rows = []
+        for log in project["logs"]:
+            starts = (
+                f"<td class=starts>{escape(log['starts'])}</td>"
+                if log["starts"]
+                else "<td class=note>No typed words in its first lines</td>"
+            )
+            if log["listed"]:
+                pick = (
+                    f'<label class="pick off"><input type=checkbox disabled>'
+                    f" {escape(log['when'])}</label>"
+                    f" <span class=note>on the list as {escape(log['listed'])}</span>"
+                )
+            else:
+                pick = (
+                    f'<label class=pick><input type=checkbox name=log value="{escape(log["key"])}">'
+                    f" {escape(log['when'])}</label>"
+                )
+            rows.append(f"<tr><td>{pick}</td><td class=num>{_size(log['size'])}</td>{starts}</tr>")
+        shown = len(project["logs"])
+        count = "1 session" if project["count"] == 1 else f"{project['count']:,} sessions"
+        if project["count"] > shown:
+            count += f", the latest {shown} shown"
+        where = f"{escape(project['path'])}, " if project["path"] else ""
+        parts.append(
+            f"<div class=project><b>{escape(project['name'])}</b>"
+            f" <span class=note>{where}{count}</span>"
+            f"<table class=wide><tbody>{''.join(rows)}</tbody></table></div>"
+        )
+    more = ""
+    if finder["more"]:
+        others = (
+            "1 more project matches"
+            if finder["more"] == 1
+            else (f"{finder['more']:,} more projects match")
+        )
+        more = f"<p class=note>{others}: type more of the name.</p>"
+    if not finder["typed"]:
+        more += (
+            "<p class=note>These are the projects worked in latest. Type a name for another.</p>"
+        )
+    return (
+        f'<form method=post action="{site.prefix}/sessions/find#own">{_token(token)}'
+        f'<input type=hidden name=find value="{escape(finder["typed"])}">'
+        f"{''.join(parts)}{more}"
+        "<label class=pick><input type=checkbox name=send> These may be sent to Docent and the"
+        " model provider: they are mine to send.</label>"
+        f"<p><button class=go>Bring in the ticked ones</button>"
+        f" <span class=note>Up to {finder['most']} at a time.</span></p></form>"
     )
 
 
 def pool_page(site: Site, pool: Mapping | None, token: str, own: Mapping | None = None) -> str:
     """The sessions a run can read beside the study's: the new ones of a newer SWE-chat
-    release (`pool`) and the ones brought in from a file (`own`), each where
+    release (`pool`) and the ones brought in from a file or from GitHub (`own`), each where
     the place has them."""
-    content = (_pool_part(site, pool, token) if pool is not None else "") + (
-        _own_part(site, own, token) if own is not None else ""
-    )
-    if pool is not None and own is not None:
+    release = _pool_part(site, pool, token) if pool is not None else ""
+    brought = _own_part(site, own, token) if own is not None else ""
+    # Where a session can be brought in here, that part comes first: it is what the page is
+    # most often opened for. Elsewhere the release's sessions are the ones that can be added.
+    adds = own is not None and own["can_add"]
+    content = brought + release if adds else release + brought
+    # The ways to add a session, first: each is further down the page.
+    ways = []
+    if own is not None and own["can_add"]:
+        if own.get("finder") is not None:
+            ways.append(("#add", "Find a session on this machine"))
+            ways.append(("#file", "Choose a log file"))
+        else:
+            ways.append(("#add", "Choose a log file"))
+        if own.get("github"):
+            ways.append(("#github", "Pull from a public GitHub repo"))
+    if pool is not None:
+        ways.append(("#release", "Take from a newer SWE-chat release"))
+    if len(ways) > 1:
+        links = "".join(f'<a class=plain href="{to}">{escape(text)}</a>' for to, text in ways)
         content = (
-            '<p class=note>On this page: <a href="#release">From a newer SWE-chat release</a>'
-            f' · <a href="#own">{escape(own["title"])}</a></p>' + content
+            "<p>Sessions from outside the study, for a judge to read. Ways to add one:</p>"
+            f"<p class=ways>{links}</p>{_listed_now(pool, own)}{content}"
         )
-    return page("New sessions", content, site, UPLOAD_SCRIPT if own is not None else "")
+    script = UPLOAD_SCRIPT + FIND_SCRIPT if own is not None else ""
+    return page("Add sessions", content, site, script, current="sessions")
+
+
+def _listed_now(pool: Mapping | None, own: Mapping | None) -> str:
+    """How many sessions are on each list already, with the way to each list: the lists
+    come after the ways to add."""
+    have = []
+    if own is not None and own["entries"]:
+        have.append(f'<a href="#list">{len(own["entries"]):,} brought in</a>')
+    if pool is not None and pool["entries"]:
+        have.append(f'<a href="#release">{len(pool["entries"]):,} from the newer release</a>')
+    if not have:
+        return ""
+    return f"<p class=note>On the lists now: {' and '.join(have)}.</p>"
 
 
 # Docent's catalog, and converting
@@ -1020,6 +1460,28 @@ def check_page(site: Site, model: str, entries: Sequence[Mapping], problem: str 
         " the Docent account your Docent key belongs to.</p>"
     )
     return page("Docent check", content, site)
+
+
+def claude_check_page(site: Site, said: str, ready: bool, on_a_plan: bool) -> str:
+    """What Claude Code said of itself on this machine: `said`, in a sentence. No model was
+    asked."""
+    if not ready:
+        return page("Claude Code check", message(said, "bad"), site)
+    pays = (
+        "A judge reached through it draws on the plan's usage, which Claude Code shows under"
+        " /usage. Nothing is charged by the call unless usage credits are on for the account"
+        " and the plan's limit is passed."
+        if on_a_plan
+        else "A judge reached through it is billed by the token, to that account."
+    )
+    content = (
+        f"<p>{escape(said)}</p><p>{escape(pays)}</p>"
+        "<p>Each call is one run of <code>claude -p</code> with no tools, none of the account's"
+        " connectors, no settings files and no saved session. It is given none of this page's"
+        " keys: with an API key in its environment Claude Code would use the key in place of"
+        " the login.</p>"
+    )
+    return page("Claude Code check", content, site)
 
 
 def convert_page(
