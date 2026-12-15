@@ -49,6 +49,9 @@ addopts = "-ra"
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# explore/ holds throwaway prototypes, written without the linter. They are left as their
+# author wrote them until they are kept or dropped. Their tests still run.
+extend-exclude = ["explore"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]

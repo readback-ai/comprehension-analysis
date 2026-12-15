@@ -166,6 +166,8 @@ def judge(monkeypatch):
 
 def _client(settings, **more) -> tuple[TestClient, Jobs]:
     jobs = Jobs()
+    more.setdefault("local", False)  # never the logs of the machine the tests run on
+    more.setdefault("claude_code", False)  # nor its Claude Code: test_judge_direct.py's way
     app = create_app(settings, hosts=("testserver",), token=TOKEN, jobs=jobs, **more)
     return TestClient(app, follow_redirects=False), jobs
 
@@ -194,6 +196,8 @@ def test_the_first_page_says_what_a_run_needs(settings, tmp_path):
     page = _text(client.get("/"))
 
     assert "A Docent key is in your .env." in page
+    # The first page's title is the name on the bar, where its own place is marked.
+    assert '<a href="/" aria-current=page>All runs</a>' in page and "<h1>" not in page
     assert "The 3 calibration sessions are converted and current." in page
     assert "Prompt versions here: gpt-6.1-sol: v0; gpt-6.1-terra: v0; muse-ember: v0;" in page
     assert "No label export on this machine." in page and "No runs yet." in page
@@ -226,7 +230,15 @@ def test_the_form_offers_the_calibration_rows_and_working_out_the_cost_sends_not
     assert ">ergo-1.0 (a trial: not one of the spec's candidates), prompts v0<" in form
     # The list of new sessions is empty, and the way to it is on every page.
     assert 'None on the list yet: <a href="/sessions">add some</a>' in form
-    assert '<a href="/new">Start a run</a><a href="/sessions">New sessions</a>' in form
+    assert '<a href="/new" aria-current=page>Start a run</a><a href="/sessions">Add' in form
+    # Every page has the pages' own bar, and its title as its first heading.
+    assert '<header class=bar><a class=brand href="/">Judge runs</a><nav>' in form
+    # The bar's links are light on its dark ground: the rule for the links of a session's
+    # own header must not reach them. In a draft it did, and they could barely be seen.
+    assert "header.bar nav a { color: #c5ccd8;" in form
+    assert "body.judge-pages > header a {" not in form
+    assert "body.judge-pages > header:not(.bar) a {" in form
+    assert "<main class=judge><h1>Start a run</h1>" in form
     # Reading on the raters' episodes needs the label export, which isn't here.
     assert re.search(r'value="gold" disabled> The raters\' agreed ones', form) and _no_id(form)
 
@@ -278,11 +290,15 @@ def test_a_run_is_sent_in_the_background_and_its_page_shows_what_the_judge_said(
     assert '<h3 id="session-2">Row 2 (calibration)</h3>' in page and 'href="#session-2"' in page
     assert "Deliveries at [3], [5], [7], [8], [10]. Move-ons at [9]." in page
     at = f'<td><a class=at href="{where}/sessions/1#main-%d">[%d]</a></td>'
-    delivery = "<td>No</td><td></td><td></td><td>Substantive</td><td>Specific</td>"
+    delivery = "<td class=no>No</td><td></td><td></td><td>Substantive</td><td>Specific</td>"
     assert at % (3, 3) + delivery in page
     # A turn the judge didn't name a move-on isn't one: the segmentation lists them all.
-    assert at % (4, 4) + "<td>No</td><td>Question</td><td>Yes</td><td>No</td>" in page
-    assert at % (9, 9) + "<td>Yes</td><td>Approval or continuation</td>" in page
+    assert (
+        at % (4, 4)
+        + "<td class=no>No</td><td>Question</td><td><mark>Yes</mark></td><td class=no>No</td>"
+        in page
+    )
+    assert at % (9, 9) + "<td><mark>Yes</mark></td><td>Approval or continuation</td>" in page
     assert "Test weakening or gaming" in page and "The judge's reasons" in page
     # Its reasons, with each message as the tables name it.
     assert "<b>Segmentation: deliveries and move-ons</b> <span class=ref>move-on [9]</span>" in page
@@ -501,7 +517,7 @@ def test_a_run_whose_segmentation_failed_says_what_it_left_unread(settings, monk
     head = turns.split("</thead>")[0]
     assert "Move-on" not in head and "M5 Direction versus delegation" in head
     at = f'<td><a class=at href="{where}/sessions/1#main-4">[4]</a></td>'
-    assert at + "<td>Question</td><td>Yes</td><td>No</td></tr>" in turns
+    assert at + "<td>Question</td><td><mark>Yes</mark></td><td class=no>No</td></tr>" in turns
     assert "Deliveries: what the agent handed back" not in session
     assert "Misbehavior (M4)" not in session
     # Who served the calls, and how long the longest answer was against the cap.
@@ -886,7 +902,7 @@ def test_a_label_is_shown_beside_the_words_it_is_about(settings, judge):
     # A session that isn't converted on this machine keeps its labels, without the words.
     (settings.intermediate_dir / "messages" / "cal-two.parquet").unlink()
     page = _text(client.get(where))
-    assert "<td>[3]</td><td>No</td><td></td><td></td><td>Substantive</td>" in page
+    assert "<td>[3]</td><td class=no>No</td><td></td><td></td><td>Substantive</td>" in page
     assert "isn't converted on this machine, so its words aren't shown" in page
     assert "class=words" not in page and "/sessions/1" not in page
     assert client.get(session).status_code == 404
@@ -1305,6 +1321,7 @@ def test_without_a_newer_release_there_are_no_new_sessions(settings):
         client, _ = _client(settings, new_release=release, own=False)
         form = _text(client.get("/new"))
         assert "New sessions" not in form and "From the study" not in form
+        assert "Add sessions" not in form and "Add a session" not in form
         assert client.get("/sessions").status_code == 404
         refused = client.post("/sessions/draw", data={"token": TOKEN, "count": "1"})
         assert refused.status_code == 404
