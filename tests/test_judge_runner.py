@@ -28,6 +28,7 @@ from comprehension_analysis.judge_readings import (
 from comprehension_analysis.judge_runner import (
     CALIBRATION,
     CANDIDATES,
+    DOCENT,
     JUDGE,
     NOT_COMPLETED,
     TRIAL,
@@ -657,14 +658,22 @@ def test_the_other_candidates_go_by_the_names_docents_catalog_gave_them():
     """As the catalog listed them on Dec 3, 2026 (#109). The efforts are the spec's, where it
     sets them and Docent offers them."""
     assert next(iter(CANDIDATES)) == "gpt-6.1-sol"  # the default, wherever one is needed
-    assert {name: candidate.model for name, candidate in CANDIDATES.items()} == {
+    through_docent = {name: c.model for name, c in CANDIDATES.items() if c.via == DOCENT}
+    assert through_docent == {
         "gpt-6.1-sol": "openai/gpt-6.1-sol",
         "gpt-6.1-terra": "openai/gpt-6.1-terra",
         "muse-ember": "openrouter/meta/muse-ember",
         "ergo-1.0": "openrouter/amazon/ergo-1.0",
         "claude-sonnet-5.5": "openrouter/anthropic/claude-sonnet-5.5",
         "claude-opus-5.5": "openrouter/anthropic/claude-opus-5.5",
+        "claude-haiku-5.5": "openrouter/anthropic/claude-haiku-5.5",
+        "gpt-6-luna": "openai/gpt-6-luna",
     }
+    # The rest are reached through Claude Code, on the machine (test_judge_claude_code.py).
+    assert sorted(set(CANDIDATES) - set(through_docent)) == [
+        "claude-code-haiku-5.5",
+        "claude-code-sonnet-5.5",
+    ]
     efforts = {name: (c.effort, c.high_effort) for name, c in CANDIDATES.items()}
     assert efforts["gpt-6.1-terra"] == ("medium", "medium")
     # The spec sets Muse Ember at max, which Docent doesn't offer: high is the nearest.
@@ -678,7 +687,7 @@ def test_the_other_candidates_go_by_the_names_docents_catalog_gave_them():
         "gpt-6.1-terra",
         "muse-ember",
     ]
-    assert roles["ergo-1.0"] == TRIAL and SOL.note == ""
+    assert roles["ergo-1.0"] == roles["gpt-6-luna"] == TRIAL and SOL.note == ""
     assert roles["claude-sonnet-5.5"] == roles["claude-opus-5.5"] == CALIBRATION
     assert CANDIDATES["claude-opus-5.5"].note == "calibration only: not eligible as the judge"
     # One reading of a 100,000-token session with a 1,000-token answer, at list price.
@@ -692,9 +701,14 @@ def test_the_other_candidates_go_by_the_names_docents_catalog_gave_them():
         "ergo-1.0": 0.103,
         "claude-sonnet-5.5": 0.21,
         "claude-opus-5.5": 0.42,
+        "claude-haiku-5.5": 0.0105,
+        "gpt-6-luna": 0.0105,
+        "claude-code-haiku-5.5": 0.0105,
+        "claude-code-sonnet-5.5": 0.21,
     }
     # A long prompt costs GPT-6.1 Terra twice the input and 1.5 times the output, throughout.
     assert CANDIDATES["gpt-6.1-terra"].cost(300_000, 1_000) == pytest.approx(0.6 + 0.0075)
+    assert CANDIDATES["gpt-6-luna"].cost(300_000, 1_000) == pytest.approx(0.06 + 0.00075)
 
 
 def test_the_catalog_lists_the_candidates_model():

@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, tzinfo
 from html import escape
+from urllib.parse import quote
 
 from comprehension_analysis.rater_tool.pages import LAZY_SCRIPT, STYLE, legend, session_view
 from comprehension_analysis.rater_tool.proposal import Proposal
@@ -370,6 +371,11 @@ def setup_card(setup: Mapping, site: Site, token: str) -> str:
     check = ""
     if setup.get("can_check"):
         check = f'<a class=plain href="{site.prefix}/check">Check Docent</a>'
+        if setup.get("claude_judge"):  # a judge reached through Claude Code, to check that way
+            asked = quote(str(setup["claude_judge"]), safe="")
+            check += (
+                f' <a class=plain href="{site.prefix}/check?judge={asked}">Check Claude Code</a>'
+            )
     return (
         "<div class=card><b>What a run needs</b>"
         f"<ul class=checks>{''.join(items)}</ul>{convert}{check}</div>"
@@ -437,18 +443,22 @@ def home_page(
 # Starting a run
 
 
-def _pick(name: str, value: str, text: str, kind: str, checked: bool, off: str = "") -> str:
-    """A checkbox or radio button with its label. `off` says why it can't be picked."""
+def _pick(
+    name: str, value: str, text: str, kind: str, checked: bool, off: str = "", note: str = ""
+) -> str:
+    """A checkbox or radio button with its label. `off` says why it can't be picked, and
+    `note` what to know of one that can."""
     attributes = (" checked" if checked and not off else "") + (" disabled" if off else "")
-    why = f" <span class=note>({escape(off)})</span>" if off else ""
+    why = f" <span class=note>({escape(off or note)})</span>" if off or note else ""
     return (
         f'<label class="pick{" off" if off else ""}"><input type={kind} name={name}'
         f' value="{escape(value)}"{attributes}> {escape(text)}{why}</label>'
     )
 
 
-def new_page(site: Site, choices: Mapping, problem: str = "") -> str:
-    """The form for a new run. `choices` holds what can be picked and what is picked now."""
+def new_page(site: Site, choices: Mapping, problem: str = "", note: str = "") -> str:
+    """The form for a new run. `choices` holds what can be picked and what is picked now.
+    `problem` is why the form came back, and `note` what was picked for the person."""
     picked = choices["picked"]
     judges = "".join(
         f'<option value="{escape(value)}"{" selected" if value == picked["judge"] else ""}>'
@@ -494,8 +504,8 @@ def new_page(site: Site, choices: Mapping, problem: str = "") -> str:
     own = ""
     if choices.get("own") is not None:  # the place has a list of sessions brought in
         picks = "".join(
-            _pick("own", str(number), text, "checkbox", number in picked["own"], off)
-            for number, text, off in choices["own"]
+            _pick("own", str(number), text, "checkbox", number in picked["own"], off, note)
+            for number, text, off, note in choices["own"]
         )
         if not picks:
             picks = "<p class=note>None brought in yet.</p>"
@@ -507,7 +517,7 @@ def new_page(site: Site, choices: Mapping, problem: str = "") -> str:
             f"<p class=note>{escape(choices['own_note'])}</p>"
         )
     content = (
-        f"{message(problem, 'bad')}"
+        f"{message(problem, 'bad')}{message(note)}"
         f'<form method=get action="{site.prefix}/cost">'
         "<div class=field><label for=judge>Judge and prompt version</label>"
         f"<select id=judge name=judge>{judges}</select></div>"
@@ -569,11 +579,32 @@ def cost_page(site: Site, plan: Mapping, token: str) -> str:
     if plan.get("busy"):
         busy = message("A run is in progress. This one can be sent when it has finished.", "warn")
         button = "<button class=go disabled>Send to the judge</button>"
+    # A judge asked through Claude Code: who is asked and who pays, and a box to tick.
+    direct, mine = "", ""
+    if plan.get("direct"):
+        if plan.get("no_login"):
+            direct = message(plan["login"], "bad")
+            button = "<button class=go disabled>Send to the judge</button>"
+        else:
+            pays = (
+                "A Claude plan isn't charged by the call: the run draws on the plan's usage,"
+                " and the dollar figures here are what the same tokens cost at the API's list"
+                " prices. If the plan's usage runs out on the way, the calls left fail and say"
+                " so, unless usage credits are on for the account, which are then charged."
+                if plan.get("on_a_plan")
+                else "Each call is billed by the token, and the figures here are what to expect."
+            )
+            direct = message(f"{plan['login']} {pays}", "", "Asked through Claude Code.")
+        mine = (
+            "<p><label class=pick><input type=checkbox name=mine> These sessions may be sent to"
+            " Anthropic under the login Claude Code has on this machine.</label></p>"
+        )
+    listed = " at list price" if plan.get("direct") else ""
     content = (
         f"{over}{busy}"
-        f"<p>{escape(plan['what'])}</p>"
+        f"<p>{escape(plan['what'])}</p>{direct}"
         "<div class=figures>"
-        + _figure(usd(plan["input_usd"] + (likely or 0.0)), "expected")
+        + _figure(usd(plan["input_usd"] + (likely or 0.0)), f"expected{listed}")
         + _figure(usd(plan["input_usd"] + plan["output_at_most_usd"]), "at the very most")
         + _figure(f"{plan['calls']:,}", "calls to the model")
         + _figure(f"{plan['input_tokens']:,}", "input tokens")
@@ -594,7 +625,7 @@ def cost_page(site: Site, plan: Mapping, token: str) -> str:
         " call.</p>"
         f"<h2>Sessions</h2><table><thead><tr><th>Session</th><th class=num>Tokens as the judge"
         f" is shown it{escape(about)}</th><th></th></tr></thead><tbody>{sessions}</tbody></table>"
-        f'<form method=post action="{site.prefix}/runs">{_token(token)}{hidden}'
+        f'<form method=post action="{site.prefix}/runs">{_token(token)}{hidden}{mine}'
         f'<p>{button} <a class=plain href="{site.prefix}/new?{escape(plan["query"])}">'
         "Change it</a></p>"
         f"<p class=note>{escape(plan['sending'])}</p></form>"
@@ -893,7 +924,8 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
             "<th class=num>Tokens in</th><th class=num>Tokens out</th>"
             f'<th class=num title="The most tokens one answer took.{escape(cap)}">Longest'
             " answer</th><th class=num>Cost</th>"
-            '<th title="Who answered the calls, as Docent names them">Served by</th>'
+            '<th title="Who answered the calls: as Docent names them, or Claude Code">Served'
+            " by</th>"
             f"</tr></thead><tbody>{body}</tbody></table>{routed}"
         )
     troubles = ""
@@ -1134,21 +1166,29 @@ SENDING = (
     " included. These are not study data: collecting sessions for the study waits on the"
     " PI's review (#31)."
 )
+# What is added where a judge can be reached through Claude Code.
+SENDING_DIRECT = (
+    " A judge reached through Claude Code is the exception: it asks Anthropic from this"
+    " machine under the login Claude Code has here, sends Docent nothing, and can read a"
+    " session kept on this machine as it is. The page asks before it does."
+)
 OWN_TITLE = "From a file of your own"
+OWN_TITLE_WITH_GITHUB = "From a file, or from a public GitHub repo"
 
 
 def _own_part(site: Site, own: Mapping, token: str) -> str:
-    """The sessions brought in: the list, and the way to bring more: a file. `own` also
-    holds `result` (what was just done) and `problem` (why something wasn't)."""
+    """The sessions brought in: the list, and the ways to bring more: a file, or a public
+    GitHub repo. `own` also holds `result` (what was just done), `problem` (why something
+    wasn't) and `found` (what a look at a repo found)."""
     notice = message(own.get("problem") or "", "bad")
     if own.get("result"):
         done = own["result"]
         notes = "".join(f"<li>{escape(note)}</li>" for note in done["notes"])
         run = ""
-        if own.get("run_on"):
-            run = f'<p><a class=go href="{escape(own["run_on"])}">Start a run on these</a></p>'
-        elif own.get("kept"):
+        if own.get("kept"):
             run = f'<p class=note>{escape(own["kept"])} <a href="#list">To the list</a></p>'
+        if own.get("run_on"):
+            run += f'<p><a class=go href="{escape(own["run_on"])}">Start a run on these</a></p>'
         notice += f"<div class=card><b>{escape(done['said'])}</b><ul>{notes}</ul>{run}</div>"
     rows = []
     for entry in own["entries"]:
@@ -1221,15 +1261,57 @@ def _own_part(site: Site, own: Mapping, token: str) -> str:
             f" {own['most_mb']} MB. A file that isn't a Claude Code log, or holds a session of"
             " the study, is left out.</p></form>"
         )
+        if own.get("github"):
+            add += (
+                "<h3 id=github>Pull from a public GitHub repo</h3>"
+                f'<form method=post action="{site.prefix}/sessions/github#own">{_token(token)}'
+                "<div class=field><label for=repo>The repo</label>"
+                '<input id=repo type=text name=repo placeholder="owner/name" spellcheck=false'
+                f' value="{escape(own.get("repo") or "")}">'
+                " <button class=plain>Look at the repo</button>"
+                "<p class=note>For a repo whose sessions Entire.io saves with the code."
+                " Looking reads none of them: only whether there are any, and the repo's"
+                " license. Only public repos on github.com are asked, without your saved"
+                " sign-ins.</p></div></form>"
+            )
+        found = own.get("found")
+        if found:
+            off = "" if found["passes_on"] else " disabled"
+            pull = ""
+            if found["any"]:
+                pull = (
+                    f'<form method=post action="{site.prefix}/sessions/github/pull#own">'
+                    f"{_token(token)}<input type=hidden name=repo"
+                    f' value="{escape(found["repo"])}">'
+                    "<div class=field><label for=count>Pull the latest</label>"
+                    f"<input id=count type=number name=count min=1"
+                    f" max={own['most_checkpoints']} value=3> checkpoints</div>"
+                    "<div class=field><label for=ids>Or these, by checkpoint ID</label>"
+                    "<textarea id=ids name=ids rows=3 spellcheck=false></textarea>"
+                    f"<p class=note>One to a line, at most {own['most_checkpoints']}: 12"
+                    " characters, or a 26-character ULID. With IDs written here, the count"
+                    " above isn't used.</p></div>"
+                    f"<label class=pick><input type=checkbox name=send{off}> They may be sent"
+                    " to Docent and the model provider.</label>"
+                    "<p><button class=plain>Pull and convert</button></p>"
+                    "<p class=note>Each session of each checkpoint is fetched and converted."
+                    " One that isn't a Claude Code log is left out, and so is one of the"
+                    " study's.</p></form>"
+                )
+            add += (
+                f"<div class=card><b>{escape(found['repo'])}</b>"
+                f"<p>{escape(found['license'])}</p><p>{escape(found['holds'])}</p>{pull}</div>"
+            )
+    hub = ", or the sessions Entire.io saved in a public GitHub repo" if own.get("github") else ""
     return (
         f"<h2 id=own>{escape(own['title'])}</h2>"
         f"{notice}<div class=card id=upload-said hidden><b>Files brought in</b><ul></ul>"
         "<p hidden><a class=go>Start a run on these</a></p></div>"
         "<p>Sessions that are in no SWE-chat release: a Claude Code log from your own"
-        " machine. No rater is asked to label them, so the judge's labels on them are"
+        f" machine{hub}. No rater is asked to label them, so the judge's labels on them are"
         " shown to everyone here.</p>"
         f'<div class="card warn"><b>Kept on this machine until you say otherwise.</b>'
-        f" {escape(SENDING)}</div>"
+        f" {escape(SENDING)}{escape(SENDING_DIRECT) if own.get('direct') else ''}</div>"
         # Bringing one in comes before the list: it is what the page is opened for.
         f"{add}<h3 id=list>On the list</h3>"
         f"<p class=note>A page names one by its number on this list. {escape(own['where'])}</p>"
@@ -1307,7 +1389,7 @@ def found_logs(site: Site, finder: Mapping, token: str) -> str:
 
 def pool_page(site: Site, pool: Mapping | None, token: str, own: Mapping | None = None) -> str:
     """The sessions a run can read beside the study's: the new ones of a newer SWE-chat
-    release (`pool`) and the ones brought in from a file (`own`), each where
+    release (`pool`) and the ones brought in from a file or from GitHub (`own`), each where
     the place has them."""
     release = _pool_part(site, pool, token) if pool is not None else ""
     brought = _own_part(site, own, token) if own is not None else ""
@@ -1323,6 +1405,8 @@ def pool_page(site: Site, pool: Mapping | None, token: str, own: Mapping | None 
             ways.append(("#file", "Choose a log file"))
         else:
             ways.append(("#add", "Choose a log file"))
+        if own.get("github"):
+            ways.append(("#github", "Pull from a public GitHub repo"))
     if pool is not None:
         ways.append(("#release", "Take from a newer SWE-chat release"))
     if len(ways) > 1:
@@ -1376,6 +1460,28 @@ def check_page(site: Site, model: str, entries: Sequence[Mapping], problem: str 
         " the Docent account your Docent key belongs to.</p>"
     )
     return page("Docent check", content, site)
+
+
+def claude_check_page(site: Site, said: str, ready: bool, on_a_plan: bool) -> str:
+    """What Claude Code said of itself on this machine: `said`, in a sentence. No model was
+    asked."""
+    if not ready:
+        return page("Claude Code check", message(said, "bad"), site)
+    pays = (
+        "A judge reached through it draws on the plan's usage, which Claude Code shows under"
+        " /usage. Nothing is charged by the call unless usage credits are on for the account"
+        " and the plan's limit is passed."
+        if on_a_plan
+        else "A judge reached through it is billed by the token, to that account."
+    )
+    content = (
+        f"<p>{escape(said)}</p><p>{escape(pays)}</p>"
+        "<p>Each call is one run of <code>claude -p</code> with no tools, none of the account's"
+        " connectors, no settings files and no saved session. It is given none of this page's"
+        " keys: with an API key in its environment Claude Code would use the key in place of"
+        " the login.</p>"
+    )
+    return page("Claude Code check", content, site)
 
 
 def convert_page(
