@@ -1,9 +1,9 @@
 """Sessions brought in from outside SWE-chat (docs/judge-ui.md): a Claude Code log uploaded
-as a file.
+as a file, or the sessions Entire.io saved in a public GitHub repo (github.py).
 
 They are kept apart from the study's data and from the new SWE-chat sessions, under
 `own-sessions/` in the data folder: each log as it came, its conversion, and the list of them.
-A page calls one Uploaded session 3, by its number on the list.
+A page calls one Uploaded session 3 or GitHub session 4, by its number on the list.
 
 Three rules hold for every one of them:
 
@@ -11,15 +11,15 @@ Three rules hold for every one of them:
   keeps a copy of each session it reads, and on to the model provider. The PI's rule for
   people's own sessions (#134) is that they are never uploaded to Docent, so a session is
   listed as kept on this machine, and a run can't read it, until it is marked as one that may
-  be sent. A log that came under terms that don't allow passing it on can't be marked: a file
-  of your own always can.
+  be sent. A session from a repo whose license doesn't allow passing its content on can't be
+  marked.
 - It is never one of the study's sessions. A log is left out when the session it holds is in
   the study's release or the rating queue, by the agent's own ID for the session, which the
   log carries: a rater may be asked to label it, and mustn't find the judge's labels on it
   here. If the queue comes to list one later, it is treated as a queue session from then on.
-- Nothing is redacted on the way in. What the file holds is what is kept, and what is sent
-  if sending is allowed. These are not study data (#31): collecting sessions for the study
-  waits on the PI's ethics review, a license filter, redaction and a pinned snapshot.
+- Nothing is redacted on the way in. What the file or the repo holds is what is kept, and
+  what is sent if sending is allowed. These are not study data (#31): collecting sessions for
+  the study waits on the PI's ethics review, a license filter, redaction and a pinned snapshot.
 """
 
 from __future__ import annotations
@@ -62,9 +62,9 @@ FOLDER = "own-sessions"  # in the data folder
 LIST_FILE = "own-sessions.json"
 # What a run's record gives as these sessions' release: they are from no SWE-chat release.
 RELEASE = "own-sessions"
-UPLOADED = "uploaded"  # where a log is from
-SOURCE_WORDS = {UPLOADED: "Uploaded"}  # what a page calls a session by its source
-PREFIXES = {UPLOADED: "up"}  # what a session's ID here starts with
+UPLOADED, GITHUB = "uploaded", "github"  # where a log is from
+SOURCE_WORDS = {UPLOADED: "Uploaded", GITHUB: "GitHub"}  # what a page calls a session by it
+PREFIXES = {UPLOADED: "up", GITHUB: "gh"}  # what a session's ID here starts with
 MOST_FILES = 20  # in one upload
 MOST_BYTES = 200 * 1024 * 1024  # of one log
 MOST_IDS = 64  # IDs of its own one session's log may carry: one resumed often has a few
@@ -85,7 +85,7 @@ TOO_MANY_IDS = (
 )
 KEPT_HERE = "kept on this machine"
 MAY_BE_SENT = "may be sent"
-NO_LICENSE_TO_PASS_ON = "it came under terms that don't allow passing it on"
+NO_LICENSE_TO_PASS_ON = "its repo's license doesn't allow passing its content on"
 IN_THE_QUEUE = "in the rating queue now"
 
 
@@ -98,8 +98,8 @@ class Log:
     """A session's log as it came, with what is known of where it is from."""
 
     data: bytes
-    source: str  # uploaded
-    label: str  # shown on the list: the file's name
+    source: str  # uploaded, or github
+    label: str  # shown on the list: the file's name, or the repo and the checkpoint
     detail: dict = field(default_factory=dict)  # kept with the entry: what pins the log
     origin_ids: tuple[str, ...] = ()  # IDs the session goes by, beside the ones in the log
     content_hash: str = ""  # the hash Entire gives its content, where there is one
@@ -284,14 +284,17 @@ class OwnSessions:
         found = next((e for e in self.entries() if e.session_id == session_id), None)
         return found is not None and not self.in_queue(found)
 
-    def ready(self) -> dict[int, str]:
-        """Each listed session, with why a run can't read it (empty when it can)."""
+    def ready(self, direct: bool = False) -> dict[int, str]:
+        """Each listed session, with why a run can't read it (empty when it can). `direct`
+        is for a run that asks the model from this machine and sends Docent nothing: it can
+        read a session kept here, when the session is one that could be marked. One whose
+        license doesn't let it be passed on stays where it is."""
         found = {}
         for entry in self.entries():
             why = readable(self.messages, entry.session_id)
             if not why and self.in_queue(entry):
                 why = IN_THE_QUEUE
-            if not why and not entry.may_send:
+            if not why and not entry.may_send and not (direct and entry.sendable):
                 why = KEPT_HERE
             found[entry.number] = why
         return found

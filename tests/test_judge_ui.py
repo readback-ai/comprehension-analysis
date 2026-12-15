@@ -166,6 +166,8 @@ def judge(monkeypatch):
 
 def _client(settings, **more) -> tuple[TestClient, Jobs]:
     jobs = Jobs()
+    more.setdefault("local", False)  # never the logs of the machine the tests run on
+    more.setdefault("claude_code", False)  # nor its Claude Code: test_judge_direct.py's way
     app = create_app(settings, hosts=("testserver",), token=TOKEN, jobs=jobs, **more)
     return TestClient(app, follow_redirects=False), jobs
 
@@ -228,7 +230,7 @@ def test_the_form_offers_the_calibration_rows_and_working_out_the_cost_sends_not
     assert ">ergo-1.0 (a trial: not one of the spec's candidates), prompts v0<" in form
     # The list of new sessions is empty, and the way to it is on every page.
     assert 'None on the list yet: <a href="/sessions">add some</a>' in form
-    assert '<a href="/new" aria-current=page>Start a run</a><a href="/sessions">New' in form
+    assert '<a href="/new" aria-current=page>Start a run</a><a href="/sessions">Add' in form
     # Every page has the pages' own bar, and its title as its first heading.
     assert '<header class=bar><a class=brand href="/">Judge runs</a><nav>' in form
     # The bar's links are light on its dark ground: the rule for the links of a session's
@@ -1319,6 +1321,7 @@ def test_without_a_newer_release_there_are_no_new_sessions(settings):
         client, _ = _client(settings, new_release=release, own=False)
         form = _text(client.get("/new"))
         assert "New sessions" not in form and "From the study" not in form
+        assert "Add sessions" not in form and "Add a session" not in form
         assert client.get("/sessions").status_code == 404
         refused = client.post("/sessions/draw", data={"token": TOKEN, "count": "1"})
         assert refused.status_code == 404
