@@ -12,6 +12,7 @@ Nothing here decides who may see a session's labels: the routes do (app.py).
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 
@@ -40,6 +41,9 @@ TURN_FIELDS = ("move_on", "m5", "m7", "m2")
 BOUNDARIES = ("delivery", "move_on")  # pass 1's fields: what the segmentation reading sets
 UNIT_WORDS = {"deliveries": "delivery", "move_ons": "move-on"}  # in the segmentation's answer
 EXCERPT = 320  # characters of a message shown beside its labels
+# A notice Claude Code writes ahead of what the human typed, in the same entry of the log.
+# The converter keeps the entry whole, as one human turn.
+_NOTICE = re.compile(r"\s*<system-reminder>.*?</system-reminder>", re.S)
 
 
 def capital(text: str) -> str:
@@ -214,6 +218,7 @@ class Judged:
     read: frozenset[str]  # the fields the run's readings covered on this session
     instances: tuple[Instance, ...]
     reasons: tuple[Reason, ...]
+    readings: frozenset[str] = frozenset()  # the readings the log has a row for, by name
 
     @classmethod
     def of(cls, session_id: str, tables: Mapping, rows: pd.DataFrame | None = None) -> Judged:
@@ -229,6 +234,7 @@ class Judged:
         read = frozenset(
             name for fields in (mine["fields"] if len(mine) else []) for name in str(fields).split()
         )
+        readings = frozenset(str(name) for name in (mine["reading"] if len(mine) else []))
         table = tables["judge_misbehavior"]
         mine = table[table["session_id"] == session_id] if len(table) else table
         instances = tuple(
@@ -247,7 +253,16 @@ class Judged:
             if output.get("session_id") == session_id
             for reason in reasons(str(output.get("reading")), output.get("output"), refer)
         )
-        return cls(labels, read, instances, said)
+        return cls(labels, read, instances, said, readings)
+
+    def unread(self, planned: Sequence[str]) -> list[str]:
+        """Of the readings the run was to make, the ones the log has no row for on this
+        session, in words: they failed, weren't sent, or haven't been reached yet."""
+        return [
+            words
+            for name, words in READING_WORDS.items()
+            if name in planned and name not in self.readings
+        ]
 
     def cell(self, field_: str, reference: str) -> str:
         """A field's value on a message, in the codebook's words."""
@@ -337,6 +352,18 @@ def excerpt(text: object, limit: int = EXCERPT) -> str:
     return words if len(words) <= limit else words[: limit - 1].rstrip() + "\u2026"
 
 
+def typed(text: object) -> tuple[str, bool]:
+    """A human turn's text as the human typed it: without the notices the app wrote ahead
+    of it in the same entry, and whether there were any. An entry that is nothing but
+    notices is left whole."""
+    whole = text if isinstance(text, str) else ""  # a turn with no text has a missing value
+    rest, found = whole, _NOTICE.match(whole)
+    while found:
+        rest = rest[found.end() :]
+        found = _NOTICE.match(rest)
+    return (rest.lstrip(), True) if rest != whole and rest.strip() else (whole, False)
+
+
 class Words:
     """A session's own words by message, for the excerpts beside the judge's labels. With
     no rows (the session isn't converted on this machine) it has none."""
@@ -345,10 +372,14 @@ class Words:
         self.here = rows is not None
         self._rows: dict[str, dict] = {}  # reference -> the message's row
         self._response: dict[str, str] = {}  # a delivery -> the human turn that responds
+        self._before: dict[str, str] = {}  # a human turn -> what the agent said before it
         if rows is None:
             return
+        main = []
         for row in rows.to_dict("records"):
             self._rows[ref(str(row["transcript"]), int(row["position"]))] = row
+            if row["transcript"] == MAIN_TRANSCRIPT:
+                main.append(row)
         positions = {position_of(r) for r in deliveries if r.startswith(f"{MAIN_TRANSCRIPT}:")}
         for episode in episodes(rows, positions):
             for position in episode.deliveries:
@@ -356,6 +387,21 @@ class Words:
                     self._response[ref(MAIN_TRANSCRIPT, position)] = ref(
                         MAIN_TRANSCRIPT, episode.response
                     )
+        # What the agent said before each human turn: its latest message with words since
+        # the turn before, or its latest at all (a call alone). Input the human gave through
+        # a tool's prompt answers the message that made the call, whatever else it holds.
+        spoke = acted = None
+        for row in sorted(main, key=lambda row: int(row["position"])):
+            reference = ref(MAIN_TRANSCRIPT, int(row["position"]))
+            if _set(row.get("is_human_turn")):
+                before = acted if row["role"] == "tool" else spoke or acted
+                if before is not None:
+                    self._before[reference] = before
+                spoke = acted = None
+            elif row["role"] == "assistant":
+                acted = reference
+                if isinstance(row.get("text"), str) and row["text"].strip():
+                    spoke = reference
 
     def of(self, reference: str) -> tuple[str, str] | None:
         """Who said the message and how it starts, or None when it isn't one of the
@@ -367,11 +413,29 @@ class Words:
         """The human turn that responds to a delivery; None when the session ends first."""
         return self._response.get(delivery)
 
+    def before(self, turn: str) -> str | None:
+        """The agent's message a human turn follows: what the human had in front of them.
+        None for a turn the agent said nothing before, such as the session's first."""
+        return self._before.get(turn)
+
+    def opens_with_notice(self, turn: str) -> bool:
+        """Whether a human turn's entry opens with a notice the app wrote, which the
+        excerpt leaves out."""
+        row = self._rows.get(turn)
+        if row is None or not _set(row.get("is_human_turn")) or row["role"] == "tool":
+            return False
+        return typed(row.get("text"))[1]
+
 
 NOT_HERE = (
     "This session isn't converted on this machine, so its words aren't shown beside the labels."
 )
 ENDS_HERE = "No human turn follows: the session ends here."
+BEFORE = "Agent, just before"  # who a human turn's first excerpt is from
+OPENS_WITH_NOTICE = (
+    "{whose} entry opens with a notice the app wrote, left out here. The judge was shown the"
+    " entry whole."
+)
 
 
 def section(
@@ -380,11 +444,16 @@ def section(
     judged: Judged,
     words: Words,
     link: Callable[[str], str] | None = None,
+    planned: Sequence[str] = (),
 ) -> dict:
     """One session of a run as the run's page shows it, in plain values: each label's row,
     with the words it is about and the judge's reasons under it. `link` gives the address of
     a message on the session's own page, where there is one to open (an empty reference: the
-    page itself)."""
+    page itself). `planned` is the readings the run was to make: a table has a column for
+    each label that was read, and `unread` names the readings that weren't, so that no
+    reader takes an empty cell for a no."""
+    episode_fields = [name_ for name_ in EPISODE_FIELDS if name_ in judged.read]
+    turn_fields = [name_ for name_ in TURN_FIELDS if name_ in judged.read]
 
     def to(reference: str) -> str:
         return link(reference) if link and words.of(reference) else ""
@@ -403,6 +472,14 @@ def section(
             response = words.response_to(reference)
             quotes.append(quote(response, "Human reply") if response else None)
             note = "" if response else ENDS_HERE
+            if response and words.opens_with_notice(response):
+                note = OPENS_WITH_NOTICE.format(whose="The reply's")
+        elif category is None and words.here:
+            # A human turn: what the agent had just said goes first, as it did.
+            before = words.before(reference)
+            quotes.insert(0, quote(before, BEFORE) if before else None)
+            if words.opens_with_notice(reference):
+                note = OPENS_WITH_NOTICE.format(whose="This turn's")
         why = judged.why(reference, m4=category is not None)
         if category is not None:  # a message can show two instances: each has its own reasons
             why = [reason for reason in why if reason.category == category]
@@ -422,14 +499,15 @@ def section(
         "open_url": link("") if link and words.here else "",
         "no_words": "" if words.here else NOT_HERE,
         "summary": judged.summary(),
-        "episode_head": head(EPISODE_FIELDS, "Delivery"),
+        "unread": judged.unread(planned),
+        "episode_head": head(episode_fields, "Delivery"),
         "episode_rows": [
-            unit(reference, [judged.cell(name_, reference) for name_ in EPISODE_FIELDS])
+            unit(reference, [judged.cell(name_, reference) for name_ in episode_fields])
             for reference in judged.episode_refs
         ],
-        "turn_head": head(TURN_FIELDS, "Human turn"),
+        "turn_head": head(turn_fields, "Human turn"),
         "turn_rows": [
-            unit(reference, [judged.cell(name_, reference) for name_ in TURN_FIELDS])
+            unit(reference, [judged.cell(name_, reference) for name_ in turn_fields])
             for reference in judged.turn_refs
         ],
         "instances": [
@@ -461,7 +539,10 @@ def _words(row: Mapping) -> str:
     """How a message starts, for an excerpt: what the human typed, or what the agent wrote
     and the tools it called."""
     if _set(row.get("is_human_turn")):
-        return excerpt(_turn_text(dict(row)))
+        own = dict(row)
+        if own["role"] != "tool" and isinstance(own.get("text"), str):
+            own["text"] = typed(own["text"])[0]
+        return excerpt(_turn_text(own))
     text = row.get("text")
     words = excerpt(text) if isinstance(text, str) else ""
     calls = row.get("tool_calls")

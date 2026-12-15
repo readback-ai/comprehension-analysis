@@ -1,0 +1,127 @@
+<!doctype html><meta charset=utf-8><title>Project engagement map (PROTOTYPE)</title>
+<style>
+:root{--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--grid:#e1e0d9;
+ --g0:#e34948;--g1:#b5b3aa;--g2:#e87ba4;--g3:#eda100;--g4:#1baf7a;--g5:#eb6834;--g6:#2a78d6;
+ --h:#6250d6;--x:#eceae2;--u:#f6f5f0;--s:#fcfcfb;--d:#f1f0ea}
+*{box-sizing:border-box}body{font:14px/1.45 system-ui;margin:0;background:var(--surface);color:var(--ink)}
+header{position:sticky;top:0;background:var(--surface);border-bottom:1px solid var(--grid);padding:8px 16px;z-index:5;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.sub{color:var(--ink2);font-size:12.5px}.legend{display:flex;gap:10px;font-size:12px;color:var(--ink2);flex-wrap:wrap}
+.sw{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:4px;border:1px solid #c9c8c0}
+.c0{background:var(--g0)}.c1{background:var(--g1)}.c2,.c3{background:var(--g2)}.c4{background:var(--g3)}.c5,.c6{background:var(--g4)}.c7,.c8{background:var(--g5)}.c9,.c10{background:var(--g6)}
+.cd{background:var(--d)}
+.ch{background:var(--h)}.cx{background:var(--x);background-image:repeating-linear-gradient(135deg,transparent 0 3px,#cfcdc4 3px 4px)}.cu{background:var(--u)}.cs{background:var(--s);outline:1px dashed #c9c8c0;outline-offset:-1px}
+select,button{font:inherit}.seg button{border:1px solid var(--grid);background:none;padding:2px 9px;cursor:pointer}.seg button.on{background:var(--ink);color:#fff}.seg button:disabled{color:#bbb;cursor:default}
+#map{position:relative;height:230px;margin:10px 16px 4px;border:1px solid var(--grid)}
+.tile{position:absolute;overflow:hidden;border:1px solid var(--surface);cursor:pointer;font-size:11px;display:flex}
+.tile.sel{outline:2px solid var(--ink);outline-offset:-2px;z-index:2}.tile span.nm{position:absolute;left:3px;top:1px;background:#fffc;padding:0 3px;border-radius:2px;white-space:nowrap;pointer-events:none}
+.tile>i{display:block;height:100%}
+#stats{margin:0 16px;display:flex;gap:16px;flex-wrap:wrap;font-size:12.5px;color:var(--ink2);align-items:baseline}#stats b{color:var(--ink);font-size:15px}
+#body{display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:0;margin-top:8px;border-top:1px solid var(--grid)}
+#code{font:12px/1.5 ui-monospace,Menlo,monospace;overflow:auto;height:calc(100vh - 370px);min-height:300px}
+.ln{display:grid;grid-template-columns:10px 6px 44px minmax(0,1fr);white-space:pre;cursor:default}
+.ln .g,.ln .g2{height:100%}.ln .g2{border-left:1px solid var(--surface)}.ln .no{color:#9a988f;text-align:right;padding-right:8px;user-select:none}.ln .tx{padding-left:6px}
+.ln.hot .tx{background:#fff2c2}.ln.pick .tx{background:#ffe38a;outline:1px solid #b08900}.ln.first .tx{border-top:1px solid #c9c8c0}
+.tag{float:right;font:11px system-ui;color:var(--ink2);background:#fff;border:1px solid var(--grid);border-radius:8px;padding:0 6px;margin-right:6px;max-width:46%;overflow:hidden;text-overflow:ellipsis}
+#panel{border-left:1px solid var(--grid);padding:10px 14px;overflow:auto;height:calc(100vh - 370px);min-height:300px}
+#panel h3{font-size:14px;margin:0 0 4px}.pill{display:inline-block;padding:0 7px;border-radius:9px;font-size:11.5px;white-space:nowrap}.pill.c0,.pill.c5,.pill.c6,.pill.c7,.pill.c8,.pill.c9,.pill.c10{color:#fff}
+.evi{border:1px solid var(--grid);border-radius:6px;padding:7px 9px;margin:8px 0;font-size:13px}.evi.old{opacity:.75;border-style:dashed}
+.evi .q{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f6fb;border-radius:4px;padding:6px;margin-top:5px;max-height:11em;overflow:auto;font-size:12.5px}
+.evi .ag{background:#f5f4ee;color:var(--ink2)}.trow{padding:4px 0;border-bottom:1px solid var(--grid);font-size:12.5px;cursor:pointer}.trow:hover{background:#f5f4ee}
+.trow .x{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink2)}a{color:#1c5cab;cursor:pointer}
+#claims{padding:6px 16px;overflow:auto;height:calc(100vh - 370px);min-height:300px;font-family:system-ui;font-size:13.5px}
+.wi{margin:10px 0 18px}.wi h3{font-size:14.5px;margin:0}.bar{display:flex;height:14px;gap:1px;margin:5px 0;max-width:520px}.bar i{display:block}
+.crow{display:grid;grid-template-columns:190px 74px minmax(0,1fr);gap:10px;padding:4px 0;border-bottom:1px solid var(--grid);cursor:pointer}.crow:hover,.crow.pick{background:#fff2c2}
+</style>
+<header><b>Project engagement map</b><span class=sub>prototype · uncalibrated judge</span>
+ <select id=proj></select>
+ <span class=seg>View <button data-v=code>code</button><button data-v=claims>claims</button></span>
+ <span class=seg>Judge run <button data-r=a>a</button><button data-r=b>b</button></span>
+ <span class=seg>Map shows <button data-m=share>share inspected</button><button data-m=bands>bands</button></span>
+ <label class=sub><input type=checkbox id=core checked> core logic and tests only</label>
+ <span class=legend id=legend></span></header>
+<div id=map></div><div id=stats></div>
+<div id=body><div id=code></div><div id=claims style="display:none"></div><div id=panel></div></div>
+<script>
+const D=__DATA__, BANDS=__BANDS__, RANK=__RANK__, AFTER=new Set(__AFTER__), INSP=__INSPECTED__, TOPB=BANDS.length-1;
+let R='a',M='share',V='code',F=null,PICK=null,PLINE=null,TURN=null,CLAIM=null;
+const $=id=>document.getElementById(id),pct=x=>Math.round(100*x)+'%',fmt=n=>n.toLocaleString();
+const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const OTHER={'-1':['h','human-written'],'-2':['x','agent, no session here'],'-3':['u','uncommitted'],'s':['s','support code']};
+const ONAME={h:'human-written',x:'agent, no session here',s:'support code',d:'comment or docstring'};
+const KIND={};Object.keys(RANK).forEach(k=>KIND[k]=BANDS[RANK[k]]);
+const DESC=[...Array(TOPB+1).keys()].reverse();
+const GROUPS=[[10,'you engaged with the logic','questioned it or asked the agent to explain'],[8,'you saw it run','reported a failure or saw the result'],[6,'you reviewed a report','the agent\u2019s report, or a human reviewer\u2019s findings'],[4,'reviewed by another AI',''],[3,'stated up front','specified or approved in a plan'],[1,'agent alone','the agent described it; nothing from you'],[0,'never mentioned','']];
+$('legend').innerHTML=GROUPS.map(g=>`<span title="${g[2]}"><i class="sw c${g[0]}"></i>${g[1]}</span>`).join('')+Object.keys(ONAME).map(o=>`<span><i class="sw c${o}"></i>${ONAME[o]}</span>`).join('');
+Object.keys(D).forEach(k=>$('proj').add(new Option(k,k)));
+const S=()=>D[$('proj').value];
+function lb(f){f._lb=f._lb||{};if(f._lb[R])return f._lb[R];const out=f.src.map((t,i)=>{const c=f.cls[i];if(!t.trim())return null;if(c<0)return{k:OTHER[c][0]};if(f.doc&&f.doc[i])return{k:'d'};const p=f.parts[c];if(p.role!='behaviour')return{k:'s'};
+  let prim=0,early=0;for(const e of p[R].ev){const r=RANK[e.kind];if(!AFTER.has(e.kind)||e.t>f.w1[i])prim=Math.max(prim,r);else if(e.t>f.w0[i])early=Math.max(early,r)}
+  if(!prim)prim=p[R].told?1:0;const pr=f.pr&&f.pr[i]?S().prs[f.pr[i]]:null;if(prim<RANK.ai_reviewed&&pr&&pr.ai)prim=RANK.ai_reviewed;return{k:prim,early:early>prim?early:null}});return f._lb[R]=out}
+function tally(f){const t={stale:0};if(f.n){t.h=f.n.h;t.x=f.n.x;t.u=f.n.u;return t}lb(f).forEach(l=>{if(l){t[l.k]=(t[l.k]||0)+1;if(l.early!=null)t.stale++}});return t}
+const ORDER=DESC.concat(['h','x','u','s','d']);
+function share(t){let insp=0,tot=0;for(let b=0;b<=TOPB;b++){const v=t[b]||0;tot+=v;if(b>=INSP)insp+=v}return tot?insp/tot:null}
+function split(items,x,y,w,h,out){if(!items.length)return;if(items.length==1){out.push([items[0],x,y,w,h]);return}
+  const tot=items.reduce((a,i)=>a+i.w,0);let acc=0,k=0;while(k<items.length-1&&acc+items[k].w<=tot/2){acc+=items[k].w;k++}if(k==0){acc=items[0].w;k=1}
+  const fr=acc/tot;if(w>=h){split(items.slice(0,k),x,y,w*fr,h,out);split(items.slice(k),x+w*fr,y,w*(1-fr),h,out)}else{split(items.slice(0,k),x,y,w,h*fr,out);split(items.slice(k),x,y+h*fr,w,h*(1-fr),out)}}
+function files(){const s=S(),core=$('core').checked;return s.files.filter(f=>!core||f.kind=='core_logic'||f.kind=='test').concat(s.others.map(o=>({...o,other:true})))}
+const total=t=>ORDER.reduce((a,k)=>a+(t[k]||0),0);
+function drawMap(){const m=$('map');m.innerHTML='';const W=m.clientWidth,H=m.clientHeight;
+  const items=files().map(f=>{const t=tally(f);return{f,t,w:Math.max(1,total(t))}}).sort((a,b)=>b.w-a.w);
+  const out=[];split(items,0,0,W,H,out);
+  out.forEach(([it,x,y,w,h])=>{const d=document.createElement('div');d.className='tile'+(it.f===F?' sel':'');d.style.cssText=`left:${x}px;top:${y}px;width:${w}px;height:${h}px`;const sh=share(it.t);
+    if(M=='bands'){ORDER.forEach(k=>{if(it.t[k]){const i=document.createElement('i');i.className='c'+k;i.style.flex=it.t[k]+' 0 0';d.append(i)}})}
+    else if(sh==null){d.classList.add(it.t.h>(it.t.x||0)?'ch':it.t.x?'cx':'cs')}else{d.style.background=`color-mix(in oklab,#14532d ${Math.round(6+94*sh)}%,#f3f1e7)`}
+    const nm=it.f.path.split('/').pop(),pc=sh==null?'':pct(sh);if(w>34&&h>15){const sp=document.createElement('span');sp.className='nm';sp.innerHTML=(w>96?esc(nm)+' ':'')+(pc?`<b>${pc}</b>`:'');if(sp.innerHTML)d.append(sp)}
+    d.title=`${it.f.path}\n${fmt(it.w)} lines`+(sh==null?'\nno behaviour lines from a session here':`\n${pct(sh)} of session-written behaviour lines inspected by you`);
+    d.onclick=()=>{if(!it.f.other){F=it.f;PICK=PLINE=null;TURN=null;V='code';draw()}};m.append(d)})}
+function claimStats(g){const n=g.items.length,insp=g.items.filter(c=>c[R].band>=INSP).length,hl=g.items.filter(c=>c.weight=='headline');return{n,insp,hl:hl.length,hlInsp:hl.filter(c=>c[R].band>=INSP).length}}
+function drawStats(){const t={stale:0};files().forEach(f=>{const x=tally(f);for(const k in x)t[k]=(t[k]||0)+x[k]});
+  const sh=share(t),tot=total(t)||1,s=S();let h='';
+  const C=s.claims.flatMap(g=>g.items);if(C.length)h+=`<span><b>${pct(C.filter(c=>c[R].band>=INSP).length/C.length)}</b> of ${C.length} analysis claims inspected</span>`;
+  let sl=0;for(let b=0;b<=TOPB;b++)sl+=t[b]||0;h+=`<span><b>${sh==null?'–':pct(sh)}</b> of session-written behaviour lines inspected by you</span><span><b>${sl?pct((t[RANK.ai_reviewed]||0)/sl):'–'}</b> reviewed by another AI only</span><span class=sub>${s.snapshot} · ${s.sessions.length} sessions</span>`;
+  if(t.stale)h+=`<span>${fmt(t.stale)} lines rewritten after they were last inspected</span>`;
+  h+=ORDER.filter(k=>t[k]&&typeof k=='number').map(k=>`<span><i class="sw c${k}"></i>${BANDS[k]} ${pct(t[k]/(sl||1))}</span>`).join('');
+  const P=s.files.flatMap(f=>f.parts.filter(p=>p.role=='behaviour'));h+=`<span>runs a and b agree on ${pct(P.filter(p=>p.a.band==p.b.band).length/(P.length||1))} of ${P.length} parts</span>`;$('stats').innerHTML=h}
+function drawCode(){const c=$('code');c.style.display=V=='code'?'':'none';if(V!='code')return;if(!F){c.innerHTML='<p class=sub style="padding:14px">Click a file in the map.</p>';return}
+  const hot=TURN?new Set(TURN[R]):null,L=lb(F);let prev=null,h=`<div class=sub style="padding:6px 10px;font-family:system-ui"><b>${esc(F.path)}</b> · ${F.kind} · ${F.where} · sessions ${F.sessions.join(', ')} · left stripe: evidence for the line as it is now; right stripe: stronger evidence for an earlier version of the line</div>`;
+  F.src.forEach((t,i)=>{const cl=F.cls[i],l=L[i],first=cl>=0&&cl!==prev&&t.trim();if(t.trim())prev=cl;
+    const isHot=hot&&cl>=0&&hot.has(F.parts[cl].id);
+    h+=`<div class="ln${first?' first':''}${i===PLINE?' pick':''}${isHot?' hot':''}" data-i="${i}"><span class="g ${l?'c'+l.k:''}"></span><span class="g2 ${l&&l.early!=null?'c'+l.early:''}"></span><span class=no>${i+1}</span><span class=tx>${first?`<span class=tag>${esc(F.parts[cl].what)}</span>`:''}${esc(t)||' '}</span></div>`});
+  c.innerHTML=h;c.querySelectorAll('.ln').forEach(el=>{const i=+el.dataset.i,cl=F.cls[i],l=L[i];if(cl>=0&&l)el.onclick=()=>{PICK=cl;PLINE=i;TURN=null;draw(true)};
+    el.title=!l?'':cl>=0?F.parts[cl].what+' — '+(typeof l.k=='number'?BANDS[l.k]:ONAME[l.k])+(l.early!=null?' (earlier version: '+BANDS[l.early]+')':''):ONAME[l.k]})}
+function drawClaims(){const c=$('claims');c.style.display=V=='claims'?'':'none';if(V!='claims')return;const s=S();let h='';
+  s.claims.forEach(g=>{const st=claimStats(g);
+    h+=`<div class=wi><h3>${esc(g.title)}</h3><div class=sub>${g.type} · <b style="color:var(--ink)">claim coverage ${st.n?pct(st.insp/st.n):'–'}</b> (${st.insp} of ${st.n} claims inspected; headline claims ${st.hlInsp} of ${st.hl})</div>`;
+    h+='<div class=bar>'+DESC.map(b=>{const k=g.items.filter(x=>x[R].band==b).length;return k?`<i class="c${b}" style="flex:${k} 0 0" title="${BANDS[b]}: ${k}"></i>`:''}).join('')+'</div>';
+    g.items.forEach(x=>{h+=`<div class="crow${CLAIM===x?' pick':''}" data-id="${x.id}"><div><span class="pill c${x[R].band}">${x[R].band==1?'reported, no response':BANDS[x[R].band]}</span></div><div class=sub>${x.weight}</div><div>${esc(x.text)}</div></div>`});h+='</div>'});
+  c.innerHTML=h||'<p class=sub>No analysis or prototype work items in this session.</p>';
+  c.querySelectorAll('.crow').forEach(r=>r.onclick=()=>{CLAIM=s.claims.flatMap(g=>g.items).find(x=>x.id==r.dataset.id);draw(true)})}
+function turnOf(v){return S().turns.find(t=>t.s==v.s&&t.n==v.n)}
+const day=ts=>ts?new Date(ts*1000).toISOString().slice(0,10):'';
+const BASIS={own_reading:'from your own reading of the code',own_run:'from running it or seeing its output',agent_message:'reacting to the agent\u2019s message',relayed:'relayed from another reviewer',unclear:''};
+function evHtml(v,note){const t=turnOf(v)||{text:'',before:''};return `<div class="evi${note?' old':''}"><b>${KIND[v.kind]}</b> · session ${v.s}, turn ${v.n} · ${day(v.t)}${note?` <span class=sub>· ${note}</span>`:''}<div class=sub>${esc(v.why)}${BASIS[v.basis]?' · '+BASIS[v.basis]:''}${v.was?' · pasted AI review ('+(t.pasted||'detected')+'); the judge had called it \u201c'+KIND[v.was]+'\u201d':''}</div>${t.before?`<div class="q ag">Agent, just before: ${esc(t.before)}</div>`:''}<div class=q>${esc(t.text)}</div></div>`}
+function drawPanel(){const p=$('panel');
+  if(V=='claims'){if(!CLAIM){p.innerHTML='<h3>Claims</h3><div class=sub>Claims are what the agent reported from analysis or prototype work. Click one to see the turns behind its band.</div>';return}
+    const e=CLAIM[R];let h=`<h3>${esc(CLAIM.text)}</h3><div class=sub>${CLAIM.id} · first stated ${day(CLAIM.at)} (agent message ${CLAIM.n}) · ${CLAIM.weight}</div><p><span class="pill c${e.band}">${e.band==1?'reported, no response':BANDS[e.band]}</span> <span class=sub>run ${R}; other run: ${CLAIM[R=='a'?'b':'a'].band==1?'reported, no response':BANDS[CLAIM[R=='a'?'b':'a'].band]}</span></p>`;
+    if(!e.ev.length)h+='<p class=sub>No human turn bears on this claim after it was stated.</p>';e.ev.slice().sort((a,b)=>a.t-b.t).forEach(v=>h+=evHtml(v));p.innerHTML=h;return}
+  if(F&&PICK!=null){const P=F.parts[PICK],e=P[R],l=lb(F)[PLINE];let h=`<a id=back>← all turns</a><h3 style="margin-top:6px">${esc(P.what)}</h3><div class=sub>${P.id} · ${esc(F.path)} · line ${PLINE+1}</div>`;
+    h+=`<p>${P.role!='behaviour'?'<span class="pill cs">support code</span>':`<span class="pill c${l.k}">${BANDS[l.k]}</span>`+(l.early!=null?` <span class=sub>earlier version of this line:</span> <span class="pill c${l.early}">${BANDS[l.early]}</span>`:'')} <span class=sub>run ${R}; best for the whole part: ${BANDS[e.band]} (other run: ${BANDS[P[R=='a'?'b':'a'].band]})</span></p>`;
+    h+=`<p class=sub>Written ${day(F.w0[PLINE])}${F.w1[PLINE]>F.w0[PLINE]?', last rewritten '+day(F.w1[PLINE]):''} in session ${P.s}.`+(F.pr[PLINE]?` Pull request #${F.pr[PLINE]}: ${S().prs[F.pr[PLINE]].lag==null?'not merged':'open '+S().prs[F.pr[PLINE]].lag+' h before merge'}; ${S().prs[F.pr[PLINE]].ai?'AI review detected ('+S().prs[F.pr[PLINE]].ai_how.trim()+')':'no AI review detected'}.`:' No pull request found for this line.')+'</p>';
+    if(!e.ev.length)h+=`<p class=sub>${e.told?'The agent described this part to the human; no human turn bears on it.':'No agent message describes this part and no human turn bears on it.'}</p>`;
+    e.ev.slice().sort((a,b)=>a.t-b.t).forEach(v=>{let note='';if(AFTER.has(v.kind)){if(v.t<=F.w0[PLINE])note='before this line existed';else if(v.t<=F.w1[PLINE])note='applies to an earlier version of this line'}h+=evHtml(v,note)});
+    p.innerHTML=h;$('back').onclick=()=>{PICK=PLINE=null;draw(true)};return}
+  let h='<h3>Human turns</h3><div class=sub>Click a turn to highlight the code it bears on. Click a line of code to see the turns behind its band.</div>';
+  h+=`<div class=sub>Only turns that bear on some code or claim are listed (${S().turns.length}).</div>`;S().turns.forEach((t,k)=>{const n=t[R].length;if(!n)return;h+=`<div class=trow data-n="${k}" style="${TURN===t?'background:#fff2c2':''}"><b>${t.s} · ${t.n}</b> <span class=sub>${day(t.ts)}</span> <span class="pill c7">${n} item${n>1?'s':''}</span>${t.pasted?' <span class="pill c4">pasted AI review</span>':''}<div class=x>${esc(t.text.slice(0,160))}</div></div>`});
+  if(TURN&&TURN[R].length){h+='<h3 style="margin-top:12px">What this turn bears on</h3>';const s=S();TURN[R].forEach(id=>{const f=s.files.find(f=>f.parts.some(p=>p.id==id));if(!f){const c=s.claims.flatMap(g=>g.items).find(x=>x.id==id);if(c)h+=`<div class=trow data-c="${id}"><b>${id}</b> claim<div class=x>${esc(c.text)}</div></div>`;return}const i=f.parts.findIndex(p=>p.id==id);
+    h+=`<div class=trow data-f="${f.id}" data-p="${i}"><b>${id}</b> ${esc(f.path)}<div class=x>${esc(f.parts[i].what)}</div></div>`})}
+  p.innerHTML=h;p.querySelectorAll('.trow').forEach(r=>r.onclick=()=>{const s=S();if(r.dataset.n){const t=s.turns[+r.dataset.n];TURN=TURN===t?null:t;if(TURN){const f=s.files.find(f=>f.parts.some(p=>TURN[R].includes(p.id)));if(f)F=f}draw()}
+    else if(r.dataset.c){CLAIM=s.claims.flatMap(g=>g.items).find(x=>x.id==r.dataset.c);V='claims';draw()}
+    else{F=s.files.find(f=>f.id==r.dataset.f);PICK=+r.dataset.p;PLINE=F.cls.findIndex((c,i)=>c==PICK&&F.src[i].trim());draw()}})}
+function draw(keep){document.querySelectorAll('[data-r]').forEach(b=>b.classList.toggle('on',b.dataset.r==R));document.querySelectorAll('[data-m]').forEach(b=>b.classList.toggle('on',b.dataset.m==M));
+  document.querySelectorAll('[data-v]').forEach(b=>{b.classList.toggle('on',b.dataset.v==V);if(b.dataset.v=='claims')b.disabled=!S().claims.some(g=>g.items.length)});
+  const y=$('code').scrollTop;drawMap();drawStats();drawCode();drawClaims();drawPanel();if(keep)$('code').scrollTop=y;else{const el=document.querySelector('.ln.pick,.ln.hot');if(el)el.scrollIntoView({block:'center'})}}
+document.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>{R=b.dataset.r;draw(true)});document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{M=b.dataset.m;draw(true)});
+document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>{V=b.dataset.v;draw(true)});
+$('core').onchange=()=>draw(true);$('proj').onchange=()=>{F=PICK=PLINE=TURN=CLAIM=null;V='code';init()};window.onresize=()=>drawMap();
+function init(){F=files().filter(f=>!f.other).sort((a,b)=>b.src.length-a.src.length)[0]||null;draw()}init();
+</script>
