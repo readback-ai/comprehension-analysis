@@ -1,10 +1,11 @@
-"""The Claude Code logs on this machine, found by a project's name (docs/judge-ui.md).
+"""The Claude Code logs on this machine, by project (docs/judge-ui.md).
 
 Claude Code keeps a log of each session under `~/.claude/projects`, in a folder named for the
 project's path with every character that isn't a letter or a digit turned into a dash.
 Bringing one in meant finding that hidden folder in the file window. Here the logs are listed
-for the page instead: the projects whose name holds what was typed, and each one's sessions,
-newest first, with the day, the size and how the human's first words start.
+for the page instead: the projects that have sessions, the one worked in latest first, and
+each project's sessions, newest first, with the day, the size and how the human's first
+words start.
 
 Looking reads names, dates and the first lines of a log. Nothing is copied, converted or sent
 until a log is brought in (own.py), and what is brought in stays on this machine unless it is
@@ -35,6 +36,7 @@ STARTS = 110  # characters of the human's first words shown
 MOST_PROJECTS = 6  # projects shown for what was typed
 MOST_LOGS = 12  # sessions shown of each
 RECENT_LOGS = 4  # of each, when nothing is typed: the latest projects, at a glance
+MOST_LISTED = 300  # sessions listed on a project's own page: the newest
 
 
 class LocalError(OwnError):
@@ -67,6 +69,11 @@ class Project:
     logs: tuple[Found, ...]  # the newest, first
     count: int  # how many sessions it has in all
 
+    @property
+    def changed(self) -> datetime | None:
+        """When it was last worked in: when its newest session was last written."""
+        return self.logs[0].changed if self.logs else None
+
 
 def plain(text: str) -> str:
     """Words as they are compared: lower case, with anything that isn't a letter or a digit
@@ -77,25 +84,29 @@ def plain(text: str) -> str:
 def _head(path: Path) -> tuple[str, str]:
     """Where a log's session ran, and how the human's first typed words start, from the
     log's first lines. Either is empty when those lines don't say."""
+    cwd = starts = ""
+    left = HEAD_BYTES
     try:
         with path.open("rb") as file:
-            lines = file.read(HEAD_BYTES).splitlines()
+            # A line at a time, and no further than it takes: a project's page asks this of
+            # every session it lists.
+            while left > 0 and not (cwd and starts):
+                line = file.readline(left)
+                if not line:
+                    break
+                left -= len(line)
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue  # the last line read can be cut short
+                if not isinstance(record, dict):
+                    continue
+                if not cwd and isinstance(record.get("cwd"), str):
+                    cwd = record["cwd"]
+                if not starts:
+                    starts = _typed(record)
     except OSError:
-        return "", ""
-    cwd = starts = ""
-    for line in lines:
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue  # the last line read can be cut short
-        if not isinstance(record, dict):
-            continue
-        if not cwd and isinstance(record.get("cwd"), str):
-            cwd = record["cwd"]
-        if not starts:
-            starts = _typed(record)
-        if cwd and starts:
-            break
+        return cwd, starts
     return cwd, starts
 
 
@@ -168,19 +179,82 @@ class LocalLogs:
                 found.append((about.st_mtime, about.st_size, entry))
         return sorted(found, key=lambda item: item[0], reverse=True)
 
-    def find(self, typed: str = "") -> tuple[list[Project], int]:
-        """The projects whose folder holds every word typed, the one worked in latest first,
-        each with its newest sessions; and how many more projects match than are given. With
-        nothing typed: the projects worked in latest."""
-        words = plain(typed).split()
+    def _folders(self) -> list[Path]:
+        """The folders of the projects folder that are a project's own."""
         try:
-            folders = [
+            return [
                 folder
                 for folder in self.root.iterdir()
                 if folder.is_dir() and FOLDER_NAME.match(folder.name) and self._inside(folder)
             ]
         except OSError:
-            return [], 0
+            return []
+
+    def _listed(self, folder: Path, logs: list[tuple[float, int, Path]], shown: int) -> Project:
+        """A project as the page lists it: named for where its sessions ran, with its newest
+        `shown` sessions."""
+        listed, where = [], ""
+        for written, size, path in logs[:shown]:
+            cwd, starts = _head(path)
+            where = where or cwd
+            listed.append(
+                Found(
+                    f"{folder.name}/{path.name}",
+                    path.name,
+                    size,
+                    datetime.fromtimestamp(written, UTC),
+                    starts,
+                )
+            )
+        name, place = self._named(folder.name, where)
+        return Project(folder.name, name, place, tuple(listed), len(logs))
+
+    def projects(self) -> list[Project]:
+        """Every project with sessions here, the one worked in latest first. Each comes with
+        its newest session alone: that says what to call it, where it is and when it was
+        last worked in."""
+        found = []
+        for folder in self._folders():
+            logs = self._logs(folder)
+            if logs:
+                found.append((logs[0][0], folder, logs))
+        found.sort(key=lambda item: item[0], reverse=True)
+        return [self._listed(folder, logs, 1) for _, folder, logs in found]
+
+    def project(self, folder: str, most: int = MOST_LISTED) -> Project | None:
+        """One project by its folder under the projects folder, with its sessions, the
+        newest first, up to `most`; None when there is no such project. The folder is one
+        part of a path and nothing else: no way up or out of the projects folder."""
+        if not FOLDER_NAME.match(str(folder)):
+            return None
+        path = self.root / str(folder)
+        try:
+            inside = path.is_dir() and path.resolve().parent == self.root.resolve()
+        except OSError:
+            inside = False
+        if not inside or not self._inside(path):
+            return None
+        logs = self._logs(path)
+        return self._listed(path, logs, most) if logs else None
+
+    def where_ran(self, folder: str) -> str:
+        """Where a project's sessions ran, in full, as its newest log says; empty when it
+        doesn't. A session the desktop app gave a working tree of its own ran under the
+        project the tree belongs to."""
+        if not FOLDER_NAME.match(str(folder)):
+            return ""
+        for _, _, path in self._logs(self.root / str(folder))[:3]:
+            cwd = _head(path)[0]
+            if cwd:
+                return cwd.partition(WORKTREES)[0]
+        return ""
+
+    def find(self, typed: str = "") -> tuple[list[Project], int]:
+        """The projects whose folder holds every word typed, the one worked in latest first,
+        each with its newest sessions; and how many more projects match than are given. With
+        nothing typed: the projects worked in latest."""
+        words = plain(typed).split()
+        folders = self._folders()
         matching = []
         for folder in folders:
             name = plain(folder.name)
@@ -190,23 +264,9 @@ class LocalLogs:
                     matching.append((logs[0][0], folder, logs))
         matching.sort(key=lambda item: item[0], reverse=True)
         shown = RECENT_LOGS if not words else MOST_LOGS
-        projects = []
-        for _, folder, logs in matching[:MOST_PROJECTS]:
-            listed, where = [], ""
-            for written, size, path in logs[:shown]:
-                cwd, starts = _head(path)
-                where = where or cwd
-                listed.append(
-                    Found(
-                        f"{folder.name}/{path.name}",
-                        path.name,
-                        size,
-                        datetime.fromtimestamp(written, UTC),
-                        starts,
-                    )
-                )
-            name, place = self._named(folder.name, where)
-            projects.append(Project(folder.name, name, place, tuple(listed), len(logs)))
+        projects = [
+            self._listed(folder, logs, shown) for _, folder, logs in matching[:MOST_PROJECTS]
+        ]
         return projects, max(0, len(matching) - MOST_PROJECTS)
 
     def _named(self, folder: str, cwd: str) -> tuple[str, str]:

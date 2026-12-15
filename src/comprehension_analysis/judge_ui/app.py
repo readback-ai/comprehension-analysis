@@ -1,6 +1,20 @@
 """The judge pages' web app (FastAPI). Run it with `uv run judge-ui`.
 
-- `/`: what a run needs and whether it is here, and the runs so far;
+On your own machine the pages open on three ways to start (front.py):
+
+- `/`: the three ways, and the latest of what was made;
+- `/demo`: the sample project the pages come with (sample.py), as a project's page;
+- `/projects` and `/projects/<folder>`: this machine's Claude Code sessions by project
+  (local.py). A project's page lists all its sessions: `POST .../read` opens one,
+  `POST .../judge` gives the ticked ones to a judge, and its form makes the oversight map;
+- `/outside`: sessions from outside this machine: a newer SWE-chat release's (pool.py), and
+  what Entire.io saved in a public GitHub repo (github.py);
+- `/sessions`: the sessions brought in (own.py), and the form a log file is brought in with;
+- `/results`: the oversight maps and the judge runs;
+- `/study`: what a run on the study's own sessions needs, and whether it is here.
+
+What they lead to is the same wherever the pages run:
+
 - `/new` and `/cost`: the form for a run, then what it would send and cost. Nothing is sent
   by either;
 - `POST /runs`: send it, in the background. `/runs/<name>` shows a run while it goes and
@@ -14,17 +28,18 @@
   read, `POST /maps` starts the prototype, `/maps/<name>` shows it while it goes and after,
   and `/maps/<name>/scorecard`, `/queue` and `/reader` are the three pages it wrote;
 - `POST /convert`: convert the calibration sessions with the current converter;
-- `/sessions`: the new sessions a run can read beside the calibration ones (pool.py), with
-  `POST /sessions/draw` and `POST /sessions/add` to put more on the list; and the sessions
-  brought in from outside SWE-chat (own.py): `POST /sessions/upload` takes a log as a file,
-  `POST /sessions/github` looks at a public repo and `POST /sessions/github/pull` fetches
-  what Entire.io saved there (github.py). `/sessions/new/<n>` and `/sessions/own/<n>` show a
-  listed session in full.
+- `POST /sessions/draw` and `POST /sessions/add` put a newer release's sessions on their
+  list; `POST /sessions/upload` takes a log as a file, `POST /sessions/github` looks at a
+  public repo and `POST /sessions/github/pull` fetches what Entire.io saved there.
+  `/sessions/new/<n>` and `/sessions/own/<n>` show a listed session in full.
 
-`uv run judge-ui` listens on 127.0.0.1 only and uses the Docent key in your `.env`.
-`add_judge_routes` puts the same pages in another app, in a place of that app's own
-(place.py): it says who is at a page, and the judge's labels on a session are shown only to
-someone who may see them (docs/judge-ui.md).
+`uv run judge-ui` listens on 127.0.0.1 only. Your own sessions need no Docent key and no
+Hugging Face token: a judge is asked through Claude Code, under the login it has here.
+`add_judge_routes` puts the pages in another app, in a place of that app's own (place.py):
+it says who is at a page, and the judge's labels on a session are shown only to someone who
+may see them (docs/judge-ui.md). There, unless the place says otherwise, they are the study's
+pages: `/` has what a run needs and the runs so far, and `/sessions` every way to add a
+session.
 """
 
 from __future__ import annotations
@@ -35,6 +50,7 @@ import secrets
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode
 
 import pandas as pd
@@ -72,9 +88,9 @@ from comprehension_analysis.judge_scoring import (
     report,
     score,
 )
-from comprehension_analysis.judge_ui import gaps, oversight, pages
+from comprehension_analysis.judge_ui import front, gaps, oversight, pages
 from comprehension_analysis.judge_ui.github import MOST_CHECKPOINTS, GitHub, Repo, ulid_time
-from comprehension_analysis.judge_ui.local import WORKTREES, LocalError, LocalLogs
+from comprehension_analysis.judge_ui.local import WORKTREES, LocalError, LocalLogs, plain
 from comprehension_analysis.judge_ui.oversight import Look, Made, MapError, Maps, Wanted
 from comprehension_analysis.judge_ui.own import (
     GITHUB,
@@ -101,6 +117,7 @@ from comprehension_analysis.judge_ui.pool import (
     Entry,
     Pool,
     PoolError,
+    _bare,
     run_converter,
 )
 from comprehension_analysis.judge_ui.runs import (
@@ -130,6 +147,13 @@ from comprehension_analysis.judge_ui.said import (
     ref_words,
     section,
 )
+from comprehension_analysis.judge_ui.sample import (
+    BY_RULE,
+    FINISHED,
+    NO_GIT,
+    Sample,
+    SampleError,
+)
 from comprehension_analysis.rater_tool.pages import message_part, session_summary
 from comprehension_analysis.rater_tool.rating_queue import CALIBRATION
 
@@ -155,6 +179,11 @@ KEPT_NOTE_DIRECT = (
     "They are kept on this machine. A judge reached through Claude Code can read them as they"
     " are: it asks Anthropic under the login Claude Code has here, and Docent is sent nothing."
     " For any other judge, tick them on the list below and choose They may be sent."
+)
+# The same, on the front's pages: the list is on another page, and says the rest.
+KEPT_NOTE_FRONT = (
+    "They are kept on this machine. A judge reached through Claude Code reads them as they"
+    " are: it asks Anthropic under the login Claude Code has here, and Docent is sent nothing."
 )
 ONLY_DIRECT = "only a judge reached through Claude Code can read it"
 NOT_MINE = (
@@ -210,6 +239,18 @@ MAP_ON_A_PLAN = (
     " plan's limit is passed."
 )
 MAP_BILLED = "This login isn't a plan's: each call is billed by the token to its account."
+# What the page of outside data says where a source isn't there, and of Docent's datasets.
+NO_POOL = (
+    "No release is named to take them from: the pages were started with an empty --new-release."
+)
+NO_GITHUB = "Repos aren't asked from these pages: they were started with --no-github."
+DOCENT_WORDS = (
+    "Docent, by Transluce, hosts collections of agent transcripts, and some of them are public.",
+    "Loading one into these pages isn't built yet. What this project reads from Docent today"
+    " is Transluce's own analysis of SWE-chat (uv run export-transluce): their published"
+    " labels for its sessions, not the sessions.",
+    "Which collections to offer here is still to be decided.",
+)
 A_MAP_IS_BEING_MADE = (
     "an oversight map is being made, and it asks through Claude Code too: wait for it to"
     " finish, or stop it on its page"
@@ -421,6 +462,11 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         tuple(place.links),
         new_sessions=place.pool is not None or place.own is not None,
         maps=place.maps is not None,
+        front=place.front,
+        sample=place.front and place.sample is not None,
+        local=place.front and place.local is not None,
+        outside=place.front and (place.pool is not None or place.own is not None),
+        study=place.front and place.study_here(),
     )
     router = APIRouter(prefix=prefix)
 
@@ -662,8 +708,20 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             ),
         }
 
+    def study_setup() -> dict:
+        """What a run on the study's sessions needs, as its card says it."""
+        return {
+            **place.setup(),
+            "can_check": place.can_check,
+            "claude_judge": direct_judge(),
+            "no_runs": place.no_runs,
+            "charged": place.charged + (place.charged_direct if place.claude_code else ""),
+        }
+
     @router.get("/", response_class=HTMLResponse)
     def home(request: Request) -> str:
+        if place.front:
+            return front.home_page(site, front_view())
         found = runs()
         job = place.current()
         setup = {
@@ -743,16 +801,27 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         login = place.claude_login(fresh=True) if asked.direct else None
         if asked.direct:
             where = "no Docent collection: it is asked through Claude Code on this machine"
+        what = (
+            f"{_named(candidate.name)} with prompts {asked.version}"
+            f" ({version_hash(candidate.name, asked.version)}), reading"
+            f" {words(plan.session_ids)} on"
+            f" {EPISODE_WORDS[asked.episodes]}"
+            f" episodes: {readings}, in {where}."
+        )
+        if place.front and asked.direct and asked.own and asked.episodes == "own":
+            # Someone giving their own sessions to a judge: what happens, in plain words.
+            what = (
+                f"The judge {candidate.name} would read {words(plan.session_ids)}:"
+                f" {readings}. A reading is one question put to the judge about a session:"
+                " where the agent handed work over, what the person did about it, what went"
+                " wrong. It is asked through Claude Code on this machine, with prompts"
+                f" {asked.version} ({version_hash(candidate.name, asked.version)}), and"
+                " nothing goes to Docent."
+            )
         return pages.cost_page(
             site,
             {
-                "what": (
-                    f"{_named(candidate.name)} with prompts {asked.version}"
-                    f" ({version_hash(candidate.name, asked.version)}), reading"
-                    f" {words(plan.session_ids)} on"
-                    f" {EPISODE_WORDS[asked.episodes]}"
-                    f" episodes: {readings}, in {where}."
-                ),
+                "what": what,
                 "calls": len(sizes.calls),
                 "input_tokens": sum(session + rest for _, _, session, rest in sizes.calls),
                 "input_usd": figures["input"],
@@ -1338,15 +1407,20 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             # A run can read the ones just brought in that may be sent. The rest are kept
             # here: a judge reached through Claude Code can read them as they are, and for
             # any other the list is where that is changed.
-            "run_on": run_on(sent) or run_on(open_, direct_judge()),
-            "kept": (KEPT_NOTE_DIRECT if open_ else KEPT_NOTE) if brought and not sent else "",
+            "run_on": (judge_address(sent or open_) if place.front else "")
+            or run_on(sent)
+            or run_on(open_, direct_judge()),
+            "kept": ((KEPT_NOTE_FRONT if place.front else KEPT_NOTE_DIRECT) if open_ else KEPT_NOTE)
+            if brought and not sent
+            else "",
             "direct": place.claude_code,
             # Whether a listed session is one a run can't read until it is converted again.
             "convert": any(why in NEEDS_CONVERTING for why in ready.values()),
             "problem": problem,
             "found": seen,
             "repo": repo,
-            "finder": finder_view(own, typed) if own.can_add else None,
+            # The front lists this machine's sessions by project, on pages of their own.
+            "finder": finder_view(own, typed) if own.can_add and not place.front else None,
         }
 
     def run_on(numbers: Sequence[int], judge: str = "") -> str:
@@ -1357,6 +1431,16 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         picked = [("judge", judge)] if judge else []
         fields = [("from", "list"), *picked, *(("own", n) for n in numbers)]
         return f"{prefix}/new?{urlencode(fields)}"
+
+    def judge_address(numbers: Sequence[int]) -> str:
+        """Where sessions brought in are given to a judge, by their numbers: the page that
+        says what a run would send and cost, with a judge reached through Claude Code
+        picked, where there is one; the form for a run otherwise. Empty for none."""
+        judge = direct_judge()
+        if not numbers or not judge:
+            return run_on(numbers)
+        fields = [("judge", judge), *(("own", n) for n in numbers)]
+        return f"{prefix}/cost?{urlencode([*fields, ('episodes', 'own'), ('collection', '')])}"
 
     def direct_judge() -> str:
         """The first judge reached through Claude Code that can be run here, as the form
@@ -1409,17 +1493,49 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         }
 
     def sessions_page(
-        request: Request, status: int = 200, pool: Mapping | None = None, **own: object
+        request: Request,
+        status: int = 200,
+        pool: Mapping | None = None,
+        outside: bool = False,
+        **own: object,
     ) -> HTMLResponse:
         """The page of sessions outside the study: each list the place has, as it stands, or
-        as `pool` and what `own_view` is given show it."""
+        as `pool` and what `own_view` is given show it. `outside`: what is shown came of a
+        source outside this machine, which on the front has a page of its own."""
         if place.pool is None and place.own is None:
             raise HTTPException(404, "Not offered here")
+        token = place.token(request)
+        if place.front:
+            # Two pages: the outside sources (a release's sessions, a repo's), and the list
+            # of what has been brought in.
+            if outside or pool is not None or place.own is None:
+                view = outside_view(pool, **own)
+                return HTMLResponse(front.outside_page(site, view, token), status_code=status)
+            view = own_view(place.own, **own)
+            return HTMLResponse(front.brought_page(site, view, token), status_code=status)
         if pool is None and place.pool is not None:
             pool = pool_view(place.pool)
         brought_in = own_view(place.own, **own) if place.own is not None else None
-        text = pages.pool_page(site, pool, place.token(request), brought_in)
+        text = pages.pool_page(site, pool, token, brought_in)
         return HTMLResponse(text, status_code=status)
+
+    def outside_view(pool: Mapping | None = None, **own: object) -> dict:
+        """The sources of outside data, as their page shows them."""
+        if pool is None and place.pool is not None:
+            pool = pool_view(place.pool)
+        if pool is not None and not settings.hf_token:
+            pool = {**pool, "can_add": False}  # the forms would only say there is no token
+        asked = place.own is not None and place.github is not None
+        pulled = [e for e in place.own.entries() if e.source == GITHUB] if place.own else []
+        return {
+            "pool": pool,
+            "no_pool": NO_POOL,
+            "hf": bool(settings.hf_token),
+            "own": own_view(place.own, **own) if asked else None,
+            "no_github": NO_GITHUB,
+            "pulled": len(pulled),
+            "docent": DOCENT_WORDS,
+        }
 
     @router.get("/sessions", response_class=HTMLResponse)
     def new_sessions(request: Request, find: str = "") -> HTMLResponse:
@@ -1578,7 +1694,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         what = one(fields, "do")
         if what == "run":
             query = urlencode([("from", "list"), *(("own", str(n)) for n in sorted(ticked))])
-            return RedirectResponse(f"{prefix}/new?{query}", status_code=303)
+            to = (judge_address(sorted(ticked)) if place.front else "") or f"{prefix}/new?{query}"
+            return RedirectResponse(to, status_code=303)
         try:
             if what == "allow":
                 if one(fields, "mine") != "on":
@@ -1620,8 +1737,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             found = await run_in_threadpool(hub.look, repo)
         except PoolError as error:
             problem = "The repo wasn't looked at: " + settings.redact(str(error)) + "."
-            return sessions_page(request, 409, problem=problem, repo=repo)
-        return sessions_page(request, found=found, repo=found.name)
+            return sessions_page(request, 409, outside=True, problem=problem, repo=repo)
+        return sessions_page(request, outside=True, found=found, repo=found.name)
 
     @router.post("/sessions/github/pull")
     async def pull_from_a_repo(request: Request) -> HTMLResponse:
@@ -1631,6 +1748,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         hub, own, repo = hub_here(), own_here(adding=True), one(fields, "repo")
         ids = [line.strip() for line in one(fields, "ids").splitlines() if line.strip()]
         count, send = one(fields, "count"), one(fields, "send") == "on"
+        brought_in: list[OwnEntry] = []
 
         def pull() -> tuple[Repo, list[str]]:
             found = hub.look(repo)
@@ -1659,7 +1777,9 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 )
                 for session in pulled.sessions
             ]
-            outcomes = own.add(logs, send).outcomes if logs else []
+            done = own.add(logs, send) if logs else Brought()
+            outcomes = done.outcomes
+            brought_in.extend(done.entries)
             notes = [
                 f"Checkpoint {session.checkpoint}, session {session.place}: {what}."
                 for session, what in zip(pulled.sessions, outcomes, strict=True)
@@ -1670,8 +1790,13 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             found, notes = await run_in_threadpool(pull)
         except PoolError as error:
             problem = "Nothing was pulled: " + settings.redact(str(error)) + "."
-            return sessions_page(request, 409, problem=problem, repo=repo)
-        return sessions_page(request, result=(f"Pulled from {found.name}.", notes), repo=repo)
+            return sessions_page(request, 409, outside=True, problem=problem, repo=repo)
+        pulled = (f"Pulled from {found.name}.", notes)
+        if place.front:  # the page of outside data has no list: it offers a run on these
+            return sessions_page(
+                request, outside=True, result=pulled, repo=repo, brought=brought_in
+            )
+        return sessions_page(request, result=pulled, repo=repo)
 
     # A listed session, read in full
 
@@ -1695,12 +1820,25 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         """A listed session as the rater tool shows one, before any judge has read it."""
         need_runner(at(request))
         name, rows = listed_session(kind, number)
+        back = (f"{prefix}/sessions{'#own' if kind == 'own' else ''}", "Back to the list")
+        of = ""
+        if place.front:
+            back = (f"{prefix}/outside#release", "Back to the list")
+            if kind == "own":
+                entry = brought().get(number)
+                back = came_from(entry)
+                project = str(entry.detail.get("project_name") or "") if entry else ""
+                of = f"A session of {project}. " if project else ""
+        current = ""
+        if place.front and kind == "own":
+            current = "demo" if back[0].startswith(f"{prefix}/demo") else "projects"
         view = {
             "title": name,
-            "back": (f"{prefix}/sessions{'#own' if kind == 'own' else ''}", "Back to the list"),
+            "current": current,
+            "back": back,
             "about": (
-                f"{session_summary(rows)}. This is the session as it was converted: a run's"
-                " page shows what a judge said about it."
+                f"{of}{session_summary(rows)}. This is the session as it was converted: a"
+                " run's page shows what a judge said about it."
             ),
             "rows": rows,
             "part_url": f"{prefix}/sessions/{kind}/{number}/part",
@@ -1723,7 +1861,17 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         return place.maps
 
     def map_fields(wanted: Wanted) -> dict:
-        """A map's form as it is filled in, for a page to carry on."""
+        """A map's form as it is filled in, for a page to carry on. The sample project's
+        carries that it is the sample's, and no folder: the pages know where it is."""
+        if wanted.sessions:
+            return {
+                "repo": "",
+                "name": "",
+                "ref": wanted.ref,
+                "model": wanted.model,
+                "codex": False,
+                "sample": True,
+            }
         return {
             "repo": wanted.repo,
             "name": wanted.name,
@@ -1733,6 +1881,16 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         }
 
     def wanted_map(get: Callable[[str], str], codex: bool) -> Wanted:
+        if get("sample") == "1" and place.front and place.sample is not None:
+            sample = sample_here()  # the form says only that it is the sample: no path
+            return Wanted(
+                repo=str(sample.repo),
+                name=sample.name,
+                ref=sample.branch,
+                model=get("model") or oversight.DEFAULT_MODEL,
+                codex=False,
+                sessions=str(sample.projects),
+            )
         return Wanted(
             repo=get("repo"),
             name=get("name"),
@@ -1746,9 +1904,10 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         return {
             "slug": made.slug,
             "name": made.name,
-            "repo": made.repo,
+            "repo": "" if made.sample else made.repo,
             "snapshot": made.ref,
-            "judge": oversight.MODELS.get(made.model, made.model),
+            "judge": oversight.MODELS.get(made.model, made.model)
+            or ("Answers written by rule" if made.sample else ""),
             "when": place.when(at_) if at_ else "",
             "logs": made.logs,
             "cost_usd": made.cost_usd,
@@ -1756,6 +1915,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "state_words": pages.MAP_STATE_WORDS.get(made.state, made.state),
             "ready": made.ready,
             "pages": list(oversight.PAGES.items()),
+            "sample": made.sample,
         }
 
     def map_picks() -> list[dict]:
@@ -1774,7 +1934,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
     def maps_view(wanted: Wanted, problem: str = "") -> dict:
         maps = maps_here()
         return {
-            "maps": [map_row(made) for made in maps.listed()],
+            "maps": [map_row(made) for made in made_here()],
             "fields": map_fields(wanted),
             "picks": map_picks(),
             "models": [
@@ -1813,7 +1973,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             checks.append(
                 (
                     "ok",
-                    f"{logs} in {maps.short(maps.projects)}, {pages._size(found.size)} of logs.",
+                    f"{logs} in {maps.short(wanted.sessions or maps.projects)},"
+                    f" {pages._size(found.size)} of logs.",
                     f"From the folders whose name holds {found.name}: {names}.",
                 )
             )
@@ -1866,7 +2027,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
     ) -> str:
         need_runner(at(request))
         given = {"repo": repo, "name": name, "ref": ref, "model": model}
-        wanted = wanted_map(lambda key: given[key].strip(), codex != "off")
+        wanted = wanted_map(lambda key: given.get(key, "").strip(), codex != "off")
         return pages.maps_page(site, maps_view(wanted), place.token(request))
 
     @router.post("/maps/check", response_class=HTMLResponse)
@@ -1876,9 +2037,17 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         fields = await form(request)
         maps = maps_here()
         wanted = wanted_map(lambda key: one(fields, key), one(fields, "codex") == "on")
+        if wanted.ref == oversight.USUAL_REF:  # from a project's page, which names none
+            usual = await run_in_threadpool(maps.usual_ref, wanted.repo)
+            wanted = replace(wanted, ref=usual)
         login = await run_in_threadpool(place.claude_login, True)
         found = await run_in_threadpool(maps.look, wanted, login)
-        page = pages.map_check_page(site, look_view(found, login), place.token(request))
+        view = look_view(found, login)
+        folder = one(fields, "from")
+        if place.front and place.local is not None and place.local.project(folder, most=1):
+            address = f"{prefix}/projects/{quote(folder, safe='')}#map"
+            view["back"] = (address, "Back to the project")
+        page = pages.map_check_page(site, view, place.token(request))
         return HTMLResponse(page, status_code=200 if found.ready else 409)
 
     @router.post("/maps")
@@ -1903,7 +2072,13 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         try:
             slug = await run_in_threadpool(begin)
         except MapError as error:
-            view = maps_view(wanted, "Nothing was started. " + capital(str(error)))
+            problem = "Nothing was started. " + capital(str(error))
+            if wanted.sessions and place.sample is not None:  # the sample's: back on its page
+                sample = place.sample
+                view = project_view(request, sample.logs, sample.project, sample, problem)
+                page = front.project_page(site, view, place.token(request))
+                return HTMLResponse(page, status_code=409)
+            view = maps_view(wanted, problem)
             page = pages.maps_page(site, view, place.token(request))
             return HTMLResponse(page, status_code=409)
         return RedirectResponse(f"{prefix}/maps/{slug}", status_code=303)
@@ -1960,7 +2135,12 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         started, finished = _time(made.started), _time(made.finished)
         judge = oversight.MODELS.get(made.model, made.model)
         about = ", ".join(
-            part for part in (f"Snapshot {made.ref}" if made.ref else "", f"judge {judge}") if part
+            part
+            for part in (
+                f"Snapshot {made.ref}" if made.ref else "",
+                f"judge {judge}" if judge else "",
+            )
+            if part
         )
         times = ""
         if made.state == oversight.BY_HAND and finished:
@@ -1971,6 +2151,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 times += f", ended {place.when(finished)}"
             times += "."
         where = f"Of {made.repo}." if made.repo else ""
+        if made.sample:
+            where = "Of the sample project these pages come with."
         what = " ".join(part for part in (where, f"{about}." if about else "", times) if part)
         figures = []
         if made.state != oversight.MAKING and made.started:
@@ -1979,12 +2161,19 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             figures.append((f"{made.logs:,}", "sessions read"))
             figures.append((f"{made.answers:,}", "answers kept"))
         fields = None
-        if made.repo:
+        if made.sample:
+            sample = place.sample
+            if made.slug != FINISHED and sample is not None and sample.has_git:
+                model = made.model or oversight.DEFAULT_MODEL
+                again = Wanted(ref=sample.branch, model=model, sessions=str(sample.projects))
+                fields = map_fields(again)
+        elif made.repo:
             fields = map_fields(
                 Wanted(made.repo, made.name_typed, made.ref, made.model, made.codex)
             )
         view = {
             "slug": made.slug,
+            "note": made.note,
             "title": f"{pages.MAPS} of {made.name}",
             "state": made.state,
             "state_words": pages.MAP_STATE_WORDS.get(made.state, made.state),
@@ -2032,8 +2221,371 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "page": page,
             "pages": list(oversight.PAGES.items()),
             "key": maps_here().key,
+            "sample": made.sample,
+            "note": made.note,
         }
         return pages.map_frame_page(site, view)
+
+    # The front: the ways to start, a project's page, the study's page, and the results
+
+    def front_here() -> None:
+        if not place.front:
+            raise HTTPException(404, "Not offered here")
+
+    def local_here() -> LocalLogs:
+        front_here()
+        if place.local is None:
+            raise HTTPException(404, "Not offered here")
+        return place.local
+
+    def sample_here() -> Sample:
+        """The sample project, written into the data folder if it isn't there yet."""
+        front_here()
+        if place.sample is None:
+            raise HTTPException(404, "Not offered here")
+        try:
+            place.sample.ensure()
+        except SampleError as error:
+            raise HTTPException(500, capital(str(error)) + ".") from error
+        return place.sample
+
+    def shelved(sample: Sample) -> Made | None:
+        """The map the sample comes with, among the maps here; None where it can't be
+        shown: no maps are, or the prototype's pages aren't in this checkout."""
+        data = sample.finished()
+        if place.maps is None or data is None:
+            return None
+        record = {"name": sample.name, "sample": True, "note": BY_RULE}
+        try:
+            return place.maps.made(FINISHED) if place.maps.shelve(FINISHED, data, record) else None
+        except (OSError, MapError):
+            return None
+
+    def made_here() -> list[Made]:
+        """The maps made on this machine: not the one the sample project came with."""
+        maps = place.maps
+        return [m for m in maps.listed() if m.slug != FINISHED] if maps is not None else []
+
+    def going() -> dict:
+        """What is going on now, for a page to say: the run in progress, the map being made."""
+        job = place.current()
+        making = place.maps.current if place.maps is not None else None
+        named = (making.slug, str(making.record.get("name") or making.slug)) if making else None
+        return {"running": job.name if job else "", "making": named}
+
+    def front_view() -> dict:
+        """The first page: what there is to start from, and the latest of what was made."""
+        local, projects = place.local, None
+        if local is not None:
+            found = local.projects() if local.here else []
+            projects = {
+                "count": len(found),
+                "latest": found[0].name if found else "",
+                "where": local.where,
+            }
+        login = place.claude_login()
+        maps = made_here()[:3]
+        outside = []
+        if site.outside:
+            outside = front.sources(place.pool is not None, place.github is not None)
+        return {
+            **going(),
+            "sample": place.sample.name if place.sample is not None else "",
+            "projects": projects,
+            "outside": outside,
+            "login": None if login is None else {"ok": not login.problem, "words": login.words},
+            "maps": [map_row(made) for made in maps],
+            "runs": [row_of(run) for run in runs()[:5]],
+        }
+
+    def came_from(entry: OwnEntry | None) -> tuple[str, str]:
+        """The way back from a session brought in, on the front: to the project's page it
+        was opened from, where it was, and to the list otherwise."""
+        detail = entry.detail if entry is not None else {}
+        if detail.get("sample") and place.sample is not None:
+            return f"{prefix}/demo#sessions", "Back to the demo"
+        folder = str(detail.get("project") or "")
+        if folder and place.local is not None and place.local.project(folder, most=1):
+            return f"{prefix}/projects/{quote(folder, safe='')}#sessions", "Back to the project"
+        return f"{prefix}/sessions#list", "Back to the list"
+
+    def project_view(
+        request: Request,
+        logs: LocalLogs,
+        folder: str,
+        sample: Sample | None = None,
+        problem: str = "",
+        result: tuple[str, Sequence[str]] | None = None,
+        go_on: str = "",
+    ) -> dict:
+        """A project's page: its sessions, the maps made of it, and the runs on them."""
+        project = logs.project(folder)
+        if project is None:
+            raise HTTPException(404, "No such project on this machine")
+        viewer = at(request)
+        # A session's log goes on being written, and each copy brought in is a session on
+        # the list. The latest copy is the one a run's link goes by; it is the one to read
+        # only while the log is as long as it was then.
+        listed: dict[str, OwnEntry] = {}
+        for entry in place.own.entries() if place.own is not None else []:
+            for origin in entry.origin_ids:
+                listed[origin] = entry
+        found = runs()
+        last: dict[str, Run] = {}
+        for run in found:  # the newest first: the run that read a session last
+            for session_id in run.session_ids:
+                last.setdefault(session_id, run)
+        rows, theirs = [], set()
+        for log in project.logs:
+            entry = listed.get(_bare(log.session))
+            read_by, as_it_is = None, False
+            if entry is not None:
+                theirs.add(entry.session_id)
+                as_it_is = entry.detail.get("bytes") == log.size
+                run = last.get(entry.session_id)
+                if run is not None and viewer.sees(entry.session_id):
+                    read_by = (run.name, place.when(run.started))
+            rows.append(
+                {
+                    "key": log.key,
+                    "when": place.when(log.changed),
+                    "size": log.size,
+                    "starts": log.starts,
+                    "number": entry.number if entry is not None and as_it_is else None,
+                    "run": read_by,
+                }
+            )
+        maps, made, fields, no_map, finished = place.maps, [], None, "", None
+        if maps is None:
+            no_map = "The oversight map isn't made from these pages here."
+        elif not maps.here:
+            no_map = oversight.NO_PROTOTYPE
+        elif sample is not None:
+            shelf = shelved(sample)
+            if shelf is not None and shelf.ready:
+                finished = {**map_row(shelf), "note": shelf.note}
+            made = [map_row(m) for m in maps.listed() if m.sample and m.slug != FINISHED]
+            if sample.has_git:
+                fields = map_fields(Wanted(ref=sample.branch, sessions=str(sample.projects)))
+            else:
+                no_map = f"A map can't be made of the sample here: {NO_GIT}."
+        else:
+            where = logs.where_ran(folder)
+            if where:
+                try:
+                    short = maps.short(Path(where).resolve())
+                except OSError:
+                    short = maps.short(where)
+                made = [map_row(m) for m in maps.listed() if m.repo == short and not m.sample]
+                no_map = maps.checkout(where)
+                if not no_map:
+                    fields = map_fields(Wanted(repo=where, ref=oversight.USUAL_REF))
+            else:
+                no_map = (
+                    "These sessions' logs don't say which folder the project is in, so its map"
+                    " isn't made from here: Results has the form that takes a folder."
+                )
+        can_judge = place.own is not None and place.own.can_add
+        return {
+            "address": f"{prefix}/demo"
+            if sample is not None
+            else f"{prefix}/projects/{quote(folder, safe='')}",
+            "name": project.name,
+            "path": "" if sample is not None else project.path,
+            "sample": sample.words if sample is not None else "",
+            "count": project.count,
+            "latest": place.when(project.changed),
+            "logs": rows,
+            "maps": made,
+            "finished": finished,
+            "map_fields": fields,
+            "map_from": "" if sample is not None else folder,
+            "no_map": no_map,
+            "runs": [row_of(run) for run in found if theirs & set(run.session_ids)],
+            "most": MOST_FILES,
+            "judge": can_judge,
+            "no_judge": "" if can_judge else "Sessions aren't brought in from these pages here.",
+            "problem": problem,
+            "result": result,
+            "go_on": go_on,
+        }
+
+    def bring_from(
+        logs: LocalLogs, folder: str, keys: Sequence[str], sample: bool
+    ) -> tuple[list[int], list[str]]:
+        """Bring a project's logs in, by the keys its page lists them under. Returns the
+        numbers they have on the list of sessions brought in, and a line for each that isn't
+        on it, with why. A log that is there already is found, not copied again."""
+        own = own_here(adding=True)
+        project = logs.project(folder)
+        if project is None:
+            raise LocalError("that project isn't on this machine any more")
+        when = {log.key: place.when(log.changed) for log in project.logs}
+        for ticked in keys:  # all of them first: one that isn't this project's stops the lot
+            if ticked.partition("/")[0] != folder:
+                raise LocalError("that isn't one of this project's sessions")
+            logs.check(ticked)
+        detail = {"sample": True} if sample else {"project": folder}
+        detail["project_name"] = project.name
+        numbers, left = [], []
+        for ticked in keys:
+            try:
+                file, data = logs.read(ticked)
+            except LocalError as error:  # gone, or grown, since it was checked
+                left.append(f"The session of {when.get(ticked, 'then')}: {error}.")
+                continue
+            # On the list it goes by its project and when it was last written, as on the
+            # project's page: its file's name is kept with it.
+            label = f"{project.name}, as of {when.get(ticked, 'then')}"
+            done = own.add([Log(data, UPLOADED, label, detail={**detail, "log": file})])
+            del data
+            entry = done.listed[0]
+            if entry is None:
+                why = done.outcomes[0].removeprefix("left out, ")
+                left.append(f"The session of {when.get(ticked, 'then')}: {why}.")
+            else:
+                numbers.append(entry.number)
+        return numbers, left
+
+    async def read_from(
+        request: Request, logs: LocalLogs, folder: str, sample: Sample | None = None
+    ):
+        """Open one of a project's sessions to read: it is brought in first, if it isn't."""
+        need_runner(at(request))
+        fields = await form(request)
+        asked = one(fields, "read")
+        try:
+            numbers, left = await run_in_threadpool(
+                bring_from, logs, folder, [asked], sample is not None
+            )
+            problem = "" if numbers else f"That session can't be read here. {left[0]}"
+        except PoolError as error:
+            problem = "The session wasn't opened: " + settings.redact(str(error)) + "."
+        if problem:
+            view = project_view(request, logs, folder, sample, problem)
+            page = front.project_page(site, view, place.token(request))
+            return HTMLResponse(page, status_code=409)
+        return RedirectResponse(f"{prefix}/sessions/own/{numbers[0]}", status_code=303)
+
+    async def judge_from(
+        request: Request, logs: LocalLogs, folder: str, sample: Sample | None = None
+    ):
+        """Give a project's ticked sessions to a judge: they are brought in, and the page
+        that says what a run on them would send and cost is next. Nothing is sent by this."""
+        need_runner(at(request))
+        fields = await form(request)
+        keys = list(dict.fromkeys(str(ticked) for ticked in fields.get("log") or []))
+
+        def bring() -> tuple[list[int], list[str]]:
+            if not keys:
+                raise OwnError("tick at least one session")
+            if len(keys) > MOST_FILES:
+                raise OwnError(f"at most {MOST_FILES} sessions at a time")
+            return bring_from(logs, folder, keys, sample is not None)
+
+        token = place.token(request)
+        try:
+            numbers, left = await run_in_threadpool(bring)
+        except PoolError as error:
+            problem = "Nothing was given to a judge: " + settings.redact(str(error)) + "."
+            view = project_view(request, logs, folder, sample, problem)
+            return HTMLResponse(front.project_page(site, view, token), status_code=409)
+        if left:  # some can't be read: say which, and offer to go on with the rest
+            count = len(numbers)
+            said = (
+                "None of the ticked sessions can be given to a judge."
+                if not count
+                else f"{count} of the {len(keys)} ticked sessions can be given to a judge."
+            )
+            view = project_view(
+                request, logs, folder, sample, result=(said, left), go_on=judge_address(numbers)
+            )
+            status = 200 if count else 409
+            return HTMLResponse(front.project_page(site, view, token), status_code=status)
+        return RedirectResponse(judge_address(numbers), status_code=303)
+
+    @router.get("/projects", response_class=HTMLResponse)
+    def list_projects(request: Request, q: str = "") -> str:
+        need_runner(at(request))
+        local = local_here()
+        typed = q[:200]
+        words = plain(typed).split()
+        found = [
+            project
+            for project in (local.projects() if local.here else [])
+            if all(word in plain(f"{project.name} {project.path}") for word in words)
+        ]
+        view = {
+            "where": local.where,
+            "typed": typed,
+            "projects": [
+                {
+                    "address": f"{prefix}/projects/{quote(project.folder, safe='')}",
+                    "name": project.name,
+                    "path": project.path,
+                    "count": project.count,
+                    "when": place.when(project.changed),
+                }
+                for project in found
+            ],
+        }
+        return front.projects_page(site, view)
+
+    @router.get("/projects/{folder}", response_class=HTMLResponse)
+    def one_project(request: Request, folder: str) -> str:
+        need_runner(at(request))
+        view = project_view(request, local_here(), folder)
+        return front.project_page(site, view, place.token(request))
+
+    @router.post("/projects/{folder}/read")
+    async def read_a_projects_session(request: Request, folder: str):
+        return await read_from(request, local_here(), folder)
+
+    @router.post("/projects/{folder}/judge")
+    async def judge_a_projects_sessions(request: Request, folder: str):
+        return await judge_from(request, local_here(), folder)
+
+    @router.get("/demo", response_class=HTMLResponse)
+    def demo(request: Request) -> str:
+        need_runner(at(request))
+        sample = sample_here()
+        view = project_view(request, sample.logs, sample.project, sample)
+        return front.project_page(site, view, place.token(request))
+
+    @router.post("/demo/read")
+    async def read_a_sample_session(request: Request):
+        sample = sample_here()
+        return await read_from(request, sample.logs, sample.project, sample)
+
+    @router.post("/demo/judge")
+    async def judge_the_samples_sessions(request: Request):
+        sample = sample_here()
+        return await judge_from(request, sample.logs, sample.project, sample)
+
+    @router.get("/outside", response_class=HTMLResponse)
+    def outside_data(request: Request) -> HTMLResponse:
+        front_here()
+        need_runner(at(request))
+        return sessions_page(request, outside=True)
+
+    @router.get("/study", response_class=HTMLResponse)
+    def the_study(request: Request) -> str:
+        front_here()
+        job = place.current()
+        token = place.token(request)
+        return front.study_page(site, study_setup(), token, job.name if job else "")
+
+    @router.get("/results", response_class=HTMLResponse)
+    def results(request: Request) -> str:
+        front_here()
+        view = {
+            **going(),
+            "maps": [map_row(made) for made in made_here()] if place.maps is not None else None,
+            "runs": [row_of(run) for run in runs()],
+            "no_runs": front.no_runs_words(site.sample),
+            "charged": place.charged + (place.charged_direct if place.claude_code else ""),
+        }
+        return front.results_page(site, view)
 
     app.include_router(router)
 
@@ -2054,6 +2606,8 @@ def create_app(
     local: LocalLogs | bool = True,
     claude_code: bool = True,
     maps: Maps | bool = True,
+    sample: Sample | bool = True,
+    front: bool = True,
 ) -> FastAPI:
     """The app for your own machine: the judge pages at the root, for whoever runs it.
     `new_release` is the SWE-chat release new sessions come from, by its commit; None, or the
@@ -2064,8 +2618,11 @@ def create_app(
     `claude_code` says whether a judge reached through Claude Code can be run: it is asked
     under the login Claude Code has on this machine (False: only the judges Docent reaches).
     `maps` is where the oversight map is made and kept (False: not here): its judge is asked
-    through Claude Code too, so there is none without that."""
-    app = FastAPI(title="Judge runs", docs_url=None, redoc_url=None)
+    through Claude Code too, so there is none without that. `sample` is the sample project
+    the pages come with, for their demo (False: none). `front`: the pages open on the three
+    ways to start (front.py); without it they are the study's pages, the runs first, as an
+    app that hosts them has them."""
+    app = FastAPI(title=pages.FRONT if front else "Judge runs", docs_url=None, redoc_url=None)
     # Only this machine's own address is answered, so a page on another site can't reach the
     # app by pointing a name of its own at 127.0.0.1.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(hosts))
@@ -2086,13 +2643,18 @@ def create_app(
         maps=((Maps(settings, limit_usd=max_usd) if maps is True else maps) or None)
         if claude_code
         else None,
+        sample=((Sample(settings) if sample is True else sample) or None) if own else None,
+        front=front,
     )
     add_judge_routes(app, place)
     return app
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Judge runs in a browser: start one, read them")
+    parser = argparse.ArgumentParser(
+        description="Comprehension analysis in a browser: a demo, your own projects' sessions,"
+        " outside data, and the study's judge runs"
+    )
     parser.add_argument("--port", type=int, default=8010)
     parser.add_argument(
         "--all-sessions",
@@ -2114,11 +2676,12 @@ def main() -> None:
         " (default: v2, of October 2026); an empty value leaves new sessions out",
     )
     parser.add_argument(
-        "--github",
+        "--no-github",
         action="store_true",
-        help="also offer pulling the sessions Entire.io saved in a public GitHub repo. Off"
-        " unless asked for: whose sessions may be collected is the PI's to decide (#31)",
+        help="don't offer pulling the sessions Entire.io saved in a public GitHub repo, on"
+        " the page of outside data",
     )
+    parser.add_argument("--github", action="store_true", help=argparse.SUPPRESS)  # the default now
     args = parser.parse_args()
 
     import uvicorn
@@ -2129,11 +2692,11 @@ def main() -> None:
             all_sessions=args.all_sessions,
             max_usd=args.max_usd,
             new_release=args.new_release or None,
-            github=GitHub() if args.github else None,
+            github=None if args.no_github else GitHub(),
         )
     except PoolError as error:
         parser.error(str(error))
-    print(f"Judge runs: http://127.0.0.1:{args.port}/  (Ctrl-C to stop)")
+    print(f"{pages.FRONT}: http://127.0.0.1:{args.port}/  (Ctrl-C to stop)")
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 
 

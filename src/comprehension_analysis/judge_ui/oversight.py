@@ -71,6 +71,10 @@ SERVED = {
 MODELS = {"haiku": "Haiku", "sonnet": "Sonnet"}
 DEFAULT_MODEL = "haiku"
 DEFAULT_REF = "origin/main"
+# What a project's own page asks for in place of a snapshot: the first of these the checkout
+# has. A form says which one itself.
+USUAL_REF = "usual"
+USUAL_REFS = ("origin/main", "origin/master", "main", "master", "HEAD")
 # The files the prototype maps (its CODE_EXT): a test holds the two together.
 CODE = (".py", ".js", ".ts", ".tsx", ".html", ".css", ".sh", ".sql")
 REF = re.compile(r"^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,200}$")  # a commit, by a name of it
@@ -137,6 +141,9 @@ class Wanted:
     ref: str = DEFAULT_REF  # the snapshot the sessions are laid over
     model: str = DEFAULT_MODEL
     codex: bool = True  # whether the project's Codex threads are read too
+    # The projects folder the sessions are in; empty: this machine's own. Only the sample
+    # project has another (sample.py), and no form gives one: the pages do.
+    sessions: str = ""
 
 
 @dataclass(frozen=True)
@@ -168,6 +175,8 @@ class Made:
     cost_usd: float | None = None  # Claude Code's figure for them, at list price
     failed: int = 0  # calls that failed the last time it was made
     why: str = ""  # why it stopped, where it did
+    sample: bool = False  # whether it is of the sample project the pages come with
+    note: str = ""  # what a page that opens it says first, where there is something to say
 
 
 @dataclass(frozen=True)
@@ -443,7 +452,32 @@ class Maps:
             cost_usd=float(cost) if isinstance(cost, int | float) else None,
             failed=job.failed if job is not None else int(record.get("failed") or 0),
             why=why,
+            sample=bool(record.get("sample")),
+            note=str(record.get("note") or ""),
         )
+
+    def shelve(self, slug: str, data: Path, record: Mapping) -> bool:
+        """Put a map that was made elsewhere among the maps here, under `slug`: what the
+        prototype wrote for it (`data`, its data.js), the prototype's own pages as this
+        checkout has them, and `record`, what the pages say of it. Done again, it brings the
+        pages up to date. False where the prototype's pages aren't in this checkout."""
+        source = self.script.parent / "pages"
+        names = [name for name in SERVED if name != "data.js"]
+        if not SLUG.match(slug) or not all((source / name).is_file() for name in names):
+            return False
+        folder = self.folder / slug
+        with self._writing:
+            folder.mkdir(parents=True, exist_ok=True)
+            for name, path in [*((name, source / name) for name in names), ("data.js", data)]:
+                held = path.read_bytes()
+                kept = folder / name
+                if not kept.is_file() or kept.read_bytes() != held:
+                    kept.write_bytes(held)
+            written = json.dumps({"state": MADE, **record}, indent=1)
+            kept = folder / RECORD
+            if not kept.is_file() or kept.read_text(encoding="utf-8") != written:
+                kept.write_text(written, encoding="utf-8")
+        return True
 
     def file(self, slug: str, name: str) -> tuple[Path, str]:
         """One of a map's pages, or a file one of them loads: where it is, and what it is
@@ -507,12 +541,13 @@ class Maps:
                 kept[name] = self.environ[name]
         return {**kept, **(more or {})}
 
-    def pattern(self, name: str) -> str:
+    def pattern(self, name: str, projects: str | Path = "") -> str:
         """The glob of the sessions of a project called `name`: the logs in every folder of
         the projects folder whose name holds it, in either case. Claude Code names a folder
-        for the path its session ran in, with a dash for what isn't a letter or a digit."""
+        for the path its session ran in, with a dash for what isn't a letter or a digit.
+        `projects` is the projects folder, where it isn't this machine's own."""
         held = "".join(f"[{c}{c.upper()}]" if c.isalpha() else c for c in key_of(name))
-        return f"{glob.escape(str(self.projects))}/*{held}*/[0-9a-f]*-*.jsonl"
+        return f"{glob.escape(str(projects or self.projects))}/*{held}*/[0-9a-f]*-*.jsonl"
 
     def look(self, wanted: Wanted, login: Login | None) -> Look:
         """Check what a map of `wanted` would read. Commands are asked what is here (git,
@@ -553,13 +588,13 @@ class Maps:
         project = self._identity(git, wanted.ref, repo, remote) if commit else ""
         slug = self._slug(name, wanted.model, project, repo)
         found = replace(found, project=project, slug=slug)
-        pattern = self.pattern(name)
+        pattern = self.pattern(name, wanted.sessions)
         folders = self._folders(pattern)
         if not folders:
             problems.append(
                 f"No Claude Code session of a project called {name} is on this machine:"
-                f" {self.short(self.projects)} has no folder whose name holds it. Type the"
-                " name its folders go by in the name box."
+                f" {self.short(wanted.sessions or self.projects)} has no folder whose name"
+                " holds it. Type the name its folders go by in the name box."
             )
         no_codex = (
             NOT_ASKED_FOR
@@ -585,6 +620,22 @@ class Maps:
             no_codex=no_codex,
             problems=tuple(problems),
         )
+
+    def usual_ref(self, folder: str) -> str:
+        """The snapshot a map of the checkout in `folder` is made of when nobody says: the
+        main branch as its remote has it, or failing that as the checkout does."""
+        repo = self._checkout(folder)[0]
+        if repo is not None:
+            git = ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet"]
+            for ref in USUAL_REFS:
+                if self._run([*git, f"{ref}^{{commit}}"])[0] == 0:
+                    return ref
+        return DEFAULT_REF
+
+    def checkout(self, folder: str) -> str:
+        """Why a map can't be made of a folder: it isn't there, or isn't a git checkout.
+        Empty when it can be looked at further."""
+        return self._checkout(folder)[1]
 
     def _checkout(self, typed: str) -> tuple[Path | None, str]:
         """The folder that was typed, if it is a git checkout on this machine; or why not."""
@@ -707,6 +758,7 @@ class Maps:
                 "state": MAKING,
                 "why": "",
                 "failed": 0,
+                "sample": bool(look.wanted.sessions),
             }
             cut_off = self._set_aside(folder)
             job = MapJob(

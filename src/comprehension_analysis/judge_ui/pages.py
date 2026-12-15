@@ -247,7 +247,46 @@ iframe.map { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
 form .field input[type=text] { width: min(560px, 100%); box-sizing: border-box; }
 form .field .note { margin: 6px 0 0; }
 
+/* The front: the three ways to start, a project's sessions, and where a page came from. */
+.crumb { font-size: 13.5px; color: var(--muted); margin: 0 0 6px; }
+main.judge .crumb a { text-decoration: none; }
+main.judge .crumb a:hover { text-decoration: underline; }
+.choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px;
+  margin: 24px 0 10px; }
+.choice { display: flex; flex-direction: column; border: 1px solid var(--rule);
+  border-radius: 10px; padding: 18px 20px 20px; background: var(--paper); }
+main.judge .choice h2 { font: 600 21px/1.25 var(--serif); margin: 0 0 8px; padding: 0;
+  border: 0; }
+main.judge .choice p { margin: 0 0 12px; }
+main.judge .choice p.does { flex: 1; }
+main.judge .choice p:last-child { margin-bottom: 0; }
+main.judge p.needs { margin: 16px 0 0; max-width: 88ch; color: #3d434c; font-size: 14px; }
+.needs .ok::before, .needs .missing::before { font-weight: 700; margin-right: 6px; }
+.needs .ok::before { content: "\\2713"; color: #2d6a3e; }
+.needs .missing::before { content: "\\2717"; color: var(--alert); }
+form.filter { margin: 14px 0 4px; }
+form.filter input[type=search] { width: min(420px, 100%); box-sizing: border-box;
+  border: 1px solid var(--rule); border-radius: 7px; padding: 8px 12px;
+  background: var(--paper); }
+main.judge table.projects td:first-child a { font-weight: 600; font-size: 15px;
+  text-decoration: none; }
+main.judge table.projects td:first-child a:hover { text-decoration: underline; }
+main.judge table.projects tr:hover td { background: var(--hush); }
+table.logs td:first-child { white-space: nowrap; }
+table.logs td.act { text-align: right; white-space: nowrap; }
+button.link { font: inherit; color: inherit; background: none; border: 0; padding: 0;
+  cursor: pointer; text-decoration: underline; text-decoration-color: #aab1bd;
+  text-decoration-thickness: 1px; text-underline-offset: 2px; }
+button.link:hover { text-decoration-color: currentColor; }
+.source { margin: 0 0 8px; }
+.source + .source { margin-top: 34px; }
+.tag { display: inline-block; font-size: 12.5px; font-weight: 600; color: var(--judge-ink);
+  background: var(--judge-tint); border: 1px solid #ecd98a; border-radius: 999px;
+  padding: 1px 10px; vertical-align: 2px; margin-left: 8px; }
+.mapbar .tag { margin-left: 0; vertical-align: 0; }
+
 @media (max-width: 820px) {
+  .choices { grid-template-columns: minmax(0, 1fr); }
   header.bar { padding: 6px 14px; gap: 10px; }
   main.judge { padding: 22px 16px 72px; }
   main.judge > h1 { font-size: 25px; }
@@ -293,6 +332,14 @@ class Site:
     links: tuple[tuple[str, str], ...] = ()
     new_sessions: bool = False
     maps: bool = False  # whether the oversight map can be made and read here
+    # The pages as your own machine has them (front.py): they open on the three ways to
+    # start, and the study's own runs have a page among the others. Without it they are the
+    # study's pages, as an app that hosts them shows them: the runs first.
+    front: bool = False
+    sample: bool = False  # whether the sample project is here to try
+    local: bool = False  # whether this machine's own projects are listed
+    outside: bool = False  # whether sessions are loaded from outside this machine
+    study: bool = False  # whether something of the study is here, for its page to be linked
 
 
 def document(title: str, body: str, script: str = "", framed: bool = False) -> str:
@@ -309,17 +356,36 @@ def document(title: str, body: str, script: str = "", framed: bool = False) -> s
 
 
 HOME = "Judge runs"  # the first page's title, and the name on every page's bar
+FRONT = "Comprehension analysis"  # the same, where the pages open on the ways to start
 MAPS = "Oversight map"  # the page the oversight map is made and read from
+# Where a page's place among the study's pages is on the front's bar.
+FRONT_PLACES = {"runs": "results", "maps": "results", "new": "", "sessions": "projects"}
 
 
 def bar(site: Site, current: str = "") -> str:
     """The top of a judge page: the pages' name, and the places to go, with the one the page
-    belongs to (`current`: runs, new, sessions or maps) marked."""
+    belongs to marked (`current`: runs, new, sessions or maps; on the front's bar demo,
+    projects, outside, results or study)."""
 
     def to(place: str, address: str, text: str) -> str:
         here = " aria-current=page" if place == current else ""
         return f'<a href="{escape(address)}"{here}>{escape(text)}</a>'
 
+    if site.front:
+        current = FRONT_PLACES.get(current, current)
+        places = to("demo", f"{site.prefix}/demo", "Demo") if site.sample else ""
+        if site.local:
+            places += to("projects", f"{site.prefix}/projects", "Your projects")
+        if site.outside:
+            places += to("outside", f"{site.prefix}/outside", "Outside data")
+        places += to("results", f"{site.prefix}/results", "Results")
+        if site.study:
+            places += to("study", f"{site.prefix}/study", "The study")
+        places += "".join(to("", address, text) for text, address in site.links)
+        return (
+            f'<header class=bar><a class=brand href="{site.prefix}/">{FRONT}</a>'
+            f"<nav>{places}</nav></header>"
+        )
     places = to("runs", f"{site.prefix}/", "All runs")
     places += to("new", f"{site.prefix}/new", "Start a run")
     if site.new_sessions:
@@ -333,10 +399,18 @@ def bar(site: Site, current: str = "") -> str:
     )
 
 
-def page(title: str, content: str, site: Site, script: str = "", current: str = "") -> str:
+def page(
+    title: str,
+    content: str,
+    site: Site,
+    script: str = "",
+    current: str = "",
+    heading: bool = True,
+) -> str:
     """A judge page: the bar with the places to go, the page's title, then the content. The
-    first page's title is the name on the bar."""
-    heading = "" if title == HOME else f"<h1>{escape(title)}</h1>"
+    first page's title is the name on the bar. `heading`: whether the title heads the
+    content too, or the content has a heading of its own."""
+    heading = "" if title == HOME or not heading else f"<h1>{escape(title)}</h1>"
     body = f"{bar(site, current)}<main class=judge>{heading}{content}</main>"
     return document(title, body, script)
 
@@ -538,9 +612,10 @@ def new_page(site: Site, choices: Mapping, problem: str = "", note: str = "") ->
             picks = "<p class=note>None brought in yet.</p>"
         if not new:
             sessions = f"<div class=sub>From the study: calibration</div>{sessions}"
+        add = "projects" if site.front and site.local else "sessions#add"
         own = (
             f"<div class=sub>{escape(choices['own_title'])}</div>{picks}"
-            f'<p><a class=plain href="{site.prefix}/sessions#add">Add a session</a></p>'
+            f'<p><a class=plain href="{site.prefix}/{add}">Add a session</a></p>'
             f"<p class=note>{escape(choices['own_note'])}</p>"
         )
     content = (
@@ -876,7 +951,7 @@ def session_page(site: Site, view: Mapping) -> str:
     )
     back, words = view["back"]
     header = (
-        bar(site, "runs" if on is not None else "sessions")
+        bar(site, view.get("current") or ("runs" if on is not None else "sessions"))
         + f"<header><h1>{escape(view['title'])}</h1>"
         f'<div class=head><a href="{escape(back)}">{escape(words)}</a> ·'
         f" {escape(view['about'])} This page quotes the session: keep it with the data.</div>"
@@ -1043,9 +1118,16 @@ FIND_SCRIPT = """
 """
 
 
-def _pool_part(site: Site, pool: Mapping, token: str) -> str:
+def _pool_part(
+    site: Site,
+    pool: Mapping,
+    token: str,
+    title: str = "From a newer SWE-chat release",
+    lead: str = "",
+) -> str:
     """The new sessions: the list, each by its number, and the ways to add to it. `pool`
-    also holds `result`, what an addition just did, and `problem`, why one wasn't made."""
+    also holds `result`, what an addition just did, and `problem`, why one wasn't made.
+    `title` heads the part, and `lead` is what a page says first of where they come from."""
     result = ""
     if pool.get("result"):
         done = pool["result"]
@@ -1125,7 +1207,7 @@ def _pool_part(site: Site, pool: Mapping, token: str) -> str:
         f" its ID. {escape(pool['where'])}</p>"
         f"<h3>On the list</h3>{listed}{add}"
     )
-    return f"<h2 id=release>From a newer SWE-chat release</h2>{content}"
+    return f"<h2 id=release>{escape(title)}</h2>{lead}{content}"
 
 
 # Uploading sends each chosen file as it is, one at a time, and then shows the list again
@@ -1203,20 +1285,28 @@ OWN_TITLE = "From a file of your own"
 OWN_TITLE_WITH_GITHUB = "From a file, or from a public GitHub repo"
 
 
-def _own_part(site: Site, own: Mapping, token: str) -> str:
-    """The sessions brought in: the list, and the ways to bring more: a file, or a public
-    GitHub repo. `own` also holds `result` (what was just done), `problem` (why something
-    wasn't) and `found` (what a look at a repo found)."""
+def own_notice(own: Mapping, to_list: str = "#list") -> str:
+    """What was just done to the sessions brought in, or why something wasn't: `result` and
+    `problem`. `to_list` is where the list of them is, from the page this is on."""
     notice = message(own.get("problem") or "", "bad")
     if own.get("result"):
         done = own["result"]
         notes = "".join(f"<li>{escape(note)}</li>" for note in done["notes"])
         run = ""
         if own.get("kept"):
-            run = f'<p class=note>{escape(own["kept"])} <a href="#list">To the list</a></p>'
+            run = (
+                f'<p class=note>{escape(own["kept"])} <a href="{escape(to_list)}">To the'
+                " list</a></p>"
+            )
         if own.get("run_on"):
             run += f'<p><a class=go href="{escape(own["run_on"])}">Start a run on these</a></p>'
         notice += f"<div class=card><b>{escape(done['said'])}</b><ul>{notes}</ul>{run}</div>"
+    return notice
+
+
+def own_list(site: Site, own: Mapping, token: str, front: bool = False) -> str:
+    """The list of sessions brought in, with what can be done to the ticked ones. On the
+    front's page what only a judge reached through Docent needs is folded away."""
     rows = []
     for entry in own["entries"]:
         why = f" <span class=note>({escape(entry['why'])})</span>" if entry["why"] else ""
@@ -1231,36 +1321,124 @@ def _own_part(site: Site, own: Mapping, token: str) -> str:
             f"<td class=num>{tokens}</td><td class=num>{cost}</td>"
             f"<td>{escape(entry['sending'])}</td><td>{escape(entry['added'])}</td></tr>"
         )
-    if rows:
-        listed = (
-            f'<form method=post action="{site.prefix}/sessions/own#own">{_token(token)}'
-            "<table class=wide><thead><tr><th>Session</th><th>From</th><th>Started</th>"
-            "<th class=num>Messages</th><th class=num>Human turns</th>"
-            '<th class=num title="As the judge is shown it">Tokens</th>'
-            f'<th class=num title="The input of all ten readings by {escape(own["judge"])},'
-            ' at list price. The cost page works it out exactly.">All ten readings, about</th>'
-            f"<th>Sending</th><th>Added</th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
-            "<p><button class=go name=do value=run>Start a run on the ticked ones</button></p>"
-            "<p><label class=pick><input type=checkbox name=mine> The ticked ones are mine to"
-            " send, or public under a license that allows it, and none is a session that"
-            " must stay off Docent.</label>"
-            "<button class=plain name=do value=allow>They may be sent</button>"
-            " <button class=plain name=do value=keep>Keep them on this machine</button></p>"
-            "<p><label class=pick><input type=checkbox name=sure> Remove the ticked ones for"
-            " good: the log and its conversion. A run already made keeps its labels, and"
-            " Docent keeps what it was sent.</label>"
-            "<button class=plain name=do value=remove>Remove from this machine</button></p>"
-            + (
-                "<p><button class=plain name=do value=convert>Convert the listed sessions"
-                " again</button> <span class=note>With the current converter, each from its"
-                " log as it was brought in: for the ones a run can't read.</span></p>"
-                if own.get("convert")
-                else ""
-            )
-            + "</form>"
+    if not rows:
+        return "<p class=note>None yet.</p>"
+    sending = (
+        "<p><label class=pick><input type=checkbox name=mine> The ticked ones are mine to"
+        " send, or public under a license that allows it, and none is a session that"
+        " must stay off Docent.</label>"
+        "<button class=plain name=do value=allow>They may be sent</button>"
+        " <button class=plain name=do value=keep>Keep them on this machine</button></p>"
+    )
+    if front:
+        sending = (
+            "<details><summary>For a judge reached through Docent</summary>"
+            f"<p class=note>{escape(SENDING)}</p>{sending}</details>"
         )
-    else:
-        listed = "<p class=note>None yet.</p>"
+    run = "Judge the ticked ones" if front else "Start a run on the ticked ones"
+    return (
+        f'<form method=post action="{site.prefix}/sessions/own#own">{_token(token)}'
+        "<table class=wide><thead><tr><th>Session</th><th>From</th><th>Started</th>"
+        "<th class=num>Messages</th><th class=num>Human turns</th>"
+        '<th class=num title="As the judge is shown it">Tokens</th>'
+        f'<th class=num title="The input of all ten readings by {escape(own["judge"])},'
+        ' at list price. The cost page works it out exactly.">All ten readings, about</th>'
+        f"<th>Sending</th><th>Added</th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
+        f"<p><button class=go name=do value=run>{run}</button></p>"
+        f"{sending}"
+        "<p><label class=pick><input type=checkbox name=sure> Remove the ticked ones for"
+        " good: the log and its conversion. A run already made keeps its labels, and"
+        " Docent keeps what it was sent.</label>"
+        "<button class=plain name=do value=remove>Remove from this machine</button></p>"
+        + (
+            "<p><button class=plain name=do value=convert>Convert the listed sessions"
+            " again</button> <span class=note>With the current converter, each from its"
+            " log as it was brought in: for the ones a run can't read.</span></p>"
+            if own.get("convert")
+            else ""
+        )
+        + "</form>"
+    )
+
+
+def upload_form(site: Site, own: Mapping, token: str, front: bool = False) -> str:
+    """The form a log is brought in with as a file. On the front's page nothing is said of
+    Docent: a session is marked for it on the list, by whoever means to use it."""
+    send = (
+        "<input type=checkbox name=send hidden>"
+        if front
+        else (
+            "<label class=pick><input type=checkbox name=send> These may be sent to Docent and"
+            " the model provider: they are mine to send.</label>"
+        )
+    )
+    return (
+        f'<form id=upload action="{site.prefix}/sessions/upload"'
+        f' data-token="{escape(token)}" data-back="{site.prefix}/sessions"'
+        f' data-new="{site.prefix}/new" data-most="{own["most_files"]}">'
+        '<div class=field><input type=file multiple accept=".jsonl,.json,.txt,.log"></div>'
+        f"{send}"
+        "<p><button class=plain>Bring in and convert</button></p>"
+        "<p class=note>A Claude Code log: the .jsonl file Claude Code writes for each"
+        " session, under ~/.claude/projects/, in a folder named for the project. In the"
+        " Mac's file window, Cmd+Shift+G takes a typed path and Cmd+Shift+. shows hidden"
+        f" folders. Up to {own['most_files']} files at a time, each up to"
+        f" {own['most_mb']} MB. A file that isn't a Claude Code log, or holds a session of"
+        " the study, is left out.</p></form>"
+    )
+
+
+def github_part(site: Site, own: Mapping, token: str, at: str = "#own") -> str:
+    """The form that looks at a public GitHub repo, and what a look found there, with the
+    form that pulls from it. `at` is where on its page what comes of either is shown."""
+    part = (
+        f'<form method=post action="{site.prefix}/sessions/github{at}">{_token(token)}'
+        "<div class=field><label for=repo>The repo</label>"
+        '<input id=repo type=text name=repo placeholder="owner/name" spellcheck=false'
+        f' value="{escape(own.get("repo") or "")}">'
+        " <button class=plain>Look at the repo</button>"
+        "<p class=note>For a repo whose sessions Entire.io saves with the code."
+        " Looking reads none of them: only whether there are any, and the repo's"
+        " license. Only public repos on github.com are asked, without your saved"
+        " sign-ins.</p></div></form>"
+    )
+    found = own.get("found")
+    if not found:
+        return part
+    off = "" if found["passes_on"] else " disabled"
+    pull = ""
+    if found["any"]:
+        pull = (
+            f'<form method=post action="{site.prefix}/sessions/github/pull{at}">'
+            f"{_token(token)}<input type=hidden name=repo"
+            f' value="{escape(found["repo"])}">'
+            "<div class=field><label for=count>Pull the latest</label>"
+            f"<input id=count type=number name=count min=1"
+            f" max={own['most_checkpoints']} value=3> checkpoints</div>"
+            "<div class=field><label for=ids>Or these, by checkpoint ID</label>"
+            "<textarea id=ids name=ids rows=3 spellcheck=false></textarea>"
+            f"<p class=note>One to a line, at most {own['most_checkpoints']}: 12"
+            " characters, or a 26-character ULID. With IDs written here, the count"
+            " above isn't used.</p></div>"
+            f"<label class=pick><input type=checkbox name=send{off}> They may be sent"
+            " to Docent and the model provider.</label>"
+            "<p><button class=plain>Pull and convert</button></p>"
+            "<p class=note>Each session of each checkpoint is fetched and converted."
+            " One that isn't a Claude Code log is left out, and so is one of the"
+            " study's.</p></form>"
+        )
+    return part + (
+        f"<div class=card><b>{escape(found['repo'])}</b>"
+        f"<p>{escape(found['license'])}</p><p>{escape(found['holds'])}</p>{pull}</div>"
+    )
+
+
+def _own_part(site: Site, own: Mapping, token: str) -> str:
+    """The sessions brought in: the list, and the ways to bring more: a file, or a public
+    GitHub repo. `own` also holds `result` (what was just done), `problem` (why something
+    wasn't) and `found` (what a look at a repo found)."""
+    notice = own_notice(own)
+    listed = own_list(site, own, token)
     add = ""
     if own["can_add"]:
         finder = own.get("finder")
@@ -1280,62 +1458,10 @@ def _own_part(site: Site, own: Mapping, token: str) -> str:
             )
         else:
             add = "<h3 id=add>Bring in a file</h3>"
-        add += (
-            f'<form id=upload action="{site.prefix}/sessions/upload"'
-            f' data-token="{escape(token)}" data-back="{site.prefix}/sessions"'
-            f' data-new="{site.prefix}/new" data-most="{own["most_files"]}">'
-            '<div class=field><input type=file multiple accept=".jsonl,.json,.txt,.log"></div>'
-            "<label class=pick><input type=checkbox name=send> These may be sent to Docent and"
-            " the model provider: they are mine to send.</label>"
-            "<p><button class=plain>Bring in and convert</button></p>"
-            "<p class=note>A Claude Code log: the .jsonl file Claude Code writes for each"
-            " session, under ~/.claude/projects/, in a folder named for the project. In the"
-            " Mac's file window, Cmd+Shift+G takes a typed path and Cmd+Shift+. shows hidden"
-            f" folders. Up to {own['most_files']} files at a time, each up to"
-            f" {own['most_mb']} MB. A file that isn't a Claude Code log, or holds a session of"
-            " the study, is left out.</p></form>"
-        )
+        add += upload_form(site, own, token)
         if own.get("github"):
-            add += (
-                "<h3 id=github>Pull from a public GitHub repo</h3>"
-                f'<form method=post action="{site.prefix}/sessions/github#own">{_token(token)}'
-                "<div class=field><label for=repo>The repo</label>"
-                '<input id=repo type=text name=repo placeholder="owner/name" spellcheck=false'
-                f' value="{escape(own.get("repo") or "")}">'
-                " <button class=plain>Look at the repo</button>"
-                "<p class=note>For a repo whose sessions Entire.io saves with the code."
-                " Looking reads none of them: only whether there are any, and the repo's"
-                " license. Only public repos on github.com are asked, without your saved"
-                " sign-ins.</p></div></form>"
-            )
-        found = own.get("found")
-        if found:
-            off = "" if found["passes_on"] else " disabled"
-            pull = ""
-            if found["any"]:
-                pull = (
-                    f'<form method=post action="{site.prefix}/sessions/github/pull#own">'
-                    f"{_token(token)}<input type=hidden name=repo"
-                    f' value="{escape(found["repo"])}">'
-                    "<div class=field><label for=count>Pull the latest</label>"
-                    f"<input id=count type=number name=count min=1"
-                    f" max={own['most_checkpoints']} value=3> checkpoints</div>"
-                    "<div class=field><label for=ids>Or these, by checkpoint ID</label>"
-                    "<textarea id=ids name=ids rows=3 spellcheck=false></textarea>"
-                    f"<p class=note>One to a line, at most {own['most_checkpoints']}: 12"
-                    " characters, or a 26-character ULID. With IDs written here, the count"
-                    " above isn't used.</p></div>"
-                    f"<label class=pick><input type=checkbox name=send{off}> They may be sent"
-                    " to Docent and the model provider.</label>"
-                    "<p><button class=plain>Pull and convert</button></p>"
-                    "<p class=note>Each session of each checkpoint is fetched and converted."
-                    " One that isn't a Claude Code log is left out, and so is one of the"
-                    " study's.</p></form>"
-                )
-            add += (
-                f"<div class=card><b>{escape(found['repo'])}</b>"
-                f"<p>{escape(found['license'])}</p><p>{escape(found['holds'])}</p>{pull}</div>"
-            )
+            add += "<h3 id=github>Pull from a public GitHub repo</h3>"
+            add += github_part(site, own, token)
     hub = ", or the sessions Entire.io saved in a public GitHub repo" if own.get("github") else ""
     return (
         f"<h2 id=own>{escape(own['title'])}</h2>"
@@ -1499,6 +1625,7 @@ def _map_fields(fields: Mapping) -> str:
         f'<input type=hidden name={name} value="{escape(str(fields.get(name) or ""))}">'
         for name in ("repo", "name", "ref", "model")
     )
+    kept += "<input type=hidden name=sample value=1>" if fields.get("sample") else ""
     return kept + ("<input type=hidden name=codex value=on>" if fields.get("codex") else "")
 
 
@@ -1518,14 +1645,29 @@ def _map_row(site: Site, made: Mapping) -> str:
     )
     cost = usd(made["cost_usd"]) if made["cost_usd"] is not None else ""
     logs = f"{made['logs']:,}" if made["logs"] else ""
+    sample = " <span class=tag>Sample project</span>" if made.get("sample") else ""
     return (
-        f'<tr><td><a href="{to}">{escape(made["name"])}</a>'
+        f'<tr><td><a href="{to}">{escape(made["name"])}</a>{sample}'
         + (f"<br><span class=note>{escape(made['repo'])}</span>" if made.get("repo") else "")
         + "</td>"
         f"<td>{escape(made['snapshot'])}</td><td>{escape(made['judge'])}</td>"
         f"<td>{escape(made['when'])}</td><td class=num>{logs}</td><td class=num>{cost}</td>"
         f"<td>{state_badge(MAP_STATE.get(made['state'], 'by-hand'), made['state_words'])}</td>"
         f"<td>{opens}</td></tr>"
+    )
+
+
+def maps_table(site: Site, maps: Sequence[Mapping]) -> str:
+    """The oversight maps on this machine, a row each."""
+    if not maps:
+        return "<p class=note>No map has been made on this machine yet.</p>"
+    rows = "".join(_map_row(site, made) for made in maps)
+    return (
+        "<table class=wide><thead><tr><th>Project</th><th>Snapshot</th><th>Judge</th>"
+        "<th>Made</th><th class=num>Sessions</th>"
+        "<th class=num title=\"Claude Code's figure for every answer in the map's folder,"
+        ' at list price">Cost</th><th></th><th>Open</th></tr></thead>'
+        f"<tbody>{rows}</tbody></table>"
     )
 
 
@@ -1545,17 +1687,7 @@ def maps_page(site: Site, view: Mapping, token: str) -> str:
         " measurement.</p>"
     )
     problem = message(view.get("problem", ""), "bad")
-    if view["maps"]:
-        rows = "".join(_map_row(site, made) for made in view["maps"])
-        listed = (
-            "<table class=wide><thead><tr><th>Project</th><th>Snapshot</th><th>Judge</th>"
-            "<th>Made</th><th class=num>Sessions</th>"
-            "<th class=num title=\"Claude Code's figure for every answer in the map's folder,"
-            ' at list price">Cost</th><th></th><th>Open</th></tr></thead>'
-            f"<tbody>{rows}</tbody></table>"
-        )
-    else:
-        listed = "<p class=note>No map has been made on this machine yet.</p>"
+    listed = maps_table(site, view["maps"])
     if view.get("missing"):
         form = message(view["missing"], "warn")
     else:
@@ -1614,13 +1746,24 @@ def map_check_page(site: Site, view: Mapping, token: str) -> str:
         items.append(f"<li class={state}>{escape(text)}{extra}</li>")
     found = f"<div class=card><b>On this machine</b><ul class=checks>{''.join(items)}</ul></div>"
     back = f"{site.prefix}/maps?{escape(_map_query(view['fields']))}#make"
+    back_words, change, current = "Back to the form", "Change something", "maps"
+    if view["fields"].get("sample"):  # the sample project has no form: its page is the way back
+        back, back_words, change = f"{site.prefix}/demo#map", "Back to the demo", "Not now"
+        current = "demo"
+    elif view.get("back"):  # asked for from a project's page
+        back, back_words = view["back"]
+        change, current = "Not now", "projects"
     if view["problems"]:
         problems = "".join(f"<li>{escape(problem)}</li>" for problem in view["problems"])
+        form = ""
+        if current == "projects":  # the form takes another snapshot, or another name
+            to = f"{site.prefix}/maps?{escape(_map_query(view['fields']))}#make"
+            form = f' <a class=plain href="{to}">Fill in the form instead</a>'
         content = (
             f'<div class="card bad"><b>A map can\'t be made yet.</b><ul>{problems}</ul></div>'
-            f'{found}<p><a class=go href="{back}">Back to the form</a></p>'
+            f'{found}<p><a class=go href="{escape(back)}">{back_words}</a>{form}</p>'
         )
-        return page(f"{MAPS}: what it would read", content, site, current="maps")
+        return page(f"{MAPS}: what it would read", content, site, current=current)
     notes = "".join(f"<p class=note>{escape(note)}</p>" for note in view["notes"])
     limit = (
         f" It stops by itself if Claude Code's figure for its answers passes {view['limit']}."
@@ -1644,9 +1787,9 @@ def map_check_page(site: Site, view: Mapping, token: str) -> str:
         "<label class=pick><input type=checkbox name=mine required> These sessions are mine"
         " to send: their text may go to Anthropic under that login.</label>"
         "<p><button class=go>Make the map</button>"
-        f' <a class=plain href="{back}">Change something</a></p></form>'
+        f' <a class=plain href="{escape(back)}">{change}</a></p></form>'
     )
-    return page(f"{MAPS}: what it would read", f"{found}{notes}{start}", site, current="maps")
+    return page(f"{MAPS}: what it would read", f"{found}{notes}{start}", site, current=current)
 
 
 def map_page(site: Site, view: Mapping, token: str) -> str:
@@ -1694,10 +1837,10 @@ def map_page(site: Site, view: Mapping, token: str) -> str:
             f"{older}{opens}"
         )
         return page(view["title"], content, site, script, current="maps")
-    notice = ""
+    notice = message(view.get("note") or "", "warn")
     if view["why"]:
         kind = "bad" if view["state"] == "failed" else "warn"
-        notice = message(view["why"], kind)
+        notice += message(view["why"], kind)
     if view["failed"]:
         calls = "1 call" if view["failed"] == 1 else f"{view['failed']:,} calls"
         notice += message(
@@ -1771,10 +1914,16 @@ def map_frame_page(site: Site, view: Mapping) -> str:
     )
     file = f"{to}/files/{quote(view['key'], safe='')}/{view['page']}.html"
     words = dict(view["pages"])[view["page"]]
+    # A map of the sample project says so, and what is to be known of its answers.
+    sample = ""
+    if view.get("sample"):
+        note = f' title="{escape(view["note"])}"' if view.get("note") else ""
+        said = "Sample project: answers written by rule" if view.get("note") else "Sample project"
+        sample = f"<span class=tag{note}>{said}</span>"
     body = (
-        f"{bar(site, 'maps')}"
+        f"{bar(site, 'demo' if view.get('sample') else 'maps')}"
         f'<div class=mapbar><a href="{to}">{MAPS} of <b>{escape(view["name"])}</b></a>'
-        f"<nav>{places}</nav>"
+        f"<nav>{places}</nav>{sample}"
         f'<a class=out href="{file}" target=_blank rel=noopener>Open on its own</a></div>'
         f'<iframe class=map sandbox="allow-scripts" src="{file}"'
         f' title="{escape(words)} of {escape(view["name"])}"></iframe>'

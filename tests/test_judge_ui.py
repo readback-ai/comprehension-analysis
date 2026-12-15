@@ -168,6 +168,9 @@ def _client(settings, **more) -> tuple[TestClient, Jobs]:
     jobs = Jobs()
     more.setdefault("local", False)  # never the logs of the machine the tests run on
     more.setdefault("claude_code", False)  # nor its Claude Code: test_judge_direct.py's way
+    # The study's pages, the runs first, as an app that hosts them has them. The pages a
+    # machine of your own opens on (the ways to start) are test_judge_front.py's.
+    more.setdefault("front", False)
     app = create_app(settings, hosts=("testserver",), token=TOKEN, jobs=jobs, **more)
     return TestClient(app, follow_redirects=False), jobs
 

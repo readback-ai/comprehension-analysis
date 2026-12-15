@@ -17,6 +17,11 @@ Three rules hold for every one of them:
   the study's release or the rating queue, by the agent's own ID for the session, which the
   log carries: a rater may be asked to label it, and mustn't find the judge's labels on it
   here. If the queue comes to list one later, it is treated as a queue session from then on.
+  The release is checked against where this machine has it. A log of your own asks Hugging
+  Face for nothing: with no release here there is the rating queue to go by, and a machine
+  that never downloaded the study has no rater's work on it. What a public repo holds may be
+  a session of the release itself, so for a pull the release's table is fetched first when
+  there is a token to fetch it with.
 - Nothing is redacted on the way in. What the file or the repo holds is what is kept, and
   what is sent if sending is allowed. These are not study data (#31): collecting sessions for
   the study waits on the PI's ethics review, a license filter, redaction and a pinned snapshot.
@@ -54,6 +59,7 @@ from comprehension_analysis.judge_ui.pool import (
     ask,
     readable,
     study_sessions,
+    study_sessions_here,
 )
 from comprehension_analysis.judge_ui.runs import tool_rows
 from comprehension_analysis.session_fields import session_fields
@@ -139,6 +145,9 @@ class Brought:
 
     entries: list[OwnEntry] = field(default_factory=list)
     outcomes: list[str] = field(default_factory=list)  # one a log: "Uploaded session 3"
+    # Each log's session on the list, in the order the logs came: the one it was just added
+    # as, the one it was on the list as already, or None where it was left out.
+    listed: list[OwnEntry | None] = field(default_factory=list)
 
     def notes(self, each: str = "File") -> list[str]:
         """What happened to each log as a line for the page, by its place: File 2: ..."""
@@ -186,13 +195,18 @@ class OwnSessions:
         settings: Settings,
         *,
         study: Callable[[Settings], tuple[Collection[str], Collection[str]]] = study_sessions,
+        study_here: Callable[
+            [Settings], tuple[Collection[str], Collection[str]] | None
+        ] = study_sessions_here,
         tokenizer: Callable[[], object] = _tokenizer,
     ) -> None:
         self.settings = replace(
             settings, data_dir=settings.data_dir / FOLDER, swe_chat_revision=RELEASE
         )
         self._main = settings
-        self._study_of, self._tokenizer = study, tokenizer
+        # The study's release, to keep its sessions off the list: `study_here` reads what
+        # this machine has of it and asks nobody, `study` fetches it from Hugging Face.
+        self._study_of, self._study_here, self._tokenizer = study, study_here, tokenizer
         self._busy = threading.Lock()
         self._read: tuple[tuple[int, int], list[OwnEntry]] | None = None
         self._study: tuple[frozenset[str], frozenset[str]] | None = None
@@ -309,13 +323,15 @@ class OwnSessions:
         with self._one_at_a_time():
             self._check_folder()
             listed = self._listed(to_change=True)
-            taken = self._taken()
+            # Only what comes from outside this machine has the release fetched for it.
+            taken = self._taken(fetch=any(log.source != UPLOADED for log in logs))
             encoding = self._tokenizer()
             number = max((entry.number for entry in listed), default=0)
             by_id = {entry.session_id: entry for entry in listed if not entry.removed}
             now = datetime.now(UTC).isoformat(timespec="seconds")
             done = Brought()
             for log in logs:
+                done.listed.append(None)
                 if len(log.data) > MOST_BYTES:
                     done.outcomes.append(f"left out, {TOO_LARGE}")
                     continue
@@ -323,6 +339,7 @@ class OwnSessions:
                 session_id = f"{PREFIXES.get(log.source, 'own')}-{digest[:24]}"
                 if session_id in by_id:
                     done.outcomes.append(f"already {by_id[session_id].name}")
+                    done.listed[-1] = by_id[session_id]
                     continue
                 carried = own_ids(log.data)
                 if len(carried) > MOST_IDS:
@@ -361,6 +378,7 @@ class OwnSessions:
                 listed.append(entry)
                 by_id[session_id] = entry
                 done.entries.append(entry)
+                done.listed[-1] = entry
                 self._write(listed)  # as each is kept: a batch cut short keeps what it did
                 kept = f" ({MAY_BE_SENT})" if sent else f" ({KEPT_HERE})"
                 if may_send and not log.sendable:
@@ -413,17 +431,26 @@ class OwnSessions:
             return f"{FAILED} ({type(error).__name__})"
         return found
 
-    def _taken(self) -> Callable[[Sequence[str], str], str]:
+    def _taken(self, fetch: bool = False) -> Callable[[Sequence[str], str], str]:
         """Says why a session is never listed, or nothing when it may be: by one of its own
         IDs it is a session of the study's release or of the rating queue, or its content is
-        a study session's. Without the study's release to check against, nothing is listed."""
+        a study session's. The release is the one this machine has. `fetch`: where it has
+        none and there is a Hugging Face token, the release's table is downloaded first, as
+        for what a public repo holds. With no release to go by, the rating queue is checked
+        alone: bringing a session in never waits on Hugging Face."""
         if self._study is None:
-            ids, hashes = ask(self._study_of, self._main)
-            self._study = (
-                frozenset(_bare(session_id) for session_id in ids),
-                frozenset(_hash(found) for found in hashes if _hash(found)),
-            )
-        ids, hashes = self._study
+            found = self._study_here(self._main)
+            if found is None and fetch and self._main.hf_token:
+                try:
+                    found = ask(self._study_of, self._main)
+                except PoolError:
+                    found = None  # not to be had now: the queue is still checked
+            if found is not None:  # kept once it is known; looked for again until then
+                self._study = (
+                    frozenset(_bare(session_id) for session_id in found[0]),
+                    frozenset(_hash(one) for one in found[1] if _hash(one)),
+                )
+        ids, hashes = self._study or (frozenset(), frozenset())
         ids = ids | {_bare(session_id) for session_id in tool_rows()}
 
         def why(origin_ids: Sequence[str], content_hash: str) -> str:

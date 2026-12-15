@@ -48,6 +48,7 @@ from comprehension_analysis.judge_ui.oversight import Maps
 from comprehension_analysis.judge_ui.own import OwnSessions
 from comprehension_analysis.judge_ui.pool import Pool, readable, run_converter
 from comprehension_analysis.judge_ui.runs import Job, Jobs, calibration_ids, calibration_rows
+from comprehension_analysis.judge_ui.sample import Sample
 
 DEFAULT_MAX_USD = 50.0
 LOGIN_KEPT = 60.0  # seconds an answer from Claude Code on its login is good for
@@ -199,6 +200,8 @@ class Place:
         local: LocalLogs | None = None,
         claude_code: bool = False,
         maps: Maps | None = None,
+        sample: Sample | None = None,
+        front: bool = False,
     ) -> None:
         self.settings = settings
         self.max_usd = max_usd
@@ -210,6 +213,10 @@ class Place:
         self.local = local  # this machine's own Claude Code logs, to find one by; None: not here
         self.claude_code = claude_code  # whether a judge is reached through Claude Code here
         self.maps = maps  # where the oversight map is made and kept; None: not here
+        self.sample = sample  # the sample project the pages come with; None: not here
+        # Whether the pages open on the ways to start (front.py): on your own machine they
+        # do. An app that hosts them for the study leaves it off, and has the runs first.
+        self.front = front
         # Held while a run or a map is let in. Whether the other is going is looked at and
         # the start is made as one step, so two forms sent at once can't both get through.
         self.admission = threading.Lock()
@@ -257,6 +264,14 @@ class Place:
 
     def has_gold(self) -> bool:
         return self.offers_gold and read_table(self.gold_dir, "gold_labels") is not None
+
+    def study_here(self) -> bool:
+        """Whether something of the study is on this machine: a Docent key, a calibration
+        session converted, or the label export. Where there is none of it, the study's page
+        isn't on the bar: it is still at its address."""
+        if self.settings.docent_api_key or self.has_gold():
+            return True
+        return any(not why for why in self.ready_rows().values())
 
     def ready_rows(self) -> dict[int, str]:
         """Each calibration row, with why it can't be read yet (empty when it can)."""

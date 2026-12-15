@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -91,8 +92,14 @@ def settings(tmp_path, monkeypatch):
 
 
 def _own(settings, **more) -> OwnSessions:
-    """The list of sessions brought in, with a stand-in for the study's release."""
-    known = {"study": lambda settings: STUDY, "tokenizer": lambda: None, **more}
+    """The list of sessions brought in, with a stand-in for the study's release: as this
+    machine has it (`study_here`), and as Hugging Face would give it (`study`)."""
+    known = {
+        "study": lambda settings: STUDY,
+        "study_here": lambda settings: STUDY,
+        "tokenizer": lambda: None,
+        **more,
+    }
     return OwnSessions(settings, **known)
 
 
@@ -101,6 +108,9 @@ def _client(settings, own=None, **more) -> tuple[TestClient, Jobs, OwnSessions]:
     jobs = Jobs()
     more.setdefault("local", False)  # never the logs of the machine the tests run on
     more.setdefault("claude_code", False)  # nor its Claude Code: test_judge_direct.py's way
+    # The study's pages, the runs first, as an app that hosts them has them. The pages a
+    # machine of your own opens on (the ways to start) are test_judge_front.py's.
+    more.setdefault("front", False)
     app = create_app(
         settings, hosts=("testserver",), token=TOKEN, jobs=jobs, new_release=None, own=own, **more
     )
@@ -345,18 +355,67 @@ def test_a_log_with_more_ids_than_one_sessions_has_is_left_out(settings):
     assert not own.entries() and not (settings.data_dir / "own-sessions" / "logs").exists()
 
 
-def test_nothing_is_brought_in_without_the_studys_release_to_check_against(settings, tmp_path):
-    def unreachable(settings):
+def test_a_log_of_your_own_asks_hugging_face_for_nothing(settings, tmp_path, monkeypatch):
+    """What the PI met on a machine with no token: nothing was brought in. A log of your own
+    is checked against what this machine has of the study, and never waits on the hub."""
+    asked = []
+
+    def hub(settings):
+        asked.append(settings.hf_token)
         raise OSError(f"no route to the hub with {KEY}")
 
-    client, _, own = _client(settings, own=_own(settings, study=unreachable))
+    # A machine outside the study: no token, and no release. The rating queue is still read.
+    outside = replace(settings, hf_token=None)
+    own = OwnSessions(outside, study=hub, tokenizer=lambda: None)
+    client, _, own = _client(outside, own=own)
 
-    refused = _upload(client, LOG)
+    sent = _upload(client, LOG)
 
-    assert refused.status_code == 409 and not own.entries()
-    assert "the release couldn't be read from Hugging Face (OSError)" in refused.json()["what"]
-    assert KEY not in refused.text
-    # Nor into a folder that git tracks.
+    assert sent.status_code == 200 and sent.json()["added"] and not asked
+    assert [entry.name for entry in own.entries()] == ["Uploaded session 1"]
+    queue = tmp_path / "rating_queue.csv"
+    queue.write_text("session_id,calibration,sample\ncal-one,True,pilot\nqueued-one,False,pilot\n")
+    monkeypatch.setattr(runs, "QUEUE", queue)
+    assert _upload(client, _log("queued-one")).json()["what"] == (
+        "left out, in the study's release, where a rater may be asked to label it"
+    )
+
+    # With a token and no release here, a log of your own still asks for nothing...
+    own = OwnSessions(settings, study=hub, study_here=lambda settings: None, tokenizer=lambda: None)
+    assert own.add([Log(_log("another-of-mine"), UPLOADED, "b.jsonl")]).entries and not asked
+    # ...and what a public repo holds has the release fetched for it. A hub that can't be
+    # reached doesn't keep the pull out: the queue is what is left to check.
+    pulled = own.add([Log(_log("from-a-repo"), GITHUB, "a-dev/exporter, checkpoint 1")])
+    assert pulled.entries and asked == ["a-hub-token"]
+    # Once a release is here it is what a log is checked against, token or none.
+    held = {"study": hub, "study_here": lambda settings: STUDY, "tokenizer": lambda: None}
+    here = OwnSessions(outside, **held)
+    assert here.add([Log(_log("study-plain"), UPLOADED, "c.jsonl")]).outcomes == [
+        "left out, in the study's release, where a rater may be asked to label it"
+    ]
+    assert asked == ["a-hub-token"]
+
+
+def test_the_studys_release_is_read_where_this_machine_has_it(settings):
+    """The table the converter downloaded is the release a log is checked against."""
+    from comprehension_analysis.judge_ui.pool import study_sessions_here
+
+    assert study_sessions_here(settings) is None
+    table = settings.swe_chat_dir / "sessions.parquet"
+    table.parent.mkdir(parents=True)
+    pd.DataFrame(
+        {"session_id": ["2026-02-02-study-dated", "another"], "content_hash": ["sha256:h1", None]}
+    ).to_parquet(table, index=False)
+    assert study_sessions_here(settings) == ({"2026-02-02-study-dated", "another"}, {"sha256:h1"})
+    own = OwnSessions(replace(settings, hf_token=None), tokenizer=lambda: None)
+    assert own.add([Log(_log("study-dated"), UPLOADED, "a.jsonl")]).outcomes == [
+        "left out, in the study's release, where a rater may be asked to label it"
+    ]
+    table.write_bytes(b"cut short")  # a download that stopped: as good as not here
+    assert study_sessions_here(settings) is None
+
+
+def test_nothing_is_kept_in_a_folder_git_tracks(settings):
     (settings.data_dir / ".git").mkdir()
     with pytest.raises(OwnError, match="inside a git working tree"):
         _own(settings).add([Log(LOG, UPLOADED, "x.jsonl")])
@@ -569,9 +628,13 @@ RECORDS = {
 
 @pytest.fixture(scope="module")
 def served(tmp_path_factory) -> Path:
-    """Made-up repos. `exporter` holds five sessions over five checkpoints: on the branch,
-    one that went on over two checkpoints, and a log of another agent's beside one."""
-    root = tmp_path_factory.mktemp("github")
+    return made_up_repos(tmp_path_factory.mktemp("github"))
+
+
+def made_up_repos(root: Path) -> Path:
+    """Made-up repos, under `root`: where they are served from. `exporter` holds five
+    sessions over five checkpoints: on the branch, one that went on over two checkpoints,
+    and a log of another agent's beside one."""
     began = b"\n".join(_log("went-on").splitlines()[:6]) + b"\n"
     entire_repo(
         root,
@@ -1004,6 +1067,10 @@ IDS_HERE = [f"{n}{n}{n}{n}{n}{n}{n}{n}-aaaa-4bbb-8ccc-00000000000{n}" for n in r
 
 @pytest.fixture
 def projects(tmp_path):
+    return made_up_projects(tmp_path)
+
+
+def made_up_projects(tmp_path: Path) -> LocalLogs:
     """A home folder with Claude Code's logs of three projects in it."""
     home = tmp_path / "home"
     root = home / ".claude" / "projects"

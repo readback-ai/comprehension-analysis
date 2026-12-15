@@ -158,7 +158,11 @@ def content_hashes(settings: Settings) -> dict[str, str]:
     session it gives none, and none at all for a release without the column."""
     from comprehension_analysis.swe_chat import fetch_sessions_parquet
 
-    path = fetch_sessions_parquet(settings)
+    return _hashes_in(fetch_sessions_parquet(settings))
+
+
+def _hashes_in(path: Path) -> dict[str, str]:
+    """The same, of a release's table of sessions where it is on this machine."""
     if "content_hash" not in pq.ParquetFile(path).schema_arrow.names:
         return {}
     table = pd.read_parquet(path, columns=["session_id", "content_hash"]).dropna()
@@ -185,9 +189,29 @@ def study_sessions(settings: Settings) -> tuple[set[str], set[str]]:
     study = replace(
         settings, swe_chat_repo_id=SWE_CHAT_REPO_ID, swe_chat_revision=SWE_CHAT_REVISION
     )
-    table = pd.read_parquet(fetch_sessions_parquet(study), columns=["session_id"])
+    return _study_in(fetch_sessions_parquet(study))
+
+
+def _study_in(path: Path) -> tuple[set[str], set[str]]:
+    table = pd.read_parquet(path, columns=["session_id"])
     ids = {str(session_id) for session_id in table["session_id"]}
-    return ids, set(content_hashes(study).values())
+    return ids, set(_hashes_in(path).values())
+
+
+def study_sessions_here(settings: Settings) -> tuple[set[str], set[str]] | None:
+    """The same, from the study's table of sessions where this machine has it already; None
+    where it doesn't. Nothing is asked of Hugging Face: a machine that has never downloaded
+    the study's release has no rater's work on it to keep apart."""
+    from comprehension_analysis.swe_chat import SESSIONS_FILE
+
+    study = replace(
+        settings, swe_chat_repo_id=SWE_CHAT_REPO_ID, swe_chat_revision=SWE_CHAT_REVISION
+    )
+    path = study.swe_chat_dir / SESSIONS_FILE
+    try:
+        return _study_in(path) if path.is_file() else None
+    except Exception:  # a table cut short by a download that stopped: as good as not here
+        return None
 
 
 def checkpoint_sessions(settings: Settings) -> dict[str, list[str]]:
