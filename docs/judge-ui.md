@@ -30,7 +30,10 @@ anything else.
 
 For your own work, and for the demo: nothing to read a session. To have a judge read one,
 or to make a map, Claude Code installed and signed in on this machine: the judge is asked
-through it, under the login it has here. The first page says whether it is.
+through it, under the login it has here. The first page says whether it is. It is the
+`claude` command that is asked: the Claude desktop app has Claude Code in it and doesn't
+put that command in a terminal, so someone who has only used the app
+[installs it](https://code.claude.com/docs/en/setup) and signs in once (`claude`).
 
 **No Docent key and no Hugging Face token.** A session of your own is never sent to Docent,
 and bringing one in asks Hugging Face for nothing
@@ -70,14 +73,25 @@ kept them, in a projects folder of the sample's own. Nothing is written into you
 `~/.claude`. From there it is a project like any other, with the page any project has: its
 sessions can be read and given to a judge, and the map can be made of it.
 
-**It comes with a map already made**, so the map's three pages open at once. No model
-answered in that one: its answers were written by rule (`tests/sample_judge.py`: a part is a
-function, a turn that asks why questions the part it names, a turn that says the tests were
-run observed them). The demo's page and the map's own pages say so. **Make it yourself**
-makes the map with a model, as for any project, and from then on the demo opens that one.
-A test makes the map again by the rule and compares it with the one that ships, so the two
-can't drift apart; where the prototype or the sample changes it is written again with
-`SAMPLE_MAP_WRITE=1 uv run pytest tests/test_judge_front.py -k ships`.
+**It comes with a map already made**, so the map's three pages open at once
+(`sample_data/data.js`). `sample_data/map.json` says who answered in that one, and the
+demo's page and the map's own pages say it after it: a model, with its name and the day, or
+a rule. The rule is `tests/sample_judge.py`, and asks no model: a part is a function, a
+turn that asks why questions the part it names, a turn that says the tests were run
+observed them. **Make it yourself** makes the map with a model on this machine, as for any
+project, and from then on the demo opens that one.
+
+A test makes the map again by the rule and holds the one that ships to it, so the two can't
+drift apart: the same file where the rule answered, and where a model did, everything that
+doesn't hang on the answers (the snapshot, every file's code, the sessions, the table of
+levels). Where the prototype or the sample changes, the map that ships is made again:
+
+- by a model: open the demo, **Make it yourself**, then copy the `data.js` of the map it
+  made (`oversight-maps/<its folder>/` in the data folder) over `sample_data/data.js`, and
+  write who answered into `sample_data/map.json`:
+  `{"answers": "model", "judge": "Claude Haiku 5.5", "made": "Dec 16, 2026"}`;
+- by the rule: `SAMPLE_MAP_WRITE=1 uv run pytest tests/test_judge_front.py -k ships`, which
+  writes both files.
 
 ## Your projects
 
@@ -118,8 +132,8 @@ the page, and a link out of the folder isn't followed.
 there what it needs.
 
 - **SWE-chat**: sessions of a newer SWE-chat release than the study's
-  ([New sessions](#new-sessions)). Needs a Hugging Face token: without one the page says so
-  and offers no form.
+  ([New sessions](#new-sessions)), by project or drawn at random. Needs a Hugging Face
+  token: without one the page says so and offers no form.
 - **Sessions Entire.io saved in a public GitHub repo**
   ([below](#sessions-from-a-file-or-from-github)). Needs nothing. `uv run judge-ui
   --no-github` leaves it out.
@@ -287,14 +301,33 @@ against the raters. **Outside data** has new sessions: sessions of a newer SWE-c
 that the study's release doesn't hold. The release is SWE-chat v2 (October 2026) unless the
 page is started with another (`--new-release COMMIT`).
 
-The page keeps a list of them and adds to it in two ways:
+The page keeps a list of them and adds to it in three ways:
 
+- **Browse it by project**: the release says which public GitHub repository each session
+  is of. The list has every repository with a session to take, with how many of its
+  sessions SWE-chat labels Claude Code (the kind these pages convert: the label is noisy,
+  and what is converted is what a log itself turns out to be), the one with the most of
+  those first, and a box that narrows it by name. A project's page lists all of its sessions
+  (the newest 300, for a project with more) by the day each started, with SWE-chat's label
+  for the agent and how many prompts it has. **Read** opens one, and **Judge the ticked
+  sessions** takes up to 20 at a time to the page that says what a run would send and
+  cost: on a machine with no Docent key, a run by the judge reached through Claude Code,
+  and otherwise the form where the judge is picked. Either one downloads and converts the
+  session first, which puts it on the list.
 - **Draw at random**: up to 20 at a time, from the release's sessions that are outside the
   study's release. The seed of each draw is kept with the list, so a draw can be made again.
 - **By ID**: a session ID of the release, or the ID of an Entire.io checkpoint (12
   characters, or a 26-character ULID), which adds each session of that checkpoint.
 
-Either way the session is downloaded with the `HF_TOKEN` in your `.env` and converted, and it
+A project's page shows the repository's name, as the dataset gives it, and nothing else of
+the dataset's: no user and no session ID. Its address goes by the project's number among
+the release's projects, and a form names a session by its place among that project's
+sessions, so no name and no ID is in an address or a form. The study's rule holds for what
+is seen there: no repository, user or session is named in an issue, a pull request or a
+paper. A project's sessions that are the study's aren't listed: the page says how many
+there are.
+
+Each way the session is downloaded with the `HF_TOKEN` in your `.env` and converted, and it
 is left out when:
 
 - it is in the study's release, or the rating queue lists it: a rater may be asked to label

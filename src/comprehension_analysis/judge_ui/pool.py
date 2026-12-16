@@ -7,11 +7,13 @@ study's data: downloaded and converted under `new-sessions/<release>/` in the da
 beside the list of them. The list numbers them in the order they were added, and a page
 calls one New session 7, never by its ID.
 
-A session gets on the list by a draw at random from the release, or by name: its session ID,
-or the ID of an Entire.io checkpoint it belongs to (12 characters, or a 26-character ULID).
-Either way it is converted first. It is left out when it is in the study's release or the
-rating queue, when it isn't a Claude Code log, and when it is outside the study population
-(no human turn that the agent answered): the readings would have nothing to ask.
+A session gets on the list by a draw at random from the release, by name (its session ID,
+or the ID of an Entire.io checkpoint it belongs to: 12 characters, or a 26-character ULID),
+or from its project's page: the release says which repository each session is of, and a
+project's page lists its sessions. Each way it is converted first. It is left out when it is
+in the study's release or the rating queue, when it isn't a Claude Code log, and when it is
+outside the study population (no human turn that the agent answered): the readings would
+have nothing to ask.
 
 A release could hold a study session a second time under another ID: the same transcript,
 saved twice. SWE-chat gives each session a hash of its content, and a session whose hash is
@@ -60,7 +62,11 @@ DATED = re.compile(r"^\d{4}-\d{2}-\d{2}-")
 # An Entire.io checkpoint's ID: twelve hex characters, or a ULID.
 CHECKPOINT_ID = re.compile(r"^(?:[0-9a-f]{12}|[0-9a-hjkmnp-tv-z]{26})$", re.IGNORECASE)
 
-DRAWN, NAMED = "drawn", "named"
+DRAWN, NAMED, PROJECT = "drawn", "named", "project"
+MOST_TAKEN = 20  # of a project's sessions, at a time
+# SWE-chat's label for a Claude Code session (swe_chat.CLAUDE_CODE_LABEL: that module is
+# only loaded where Hugging Face is asked).
+CLAUDE_CODE_LABEL = "Claude Code"
 NOT_CONVERTED = "not converted: not a Claude Code log, or the converter failed on it"
 NOT_IN_POPULATION = "outside the study population: no human turn that the agent answered"
 IN_THE_STUDY = "in the study's release, where a rater may be asked to label it"
@@ -74,6 +80,10 @@ _READABLE: dict[tuple[str, int, int], str] = {}
 
 class PoolError(ValueError):
     """Why sessions couldn't be added, in the page's words."""
+
+
+class NoSuchProject(PoolError):
+    """The release has no project with the number asked for."""
 
 
 def run_converter(session_ids: Sequence[str], settings: Settings | None = None) -> tuple[bool, str]:
@@ -227,19 +237,101 @@ def checkpoint_sessions(settings: Settings) -> dict[str, list[str]]:
 
 
 @dataclass(frozen=True)
+class Told:
+    """What a release's table tells of a session, for its project's page."""
+
+    session_id: str
+    project: str  # the repository as the release names it: its owner, a slash, its name
+    started: datetime | None
+    agent: str  # SWE-chat's label for the agent, which is noisy: shown, and decides nothing
+    prompts: int | None
+
+
+def release_projects_of(settings: Settings) -> list[Told]:
+    """Each session of `settings`' release as its table tells of it: none for a release whose
+    table names no repository."""
+    from comprehension_analysis.swe_chat import fetch_sessions_parquet
+
+    path = fetch_sessions_parquet(settings)
+    names = pq.ParquetFile(path).schema_arrow.names
+    if "repo_id" not in names:
+        return []
+    more = [name for name in ("created_at", "agent", "prompt_count") if name in names]
+    table = pd.read_parquet(path, columns=["session_id", "repo_id", *more])
+    told = []
+    for row in table.to_dict("records"):
+        project = row["repo_id"]
+        if not isinstance(project, str) or not project.strip():
+            continue
+        started, agent, prompts = (
+            _known(row, name) for name in ("created_at", "agent", "prompt_count")
+        )
+        told.append(
+            Told(
+                session_id=str(row["session_id"]),
+                project=project.strip(),
+                # To the microsecond: a release's times are finer than a datetime holds.
+                started=None
+                if started is None
+                else pd.Timestamp(started).to_pydatetime(warn=False),
+                agent=str(agent or ""),
+                prompts=None if prompts is None else int(prompts),
+            )
+        )
+    return told
+
+
+@dataclass(frozen=True)
+class Project:
+    """A project of the release: a repository some of its sessions are of."""
+
+    number: int  # its place among the release's projects, by name: what its page goes by
+    name: str
+    sessions: int  # that may be taken: with a transcript, and not the study's
+    labelled: int  # of them, the ones SWE-chat labels Claude Code: the kind that converts
+    listed: int  # of them, on the list
+    first: datetime | None  # when the earliest of them started
+    last: datetime | None
+
+
+@dataclass(frozen=True)
+class Row:
+    """One of a project's sessions, as its page lists it."""
+
+    place: int  # among the project's sessions in the release, the oldest first
+    started: datetime | None
+    agent: str
+    prompts: int | None
+    number: int | None  # on the list of new sessions, when it is there
+    session_id: str = field(repr=False, default="")
+
+
+@dataclass
+class Taken:
+    """What taking a project's sessions did: the numbers of the ones on the list now, in the
+    order they were asked for, each one left out by its place with why, and what the
+    converter printed."""
+
+    numbers: list[int] = field(default_factory=list)
+    left: list[tuple[int, str]] = field(default_factory=list)
+    said: str = ""
+
+
+@dataclass(frozen=True)
 class Entry:
     """A session on the list, with what the pages show of it."""
 
     number: int
     session_id: str
     added: str  # when, as an ISO time
-    how: str  # drawn, or named
+    how: str  # drawn, named, or taken from its project's page
     messages: int
     human_turns: int
     # As a judge is shown it: counted, or four characters a token where the converter's
     # tokenizer didn't load.
     tokens: int | None
     month: str  # when the session started: 2026-09
+    project: int | None = None  # its project's number in the release, when taken from its page
 
 
 @dataclass
@@ -279,6 +371,7 @@ class Pool:
         release: Callable[[Settings], Mapping[str, str]] = release_sessions_of,
         study: Callable[[Settings], tuple[Collection[str], Collection[str]]] = study_sessions,
         checkpoints: Callable[[Settings], Mapping[str, Sequence[str]]] = checkpoint_sessions,
+        projects: Callable[[Settings], Sequence[Told]] = release_projects_of,
     ) -> None:
         if not COMMIT.match(revision):
             raise PoolError("a release is named by its commit on Hugging Face: 40 hex characters")
@@ -290,10 +383,11 @@ class Pool:
         )
         self._main = settings
         self._convert, self._release_of, self._study_of = convert, release, study
-        self._checkpoints_of = checkpoints
+        self._checkpoints_of, self._projects_of = checkpoints, projects
         self._busy = threading.Lock()
         self._read: tuple[tuple[int, int], list[Entry]] | None = None
         self._release: dict[str, str] | None = None
+        self._told: dict[str, list[Told]] | None = None
         self._study: tuple[frozenset[str], frozenset[str]] | None = None
 
     @property
@@ -475,6 +569,118 @@ class Pool:
             done.notes = [f"Line {place}: {what}." for place, what in said]
             return done
 
+    # By project
+
+    def projects(self) -> list[Project]:
+        """The release's projects that have a session to take, by name."""
+        listed, taken = self.numbers(), self._taken()
+        found = []
+        for number, (name, sessions) in enumerate(self._by_project().items(), 1):
+            open_ = [told for told in sessions if not taken(told.session_id)]
+            if not open_:
+                continue
+            starts = sorted(told.started for told in open_ if told.started is not None)
+            found.append(
+                Project(
+                    number=number,
+                    name=name,
+                    sessions=len(open_),
+                    labelled=sum(told.agent == CLAUDE_CODE_LABEL for told in open_),
+                    listed=sum(told.session_id in listed for told in open_),
+                    first=starts[0] if starts else None,
+                    last=starts[-1] if starts else None,
+                )
+            )
+        return found
+
+    def project(self, number: int) -> tuple[Project, list[Row], int]:
+        """A project by its number: its sessions that may be taken, the newest first, and how
+        many more it has that never are (the study's). None of the release has that number:
+        a PoolError."""
+        name, sessions = self._project_at(number)
+        listed, taken = self.numbers(), self._taken()
+        rows = [
+            Row(
+                place=place,
+                started=told.started,
+                agent=told.agent,
+                prompts=told.prompts,
+                number=listed.get(told.session_id),
+                session_id=told.session_id,
+            )
+            for place, told in enumerate(sessions, 1)
+            if not taken(told.session_id)
+        ]
+        starts = sorted(row.started for row in rows if row.started is not None)
+        about = Project(
+            number=number,
+            name=name,
+            sessions=len(rows),
+            labelled=sum(row.agent == CLAUDE_CODE_LABEL for row in rows),
+            listed=sum(row.number is not None for row in rows),
+            first=starts[0] if starts else None,
+            last=starts[-1] if starts else None,
+        )
+        return about, rows[::-1], len(sessions) - len(rows)
+
+    def take(self, number: int, places: Sequence[int]) -> Taken:
+        """Put a project's sessions on the list, by their places on its page. One that is on
+        the list already keeps its number, and nothing is converted for it."""
+        places = list(dict.fromkeys(places))
+        if not places:
+            raise PoolError("tick at least one session")
+        if len(places) > MOST_TAKEN:
+            raise PoolError(f"at most {MOST_TAKEN} sessions at a time")
+        with self._one_at_a_time():
+            self._record(to_add=True)
+            _, sessions = self._project_at(number)
+            if not all(1 <= place <= len(sessions) for place in places):
+                raise PoolError("that isn't one of this project's sessions")
+            listed, taken = self.numbers(), self._taken()
+            asked = {place: sessions[place - 1].session_id for place in places}
+            done = Taken()
+            wanted = [
+                session_id
+                for session_id in asked.values()
+                if session_id not in listed and not taken(session_id)
+            ]
+            outcome: dict[str, Entry | str] = {}
+            if wanted:
+                outcome, done.said = self._convert_and_list(wanted, PROJECT, number)
+            for place, session_id in asked.items():
+                result = outcome.get(session_id)
+                if why := taken(session_id):
+                    done.left.append((place, why))
+                elif session_id in listed:
+                    done.numbers.append(listed[session_id])
+                elif isinstance(result, Entry):
+                    done.numbers.append(result.number)
+                else:
+                    done.left.append((place, str(result or NOT_CONVERTED)))
+            return done
+
+    def _by_project(self) -> dict[str, list[Told]]:
+        """The release's sessions that have a transcript, by project in the order of the
+        projects' names, each project's oldest first. A release is fixed, so it is asked
+        once: a project's number and a session's place stay what they are."""
+        if self._told is None:
+            release = self._sessions()
+            found: dict[str, list[Told]] = defaultdict(list)
+            for told in ask(self._projects_of, self.settings):
+                if told.session_id in release:
+                    found[told.project].append(told)
+            for sessions in found.values():
+                sessions.sort(key=lambda told: (_moment(told.started), told.session_id))
+            names = sorted(found, key=lambda name: (name.lower(), name))
+            self._told = {name: found[name] for name in names}
+        return self._told
+
+    def _project_at(self, number: int) -> tuple[str, list[Told]]:
+        projects = list(self._by_project().items())
+        if not 1 <= number <= len(projects):
+            raise NoSuchProject("the release has no project with that number")
+        return projects[number - 1]
+
     def convert_again(self) -> tuple[bool, str]:
         """Convert every listed session with the current converter."""
         with self._one_at_a_time():
@@ -524,10 +730,11 @@ class Pool:
         return why
 
     def _convert_and_list(
-        self, session_ids: Sequence[str], how: str
+        self, session_ids: Sequence[str], how: str, project: int | None = None
     ) -> tuple[dict[str, Entry | str], str]:
         """Convert the sessions and list the ones that can be read on. Returns each session's
-        entry, or why it was left out, and what the converter printed."""
+        entry, or why it was left out, and what the converter printed. `project`: the number
+        of the project whose page they were taken from."""
         started = time.time()
         _, said = self._convert(session_ids, self.settings)
         record = self._record(to_add=True)
@@ -556,6 +763,7 @@ class Pool:
                     human_turns=int(_known(found, "human_turns") or 0),
                     tokens=None if tokens is None else int(tokens),
                     month="" if began is None else f"{began:%Y-%m}",
+                    project=project,
                 )
                 outcome[session_id] = entry
                 listed.append(asdict(entry))
@@ -573,6 +781,13 @@ class Pool:
             return pd.read_parquet(about).iloc[0].to_dict()
         except Exception:  # a file that isn't there, or isn't what the converter writes
             return None
+
+
+def _moment(when: datetime | None) -> float:
+    """A time to sort by, whether or not it says its zone: none sorts first."""
+    if when is None:
+        return float("-inf")
+    return (when if when.tzinfo else when.replace(tzinfo=UTC)).timestamp()
 
 
 def _known(fields: Mapping, name: str):

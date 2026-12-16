@@ -1918,7 +1918,7 @@ def map_frame_page(site: Site, view: Mapping) -> str:
     sample = ""
     if view.get("sample"):
         note = f' title="{escape(view["note"])}"' if view.get("note") else ""
-        said = "Sample project: answers written by rule" if view.get("note") else "Sample project"
+        said = f"Sample project: {view['by']}" if view.get("by") else "Sample project"
         sample = f"<span class=tag{note}>{said}</span>"
     body = (
         f"{bar(site, 'demo' if view.get('sample') else 'maps')}"

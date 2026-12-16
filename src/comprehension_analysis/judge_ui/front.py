@@ -69,7 +69,8 @@ TICK_SCRIPT = """
   const most = Number(all.dataset.most) || Infinity;
   const said = document.getElementById('ticked-some');
   all.addEventListener('change', () => {
-    const boxes = [...document.querySelectorAll('input[name=log]:not([disabled])')];
+    const boxes = [...document.querySelectorAll(
+      'table.logs tbody input[type=checkbox]:not([disabled])')];
     boxes.forEach((box, place) => { box.checked = all.checked && place < most; });
     if (said) said.hidden = !(all.checked && boxes.length > most);
   });
@@ -335,7 +336,7 @@ def project_page(site: Site, view: Mapping, token: str) -> str:
             for name, words in finished["pages"]
         )
         made += (
-            "<p class=note>The map that came with the pages, its answers written by rule:"
+            f"<p class=note>The map that came with the pages ({escape(finished['by'])}):"
             f" {links}.</p>"
         )
     elif finished:
@@ -452,6 +453,13 @@ def outside_page(site: Site, view: Mapping, token: str) -> str:
         f" {token_here}</p>"
     )
     if view.get("pool") is not None:
+        if view.get("hf") and view["pool"]["can_add"]:
+            lead += (
+                f'<p><a class=go href="{site.prefix}/outside/swe-chat">Browse it by project</a>'
+                " <span class=note>Pick a repository and see all of its sessions. The first"
+                " time, the release's tables are downloaded, which takes a few minutes."
+                "</span></p>"
+            )
         release = _pool_part(site, view["pool"], token, title="SWE-chat", lead=lead)
     else:
         release = (
@@ -484,6 +492,173 @@ def outside_page(site: Site, view: Mapping, token: str) -> str:
         f"<div class=source><h2 id=docent>Docent datasets</h2>{docent}</div>"
     )
     return page("Outside data", content, site, current="outside")
+
+
+# SWE-chat by project
+
+THE_DATASETS = (
+    "The names here are the dataset's own. It is gated, so what is shown here stays with"
+    " people who have accepted its terms: the study names no repository, user or session in an"
+    " issue, a pull request or a paper."
+)
+
+
+def _span(first: str, last: str) -> str:
+    """A stretch of time, as two of its ends or the one they share."""
+    return first if first == last else f"{first} to {last}"
+
+
+def swe_chat_page(site: Site, view: Mapping) -> str:
+    """The projects of a SWE-chat release. `view` holds the `release`, what the list is
+    narrowed by (`typed`), `problem` (why there is no list), and the `projects`, each with
+    its `address` among these pages, `name`, `count` of sessions that can be taken, how many
+    of them SWE-chat has `labelled` Claude Code, how many are `listed`, and the `first` and
+    `last` month one started."""
+    crumb = _crumb(("Outside data", f"{site.prefix}/outside#release"), ("SWE-chat by project", ""))
+    if view.get("problem"):
+        content = f"{crumb}<h1>SWE-chat by project</h1>{message(view['problem'], 'bad')}"
+        return page("SWE-chat by project", content, site, current="outside", heading=False)
+    total = sum(project["count"] for project in view["projects"])
+    labelled = sum(project["labelled"] for project in view["projects"])
+    lede = (
+        f"<p class=lede>The projects of SWE-chat release {escape(view['release'])}: each is a"
+        " public GitHub repository whose sessions with a coding agent the dataset holds."
+        f" {counted(len(view['projects']), 'project')} here, with"
+        f" {counted(total, 'session')} that can be taken. {labelled:,} of those are labelled"
+        " Claude Code, the kind these pages convert: the project with the most of them is"
+        " first.</p>"
+        f"<p class=note>{THE_DATASETS}</p>"
+    )
+    rows = []
+    for project in view["projects"]:
+        taken = f"{project['listed']:,}" if project["listed"] else ""
+        rows.append(
+            f'<tr data-words="{escape(project["words"])}"><td>'
+            f'<a href="{escape(project["address"])}">{escape(project["name"])}</a></td>'
+            f"<td class=num>{project['count']:,}</td>"
+            f"<td class=num>{project['labelled']:,}</td><td class=num>{taken}</td>"
+            f"<td>{escape(_span(project['first'], project['last']))}</td></tr>"
+        )
+    none = (
+        f"<p class=note id=none-match{'' if not rows else ' hidden'}>No project of the release"
+        " goes by that name.</p>"
+    )
+    listed = (
+        "<table class='wide projects'><thead><tr><th>Project</th><th class=num>Sessions</th>"
+        '<th class=num title="As SWE-chat labels them. The label is noisy: what is converted'
+        ' is what a log itself turns out to be.">Labelled Claude Code</th>'
+        "<th class=num>Brought in</th><th>Started</th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table>"
+        if rows
+        else ""
+    )
+    content = (
+        f"{crumb}<h1>SWE-chat by project</h1>{lede}"
+        f'<form class=filter method=get action="{site.prefix}/outside/swe-chat">'
+        '<input type=search name=q autocomplete=off spellcheck=false placeholder="Filter by name"'
+        f' aria-label="Filter the projects by name" value="{escape(view["typed"])}"></form>'
+        f"{listed}{none}"
+    )
+    return page(
+        "SWE-chat by project", content, site, FILTER_SCRIPT, current="outside", heading=False
+    )
+
+
+def swe_chat_project_page(site: Site, view: Mapping, token: str) -> str:
+    """One project of the release: its sessions, to read or to give to a judge. `view` holds
+    the `release`, the project's `name` and `address` among these pages, how many of its
+    sessions are `labelled` Claude Code, the `rows` (each
+    with its `place`, `when` it started, SWE-chat's label for its `agent`, its `prompts`,
+    its `number` on the list of new sessions when it is there, and the `run` that read it
+    last), `held` (how many more are the study's), `first` and `last`, `most` that are taken
+    at a time, `can_add`, and what was just done: `problem`, or `result` with `go_on`."""
+    address = view["address"]
+    crumb = _crumb(
+        ("Outside data", f"{site.prefix}/outside#release"),
+        ("SWE-chat by project", f"{site.prefix}/outside/swe-chat"),
+        (view["name"], ""),
+    )
+    notice = message(view.get("problem") or "", "bad")
+    if view.get("result"):
+        said, notes = view["result"]
+        lines = "".join(f"<li>{escape(note)}</li>" for note in notes)
+        go_on = ""
+        if view.get("go_on"):
+            go_on = f'<p><a class=go href="{escape(view["go_on"])}">Go on with the rest</a></p>'
+        notice += f"<div class=card><b>{escape(said)}</b><ul>{lines}</ul>{go_on}</div>"
+    span = f", started {escape(_span(view['first'], view['last']))}" if view["first"] else ""
+    held = ""
+    if view["held"]:
+        held = (
+            f" {counted(view['held'], 'more is', 'more are')} in the study's release, where a"
+            " rater may be asked to label them: those aren't offered here."
+        )
+    lede = (
+        f"<p class=lede>{counted(view['count'], 'session')} of SWE-chat release"
+        f" {escape(view['release'])}{span}, {view['labelled']:,} of them labelled Claude Code."
+        f"{held}</p>"
+    )
+    rows = []
+    for row in view["rows"]:
+        prompts = f"{row['prompts']:,}" if row["prompts"] is not None else ""
+        if row["number"]:
+            to = f"{site.prefix}/sessions/new/{row['number']}"
+            read = f'<a href="{to}">Read</a>'
+            name = f" <span class=tag>New session {row['number']}</span>"
+        elif view["can_add"]:
+            read = (
+                f'<button class=link name=read value="{row["place"]}"'
+                f' formaction="{address}/read">Read</button>'
+            )
+            name = ""
+        else:
+            read = name = ""
+        run = ""
+        if row.get("run"):
+            run_name, when = row["run"]
+            run = (
+                f'<a class=note href="{site.prefix}/runs/{escape(run_name)}">judged'
+                f" {escape(when)}</a>"
+            )
+        off = "" if view["can_add"] or row["number"] else " disabled"
+        rows.append(
+            f"<tr><td><label class=pick><input type=checkbox name=session"
+            f' value="{row["place"]}"{off}> {escape(row["when"])}{name}</label></td>'
+            f"<td>{escape(row['agent'])}</td><td class=num>{prompts}</td>"
+            f"<td class=act>{run}{' · ' if run and read else ''}{read}</td></tr>"
+        )
+    shown = len(view["rows"])
+    more = (
+        f"<p class=note>The newest {shown:,} of its {view['count']:,} sessions are listed.</p>"
+        if view["count"] > shown
+        else ""
+    )
+    judge = (
+        "<p><button class=go>Judge the ticked sessions</button>"
+        f" <span class=note>Up to {view['most']} at a time. The next page says what a run would"
+        " send and cost.</span></p>"
+        f"<p class=note id=ticked-some hidden>The newest {view['most']} are ticked: that many"
+        " are taken at a time.</p>"
+    )
+    listed = (
+        f'<form method=post action="{address}/judge">{_token(token)}'
+        "<table class='wide logs'><thead><tr>"
+        f'<th><label class=pick><input type=checkbox id=tick-all data-most="{view["most"]}"'
+        ' aria-label="Tick the sessions"> Started</label></th>'
+        '<th title="As SWE-chat labels it. The label is noisy: what is converted is what the'
+        ' log itself turns out to be.">Agent</th><th class=num>Prompts</th><th></th>'
+        f"</tr></thead><tbody>{''.join(rows)}</tbody></table>{more}{judge}</form>"
+        "<p class=note>Reading a session, or giving it to a judge, first downloads its log from"
+        " Hugging Face with the token in your .env and converts it here. From then on it is on"
+        " the list of new sessions, and the pages call it by its number there, never by its"
+        " ID. Only a Claude Code log can be converted. Nothing goes to a model until a judge is"
+        " asked, and the page before that says where it goes and what it costs.</p>"
+        f"<p class=note>{THE_DATASETS}</p>"
+    )
+    content = (
+        f"{crumb}<h1>{escape(view['name'])}</h1>{lede}{notice}<h2 id=sessions>Sessions</h2>{listed}"
+    )
+    return page(view["name"], content, site, TICK_SCRIPT, current="outside", heading=False)
 
 
 # The sessions brought in

@@ -13,9 +13,11 @@ machine's own `~/.claude`. From there it is a project like any other: its sessio
 read and given to a judge, and the oversight map can be made of it.
 
 It also comes with a map already made (`sample_data/data.js`), so the three pages of a map
-can be opened before anything is set up. The answers in that one were written by rule, not
-by a model: `tests/sample_judge.py` is the rule, and a test makes the map again with it and
-compares. The page that opens it says so.
+can be opened before anything is set up. `sample_data/map.json` says who answered in that
+one: a model, with its name and the day, or a rule (`tests/sample_judge.py`: no model is
+asked). The page that opens it says which. A test makes the map again by the rule and
+compares: all of it where the rule answered, and what doesn't hang on the answers (the
+snapshot, the code, the sessions, the table of levels) where a model did.
 """
 
 from __future__ import annotations
@@ -37,6 +39,8 @@ VERSION = 1  # of what is written there: a later one is written beside it
 DATA = Path(__file__).resolve().parent / "sample_data"
 PROJECT = "tidebot.json"  # the code, commit by commit, and the sessions
 MAP = "data.js"  # the map already made of it: what the prototype wrote
+ABOUT_MAP = "map.json"  # who answered in that map: a rule, or a model and when
+RULE, MODEL = "rule", "model"
 BUILT = "built.json"  # written last: a folder without it was cut short
 # The map already made, as the maps' folder names it. It isn't a name a made map can get:
 # those end in the judge and a mark of the project.
@@ -44,6 +48,11 @@ FINISHED = "sample-tidebot"
 BY_RULE = (
     "This map came with the pages. The judge's answers in it were written by rule, to show"
     " the three pages: no model was asked. Make the map yourself to see what a model says."
+)
+BY_MODEL = (
+    "This map came with the pages. The judge's answers in it are {judge}'s, asked through"
+    " Claude Code on {made}. Make the map yourself to ask again: a model doesn't answer the"
+    " same way twice."
 )
 NO_GIT = "the git command isn't on this machine"
 
@@ -116,6 +125,37 @@ class Sample:
         """The map already made of the sample, as it ships; None where it doesn't."""
         path = DATA / MAP
         return path if path.is_file() else None
+
+    def map_about(self) -> dict:
+        """Who answered in the map that ships: `answers` is a model, with the `judge`'s
+        name and the day it was `made`, or the rule. A file that doesn't say is the rule's:
+        a model is never named without its file."""
+        try:
+            about = json.loads((DATA / ABOUT_MAP).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            about = None
+        if isinstance(about, dict) and about.get("answers") == MODEL and about.get("judge"):
+            return about
+        return {"answers": RULE}
+
+    @property
+    def map_note(self) -> str:
+        """What a page says of the map that ships, where it opens it."""
+        about = self.map_about()
+        if about["answers"] == RULE:
+            return BY_RULE
+        made = str(about.get("made") or "an earlier day")
+        return BY_MODEL.format(judge=about["judge"], made=made)
+
+    @property
+    def map_by(self) -> str:
+        """The same in a few words, for a tag."""
+        about = self.map_about()
+        return (
+            "answers written by rule"
+            if about["answers"] == RULE
+            else f"answers by {about['judge']}"
+        )
 
     def ensure(self) -> None:
         """Write the sample into the data folder, unless it is there. It is built beside

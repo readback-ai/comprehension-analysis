@@ -121,9 +121,12 @@ SIGNED_IN = {
     "third_party": "through a cloud provider, which bills each call",
 }
 PLAN = ("claude.ai", "oauth_token")  # the ways that draw on a plan's usage
+# The Claude desktop app has Claude Code in it and doesn't put the command in a terminal:
+# someone who has only used it there has sessions on the machine and no `claude`.
 NOT_HERE = (
-    "Claude Code isn't on this machine: there is no claude command. Install Claude Code, run"
-    " claude in a Terminal and sign in, then come back."
+    "Claude Code isn't on this machine: there is no claude command. The Claude desktop app"
+    " doesn't add it. Install Claude Code for the terminal (code.claude.com/docs/en/setup),"
+    " run claude in a new Terminal window and sign in, then come back."
 )
 NOT_SIGNED_IN = (
     "Claude Code isn't signed in on this machine. Run claude in a Terminal and sign in, then"

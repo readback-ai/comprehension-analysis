@@ -7,8 +7,10 @@ import os
 import shutil
 import subprocess
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 from test_judge_claude_code import StandIn
@@ -24,12 +26,14 @@ from test_judge_own import (
     made_up_projects,
     made_up_repos,
 )
-from test_judge_ui import IDS, KEY, TOKEN, _text
+from test_judge_ui import IDS, KEY, TOKEN, _converter, _no_id, _pool, _text
 
-from comprehension_analysis import judge_claude_code
+from comprehension_analysis import judge_claude_code, swe_chat
 from comprehension_analysis.config import load_settings
 from comprehension_analysis.judge_runner import DocentBackend
+from comprehension_analysis.judge_ui import pool as pool_module
 from comprehension_analysis.judge_ui import runs
+from comprehension_analysis.judge_ui import sample as sample_module
 from comprehension_analysis.judge_ui.app import create_app
 from comprehension_analysis.judge_ui.local import LocalLogs
 from comprehension_analysis.judge_ui.oversight import (
@@ -39,10 +43,48 @@ from comprehension_analysis.judge_ui.oversight import (
     Maps,
 )
 from comprehension_analysis.judge_ui.own import MOST_FILES, OwnSessions
+from comprehension_analysis.judge_ui.pool import (
+    MOST_TAKEN,
+    NOT_CONVERTED,
+    PROJECT,
+    NoSuchProject,
+    PoolError,
+    Told,
+    release_projects_of,
+)
 from comprehension_analysis.judge_ui.runs import Jobs, list_runs
-from comprehension_analysis.judge_ui.sample import BY_RULE, DATA, FINISHED, MAP, Sample
+from comprehension_analysis.judge_ui.sample import (
+    ABOUT_MAP,
+    BY_RULE,
+    DATA,
+    FINISHED,
+    MAP,
+    Sample,
+)
 
 needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git isn't installed")
+# What the made-up release (test_judge_ui.py) tells of its sessions: three made-up
+# repositories. One has only a session of the study's, and one session has no transcript.
+SEEDBANK, KILN, ROTA = "a-dev/seedbank", "kiln/kiln-log", "choir/rota"
+
+
+def _told(session_id: str, project: str, day: str | None, agent="Claude Code", prompts=12) -> Told:
+    started = datetime.fromisoformat(day).replace(tzinfo=UTC) if day else None
+    return Told(session_id, project, started, agent, prompts)
+
+
+TOLD = [
+    _told("cal-one", SEEDBANK, "2026-02-01"),
+    _told("2026-03-01-study-other", SEEDBANK, "2026-03-01"),
+    _told("new-a", SEEDBANK, "2026-09-14", prompts=7),
+    _told("new-b", SEEDBANK, "2026-09-15"),
+    _told("new-codex", SEEDBANK, "2026-09-16", agent="Codex", prompts=3),
+    _told("no-transcript", SEEDBANK, "2026-09-17"),
+    _told("new-empty", KILN, None, prompts=None),
+    _told("new-twin", KILN, "2026-08-01"),
+    _told("new-c", KILN, "2026-09-01"),
+    _told("drawn-one", ROTA, "2026-01-20"),
+]
 RULE = Path(__file__).parent / "sample_judge.py"
 COST = "/cost?judge=claude-code-haiku-5.5%2Fv0&{}&episodes=own&collection="
 
@@ -153,6 +195,9 @@ def test_the_first_page_offers_three_ways_to_start_and_asks_for_no_key(newcomer,
     client, _, _ = _front(newcomer, local=LocalLogs(newcomer.data_dir / "none"))
     page = _text(client.get("/"))
     assert "<span class=missing>" in page and "None were found in" in page
+    # Someone who has only used the desktop app has sessions and no command: it says so.
+    assert "there is no claude command. The Claude desktop app doesn't add it." in page
+    assert "code.claude.com/docs/en/setup" in page
 
 
 def test_without_the_front_the_pages_are_the_studys(newcomer):
@@ -406,12 +451,239 @@ def test_a_repos_sessions_are_pulled_from_the_page_of_outside_data(newcomer, ser
     assert refused.status_code == 409 and "<h1>Outside data</h1>" in _text(refused)
 
 
+# SWE-chat by project
+
+
+def _release(settings, **more):
+    """The pages with the made-up release, on a machine that has a Hugging Face token."""
+    with_token = replace(settings, hf_token="a-hub-token")
+    convert = _converter()
+    pool = _pool(with_token, convert, projects=lambda settings: TOLD)
+    client, _, _ = _front(with_token, pool=pool, **more)
+    return client, pool, convert
+
+
+def test_a_releases_projects_are_listed_and_one_shows_all_its_sessions(newcomer, claude):
+    client, pool, convert = _release(newcomer)
+
+    outside = _text(client.get("/outside"))
+    listed = client.get("/outside/swe-chat")
+    page = _text(listed)
+
+    assert '<a class=go href="/outside/swe-chat">Browse it by project</a>' in outside
+    assert listed.status_code == 200 and "<h1>SWE-chat by project</h1>" in page
+    assert "2 projects here, with 5 sessions that can be taken. 4 of those are labelled" in page
+    # The one with the most sessions first. A project with nothing to take isn't listed:
+    # its one session is the study's.
+    assert page.index(SEEDBANK) < page.index(KILN) and ROTA not in page
+    seedbank = f'<a href="/outside/swe-chat/1">{SEEDBANK}</a></td>'
+    assert f"{seedbank}<td class=num>3</td><td class=num>2</td>" in page  # one is Codex's
+    assert f'<a href="/outside/swe-chat/3">{KILN}</a></td><td class=num>2</td>' in page
+    assert "<td>Sep 2026</td>" in page and "the study names no repository" in page
+    assert _no_id(page) and _bar(page)[-2:] == ["Outside data", "Results"]
+    narrowed = _text(client.get("/outside/swe-chat?q=kiln log"))
+    assert KILN in narrowed and SEEDBANK not in narrowed
+    assert "No project of the release goes by that name." in _text(
+        client.get("/outside/swe-chat?q=nothing-like-it")
+    )
+
+    # A project's page: every session that can be taken, the newest first, by the day it
+    # started and never by its ID. The study's sessions aren't offered, and it says so.
+    page = _text(client.get("/outside/swe-chat/1"))
+    assert f"<h1>{SEEDBANK}</h1>" in page and "<title>a-dev/seedbank" in page
+    assert "3 sessions of SWE-chat release abababab, started Sep 2026, 2 of them labelled" in page
+    assert "2 more are in the study's release, where a rater may be asked to label them" in page
+    days = [page.index(day) for day in ("Sep 16, 2026", "Sep 15, 2026", "Sep 14, 2026")]
+    assert days == sorted(days) and "Feb 1, 2026" not in page and "Sep 17, 2026" not in page
+    assert '<input type=checkbox name=session value="5"> Sep 16, 2026</label>' in page
+    assert "<td>Codex</td><td class=num>3</td>" in page
+    assert 'name=read value="3" formaction="/outside/swe-chat/1/read">Read</button>' in page
+    assert f"Up to {MOST_TAKEN} at a time." in page and _no_id(page)
+    # A session with no day is listed all the same, and one that is a study session's twin
+    # is held back with the study's.
+    page = _text(client.get("/outside/swe-chat/3"))
+    assert "2 sessions of SWE-chat release abababab" in page and "1 more is in the study" in page
+    assert '<input type=checkbox name=session value="1"> unknown</label>' in page
+    assert client.get("/outside/swe-chat/99").status_code == 404
+    assert client.get("/outside/swe-chat/0").status_code == 404
+    # Looking converts nothing and lists nothing.
+    assert convert.asked == [] and pool.entries() == []
+
+    # Without a token the release can't be asked: the page says what it takes, and the page
+    # of outside data doesn't send anyone there.
+    client, _, _ = _front(newcomer, pool=_pool(newcomer, projects=lambda settings: TOLD))
+    refused = client.get("/outside/swe-chat")
+    assert refused.status_code == 409 and "add a line HF_TOKEN=... to your .env" in _text(refused)
+    assert client.get("/outside/swe-chat/1").status_code == 409
+    assert "Browse it by project" not in _text(client.get("/outside"))
+    # And the study's own pages, as an app that hosts them has them, don't have these.
+    client, _, _ = _front(newcomer, front=False, pool=_pool(newcomer))
+    assert client.get("/outside/swe-chat").status_code == 404
+
+
+def test_a_releases_session_is_read_and_ticked_ones_go_to_a_judge(newcomer, claude):
+    client, pool, convert = _release(newcomer)
+    to_cost = COST.format("new=1&new=2")
+
+    read = _post(client, "/outside/swe-chat/1/read", read="3")
+
+    # Reading one downloads and converts that one, and it is on the list from then on.
+    assert read.status_code == 303 and read.headers["location"] == "/sessions/new/1"
+    assert [asked[0] for asked in convert.asked] == [["new-a"]]
+    assert [(e.number, e.session_id, e.how, e.project) for e in pool.entries()] == [
+        (1, "new-a", PROJECT, 1)
+    ]
+    page = _text(client.get("/sessions/new/1"))
+    assert "<h1>New session 1</h1>" in page and _no_id(page)
+    assert '<a href="/outside/swe-chat/1#sessions">Back to the project</a>' in page
+    page = _text(client.get("/outside/swe-chat/1"))
+    assert "Sep 14, 2026 <span class=tag>New session 1</span></label>" in page
+    assert '<a href="/sessions/new/1">Read</a>' in page and 'name=read value="3"' not in page
+    assert (
+        f"{SEEDBANK}</a></td><td class=num>3</td><td class=num>2</td><td class=num>1</td>"
+        in _text(client.get("/outside/swe-chat"))
+    )
+    assert "From its project, " in _text(client.get("/outside"))
+
+    # Ticked sessions: the one on the list keeps its number, the others are converted, and
+    # one that can't be is said by its day with why. The rest can go on.
+    some = _post(client, "/outside/swe-chat/1/judge", session=["3", "4", "5"])
+    page = _text(some)
+    assert some.status_code == 200 and f"<h1>{SEEDBANK}</h1>" in page
+    assert "<b>2 of the 3 ticked sessions can be given to a judge.</b>" in page
+    assert f"<li>The session of Sep 16, 2026: {NOT_CONVERTED}.</li>" in page
+    assert f'<a class=go href="{to_cost}">Go on with the rest</a>' in page.replace("&amp;", "&")
+    assert [asked[0] for asked in convert.asked] == [["new-a"], ["new-b", "new-codex"]]
+    assert [e.session_id for e in pool.entries()] == ["new-a", "new-b"] and _no_id(page)
+    # With nothing left out it goes straight to the page that says what a run would send:
+    # on a machine with no Docent key, a run by the judge reached through Claude Code.
+    sent = _post(client, "/outside/swe-chat/1/judge", session=["4", "3"])
+    assert sent.status_code == 303 and sent.headers["location"] == COST.format("new=2&new=1")
+    cost = _text(client.get(to_cost))
+    assert "The judge claude-code-haiku-5.5 would read new sessions 1, 2: all ten readings." in cost
+    assert "nothing goes to Docent." in cost and len(convert.asked) == 2
+
+    # What can't be taken, and what isn't asked right.
+    none = _post(client, "/outside/swe-chat/3/judge", session=["1"])
+    assert none.status_code == 409 and "None of the ticked sessions can be given" in _text(none)
+    assert "The session of unknown: outside the study population" in _text(none)
+    held = _post(client, "/outside/swe-chat/1/read", read="1")  # a session of the study's
+    assert held.status_code == 409 and "That session can't be read here: in the study" in _text(
+        held
+    )
+    for fields, why in (
+        ({}, "tick at least one session"),
+        ({"session": [str(n) for n in range(1, MOST_TAKEN + 2)]}, f"at most {MOST_TAKEN} sessions"),
+        ({"session": ["77"]}, "that isn't one of this project's sessions"),
+        ({"session": ["3; drop"]}, "that isn't one of this project's sessions"),
+    ):
+        refused = _post(client, "/outside/swe-chat/1/judge", **fields)
+        assert refused.status_code == 409 and f"Nothing was given to a judge: {why}" in _text(
+            refused
+        )
+    assert _post(client, "/outside/swe-chat/99/judge", session=["1"]).status_code == 404
+    assert client.post("/outside/swe-chat/1/read", data={"read": "4"}).status_code == 403
+    assert [e.session_id for e in pool.entries()] == ["new-a", "new-b"]
+
+    # Where there is a Docent key the judge is picked on the form for a run.
+    client, pool, _ = _release(replace(newcomer, docent_api_key=KEY))
+    sent = _post(client, "/outside/swe-chat/1/judge", session=["3"])
+    assert sent.headers["location"] == "/new?from=list&new=1"
+
+
+def test_a_releases_projects_are_numbered_the_same_whatever_is_taken(
+    newcomer, tmp_path, monkeypatch
+):
+    with_token = replace(newcomer, hf_token="a-hub-token")
+    pool = _pool(with_token, projects=lambda settings: TOLD)
+
+    before = [(p.number, p.name, p.sessions, p.labelled, p.listed) for p in pool.projects()]
+    taken = pool.take(3, [3, 1, 3])
+    after = [(p.number, p.name, p.sessions, p.labelled, p.listed) for p in pool.projects()]
+
+    assert before == [(1, SEEDBANK, 3, 2, 0), (3, KILN, 2, 2, 0)]
+    assert after == [(1, SEEDBANK, 3, 2, 0), (3, KILN, 2, 2, 1)]
+    assert pool_module.CLAUDE_CODE_LABEL == swe_chat.CLAUDE_CODE_LABEL
+    assert taken.numbers == [1] and [where for where, _ in taken.left] == [1]
+    about, rows, held = pool.project(3)
+    assert (about.name, held) == (KILN, 1)
+    assert [(row.place, row.number) for row in rows] == [(3, 1), (1, None)]
+    with pytest.raises(NoSuchProject):
+        pool.project(4)
+    with pytest.raises(PoolError, match="tick at least one session"):
+        pool.take(1, [])
+
+    # What the release's own table tells: its repository, when a session started, the
+    # label and the prompts. A table that names no repository tells of no project.
+    table = pd.DataFrame(
+        {
+            "session_id": ["new-a", "new-b", "new-c"],
+            "repo_id": [SEEDBANK, None, f" {KILN} "],
+            # One finer than a microsecond, as the release's are.
+            "created_at": pd.to_datetime(
+                ["2026-09-14T10:00:00.000000123Z", None, "2026-09-01T08:30:00.000000000Z"]
+            ),
+            "agent": ["Claude Code", "Codex", None],
+            "prompt_count": [7, 2, 5],
+        }
+    )
+    table.to_parquet(tmp_path / "sessions.parquet", index=False)
+    monkeypatch.setattr(swe_chat, "fetch_sessions_parquet", lambda s: tmp_path / "sessions.parquet")
+    told = release_projects_of(with_token)
+    assert [(t.session_id, t.project, t.agent, t.prompts) for t in told] == [
+        ("new-a", SEEDBANK, "Claude Code", 7),
+        ("new-c", KILN, "", 5),
+    ]
+    assert told[0].started == datetime(2026, 9, 14, 10, tzinfo=UTC)
+    table.drop(columns=["repo_id"]).to_parquet(tmp_path / "sessions.parquet", index=False)
+    assert release_projects_of(with_token) == []
+
+
 # The demo: the sample project the pages come with
 
 
 def _git(folder: Path, *args: str) -> str:
     command = ["git", "-C", str(folder), "-c", "user.name=T", "-c", "user.email=t@example.com"]
     return subprocess.run([*command, *args], capture_output=True, text=True, check=True).stdout
+
+
+def _statements(data_js: bytes) -> dict[str, dict]:
+    """What a map's data.js sets, by name: window.PROJECT and window.META."""
+    found, text, decoder = {}, data_js.decode("utf-8"), json.JSONDecoder()
+    while text.strip():
+        name, _, rest = text.partition("=")
+        value, end = decoder.raw_decode(rest.lstrip())
+        found[name.strip().removeprefix("window.")] = value
+        text = rest.lstrip()[end:].lstrip().removeprefix(";")
+    return found
+
+
+def _bones(data_js: bytes) -> dict:
+    """What a map of the sample holds whoever answers its questions: the project and its
+    snapshot, every file with its code, the sessions, the words of the human turns it
+    shows, the prototype's own table of levels, and how the whole is laid out."""
+    found = _statements(data_js)
+    project, meta = found["PROJECT"], found["META"]
+    return {
+        "laid out": (sorted(project), sorted({key for file in project["files"] for key in file})),
+        "project": (project["name"], project["snapshot"]),
+        "paths": sorted(
+            [f["path"] for f in project["files"]] + [o["path"] for o in project["others"]]
+        ),
+        "code": {file["path"]: file["src"] for file in project["files"]},
+        "sessions": [(s["key"], s["prefix"], s["dates"]) for s in project["sessions"]],
+        "levels": meta,
+        "turns": {(turn["s"], turn["n"]): turn["text"] for turn in project["turns"]},
+    }
+
+
+def _same_bones(shipped: bytes, by_rule: bytes) -> bool:
+    """Whether a map a model answered in is a map of the sample as the rule's is: all that
+    doesn't hang on the answers is the same. Which turns a map shows hangs on them, so a
+    turn is compared where both show it."""
+    ours, theirs = _bones(shipped), _bones(by_rule)
+    shown, known = ours.pop("turns"), theirs.pop("turns")
+    return ours == theirs and all(known.get(at, text) == text for at, text in shown.items())
 
 
 def _rule(tmp_path, monkeypatch) -> Path:
@@ -501,7 +773,7 @@ def test_the_demo_opens_with_a_map_already_made_and_nothing_set_up(newcomer, tmp
     assert _bar(page) == ["Demo", "Outside data", "Results"] and 'href="/demo" aria-current' in page
     # Its map came with the pages, and the page says how its answers were made.
     assert f'<a class=go href="/maps/{FINISHED}/scorecard">Open the scorecard</a>' in page
-    assert BY_RULE in page and "no model was asked" in page
+    assert Sample(newcomer).map_note in page
     assert "<button class=plain>Make it yourself</button>" in page
     assert "<input type=hidden name=sample value=1>" in page
     assert 'name=repo value=""' in page  # the form says it is the sample's, and no folder
@@ -511,7 +783,8 @@ def test_the_demo_opens_with_a_map_already_made_and_nothing_set_up(newcomer, tmp
 
     # The map's pages are the prototype's, with the map that ships, and say what it is.
     frame = _text(client.get(f"/maps/{FINISHED}/scorecard"))
-    assert "<span class=tag" in frame and "Sample project: answers written by rule</span>" in frame
+    assert "<span class=tag" in frame
+    assert f"Sample project: {Sample(newcomer).map_by}</span>" in frame
     assert 'href="/demo" aria-current=page' in frame
     files = f"/maps/{FINISHED}/files/{KEY_OF_THE_MAPS}"
     assert client.get(f"{files}/data.js").content == (DATA / MAP).read_bytes()
@@ -520,7 +793,8 @@ def test_the_demo_opens_with_a_map_already_made_and_nothing_set_up(newcomer, tmp
         == (SCRIPT.parent / "pages" / "scorecard.html").read_bytes()
     )
     about = _text(client.get(f"/maps/{FINISHED}"))
-    assert BY_RULE in about and "Of the sample project these pages come with." in about
+    assert Sample(newcomer).map_note in about
+    assert "Of the sample project these pages come with." in about
     assert "Make it again" not in about  # the one that came isn't made again: one's own is
     # It isn't among what was made on this machine.
     assert "No map has been made on this machine yet." in _text(client.get("/results"))
@@ -545,12 +819,15 @@ def test_the_demo_opens_with_a_map_already_made_and_nothing_set_up(newcomer, tmp
 
 
 @needs_git
-def test_the_map_that_ships_with_the_sample_is_the_one_the_rule_makes(
+def test_the_map_that_ships_is_a_map_of_the_sample_as_the_prototype_makes_one(
     newcomer, tmp_path, monkeypatch
 ):
     """The whole way, with the prototype's own file and the rule as its judge: the sample's
-    map is made from the demo's page, and it is the map the pages come with. Where the
-    prototype or the sample changes, the map that ships is made again:
+    map is made from the demo's page, and the map the pages come with is held to it. Where
+    the rule answered in that one, the two are the same file. Where a model did
+    (sample_data/map.json), what doesn't hang on the answers is the same. Where the
+    prototype or the sample changes, the map that ships is made again: by a model from the
+    demo's page (docs/judge-ui.md), or by the rule with
     SAMPLE_MAP_WRITE=1 uv run pytest tests/test_judge_front.py -k ships"""
     maps = _maps(newcomer, tmp_path, _rule(tmp_path, monkeypatch), cwd=tmp_path)
     client, _, _ = _front(newcomer, sample=True, maps=maps)
@@ -578,11 +855,33 @@ def test_the_map_that_ships_with_the_sample_is_the_one_the_rule_makes(
     written = (maps.folder / slug / "data.js").read_bytes()
     if os.environ.get("SAMPLE_MAP_WRITE"):
         (DATA / MAP).write_bytes(written)
-    assert written == (DATA / MAP).read_bytes()
+        (DATA / ABOUT_MAP).write_text(json.dumps({"answers": sample_module.RULE}, indent=1) + "\n")
+    by = sample.map_about()["answers"]
+    shipped = (DATA / MAP).read_bytes()
+    assert _same_bones(shipped, written)
+    assert by == sample_module.MODEL or shipped == written
+    # What is compared where a model answered lets its answers differ, and nothing else: a
+    # map with other areas, parts and credits passes, and one of another snapshot doesn't.
+    found = _statements(written)
+    project = found["PROJECT"]
+    project["areas"][0]["name"] = "Another name for it"
+    project["files"][0]["kind"], project["files"][0]["parts"] = "test", []
+    project["turns"], project["claims"], project["cost"] = project["turns"][:1], [], 0.07
+
+    def js(project: dict, meta: dict) -> bytes:
+        return (
+            f"window.PROJECT = {json.dumps(project)};\nwindow.META = {json.dumps(meta)};\n".encode()
+        )
+
+    assert _same_bones(js(project, found["META"]), written)
+    assert not _same_bones(js({**project, "snapshot": "main at 0000000"}, found["META"]), written)
+    assert not _same_bones(js(project, {**found["META"], "inspected": 9}), written)
+    other = [{**project["files"][0], "src": []}, *project["files"][1:]]
+    assert not _same_bones(js({**project, "files": other}, found["META"]), written)
     # The demo now opens the map that was made here, and still has the one that came.
     page = _text(client.get("/demo"))
     assert f'<a class=go href="/maps/{slug}/scorecard">Open the scorecard</a>' in page
-    assert "The map that came with the pages, its answers written by rule:" in page
+    assert f"The map that came with the pages ({sample.map_by}):" in page
     assert f'<a href="/maps/{FINISHED}/queue">review queue</a>' in page
     assert "<button class=plain>Make it again</button>" in page
     about = _text(client.get(f"/maps/{slug}"))
@@ -595,6 +894,40 @@ def test_the_map_that_ships_with_the_sample_is_the_one_the_rule_makes(
     refused = _post(client, "/maps", sample="1")
     assert refused.status_code == 409 and "<title>Demo: tidebot</title>" in _text(refused)
     assert "Nothing was started. Tick that these sessions are yours to send" in _text(refused)
+
+
+@needs_git
+def test_the_pages_say_who_answered_in_the_map_that_ships(newcomer, tmp_path, monkeypatch, claude):
+    data = tmp_path / "sample_data"
+    shutil.copytree(DATA, data)
+    named = {"answers": "model", "judge": "Claude Haiku 5.5", "made": "Dec 16, 2026"}
+    (data / ABOUT_MAP).write_text(json.dumps(named))
+    monkeypatch.setattr(sample_module, "DATA", data)
+    client, _, _ = _front(newcomer, sample=True, maps=_maps(newcomer, tmp_path))
+
+    page = _text(client.get("/demo"))
+    frame = _text(client.get(f"/maps/{FINISHED}/scorecard"))
+
+    # A model answered: its name and the day are on the page that opens the map, and on
+    # the map's own pages. Nothing says a rule did.
+    told = (
+        "The judge's answers in it are Claude Haiku 5.5's, asked through Claude Code on"
+        " Dec 16, 2026."
+    )
+    assert told in page and "a model doesn't answer the same way twice" in page
+    assert "Sample project: answers by Claude Haiku 5.5</span>" in frame
+    assert "by rule" not in page and "by rule" not in frame
+    assert told in _text(client.get(f"/maps/{FINISHED}"))
+    # A file that doesn't say who answered names no model: the map is taken for the rule's.
+    for unsaid in ("{", '{"answers": "model"}', '["model"]', '{"answers": "rule", "judge": "x"}'):
+        (data / ABOUT_MAP).write_text(unsaid)
+        assert Sample(newcomer).map_note == BY_RULE, unsaid
+    (data / ABOUT_MAP).unlink()
+    assert Sample(newcomer).map_by == "answers written by rule"
+    # As it ships, the file says one or the other, and a model is named with its day.
+    shipped = json.loads((DATA / ABOUT_MAP).read_text())
+    assert shipped["answers"] in (sample_module.RULE, sample_module.MODEL)
+    assert shipped["answers"] == sample_module.RULE or (shipped["judge"] and shipped["made"])
 
 
 def test_a_map_is_put_on_the_shelf_with_the_prototypes_own_pages(newcomer, tmp_path):

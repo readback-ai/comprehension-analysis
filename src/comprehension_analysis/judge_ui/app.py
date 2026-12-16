@@ -90,7 +90,13 @@ from comprehension_analysis.judge_scoring import (
 )
 from comprehension_analysis.judge_ui import front, gaps, oversight, pages
 from comprehension_analysis.judge_ui.github import MOST_CHECKPOINTS, GitHub, Repo, ulid_time
-from comprehension_analysis.judge_ui.local import WORKTREES, LocalError, LocalLogs, plain
+from comprehension_analysis.judge_ui.local import (
+    MOST_LISTED,
+    WORKTREES,
+    LocalError,
+    LocalLogs,
+    plain,
+)
 from comprehension_analysis.judge_ui.oversight import Look, Made, MapError, Maps, Wanted
 from comprehension_analysis.judge_ui.own import (
     GITHUB,
@@ -111,10 +117,13 @@ from comprehension_analysis.judge_ui.pool import (
     DRAWN,
     MOST_DRAWN,
     MOST_NAMED,
+    MOST_TAKEN,
     NEEDS_CONVERTING,
     NEW_RELEASE,
+    PROJECT,
     Added,
     Entry,
+    NoSuchProject,
     Pool,
     PoolError,
     _bare,
@@ -148,7 +157,6 @@ from comprehension_analysis.judge_ui.said import (
     section,
 )
 from comprehension_analysis.judge_ui.sample import (
-    BY_RULE,
     FINISHED,
     NO_GIT,
     Sample,
@@ -808,8 +816,9 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             f" {EPISODE_WORDS[asked.episodes]}"
             f" episodes: {readings}, in {where}."
         )
-        if place.front and asked.direct and asked.own and asked.episodes == "own":
-            # Someone giving their own sessions to a judge: what happens, in plain words.
+        if place.front and asked.direct and (asked.own or asked.new) and asked.episodes == "own":
+            # Someone giving sessions to a judge from a project's page: what happens, in
+            # plain words.
             what = (
                 f"The judge {candidate.name} would read {words(plan.session_ids)}:"
                 f" {readings}. A reading is one question put to the judge about a session:"
@@ -1300,7 +1309,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 "human_turns": entry.human_turns,
                 "tokens": entry.tokens,
                 "cost_usd": all_readings_usd(entry.tokens),
-                "how": "Drawn" if entry.how == DRAWN else "By ID",
+                "how": {DRAWN: "Drawn", PROJECT: "From its project"}.get(entry.how, "By ID"),
                 "added": place.when(_time(entry.added)),
                 "why": ready.get(entry.number)
                 or (IN_THE_QUEUE if entry.session_id in queued else ""),
@@ -1824,6 +1833,12 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         of = ""
         if place.front:
             back = (f"{prefix}/outside#release", "Back to the list")
+            taken_from = None
+            if kind == "new" and place.pool is not None:
+                projects = {entry.number: entry.project for entry in place.pool.entries()}
+                taken_from = projects.get(number)
+            if taken_from:
+                back = (f"{prefix}/outside/swe-chat/{taken_from}#sessions", "Back to the project")
             if kind == "own":
                 entry = brought().get(number)
                 back = came_from(entry)
@@ -1832,6 +1847,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         current = ""
         if place.front and kind == "own":
             current = "demo" if back[0].startswith(f"{prefix}/demo") else "projects"
+        elif place.front:
+            current = "outside"
         view = {
             "title": name,
             "current": current,
@@ -1907,7 +1924,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "repo": "" if made.sample else made.repo,
             "snapshot": made.ref,
             "judge": oversight.MODELS.get(made.model, made.model)
-            or ("Answers written by rule" if made.sample else ""),
+            or (capital(place.sample.map_by) if made.sample and place.sample else ""),
             "when": place.when(at_) if at_ else "",
             "logs": made.logs,
             "cost_usd": made.cost_usd,
@@ -2223,6 +2240,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "key": maps_here().key,
             "sample": made.sample,
             "note": made.note,
+            # The map the sample came with: who answered in it.
+            "by": place.sample.map_by if made.slug == FINISHED and place.sample else "",
         }
         return pages.map_frame_page(site, view)
 
@@ -2255,7 +2274,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         data = sample.finished()
         if place.maps is None or data is None:
             return None
-        record = {"name": sample.name, "sample": True, "note": BY_RULE}
+        record = {"name": sample.name, "sample": True, "note": sample.map_note}
         try:
             return place.maps.made(FINISHED) if place.maps.shelve(FINISHED, data, record) else None
         except (OSError, MapError):
@@ -2363,7 +2382,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         elif sample is not None:
             shelf = shelved(sample)
             if shelf is not None and shelf.ready:
-                finished = {**map_row(shelf), "note": shelf.note}
+                finished = {**map_row(shelf), "note": shelf.note, "by": sample.map_by}
             made = [map_row(m) for m in maps.listed() if m.sample and m.slug != FINISHED]
             if sample.has_git:
                 fields = map_fields(Wanted(ref=sample.branch, sessions=str(sample.projects)))
@@ -2567,6 +2586,201 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         front_here()
         need_runner(at(request))
         return sessions_page(request, outside=True)
+
+    # SWE-chat by project: the repositories of the release, and one's sessions
+
+    def day(moment: datetime | None) -> str:
+        """The day a session started, as the release says it: Sep 14, 2026."""
+        return "unknown" if moment is None else f"{moment:%b} {moment.day}, {moment.year}"
+
+    def month(moment: datetime | None) -> str:
+        return "" if moment is None else f"{moment:%b %Y}"
+
+    def judge_new_address(numbers: Sequence[int]) -> str:
+        """Where new sessions are given to a judge, by their numbers on the list. On a
+        machine with no Docent key and a judge reached through Claude Code, the page that
+        says what a run by that judge would send and cost; otherwise the form for a run,
+        where the judge is picked."""
+        ticked = [("new", number) for number in numbers]
+        judge = direct_judge()
+        if judge and not settings.docent_api_key:
+            fields = [("judge", judge), *ticked, ("episodes", "own"), ("collection", "")]
+            return f"{prefix}/cost?{urlencode(fields)}"
+        return f"{prefix}/new?{urlencode([('from', 'list'), *ticked])}"
+
+    def release_projects_page(request: Request, typed: str) -> HTMLResponse:
+        pool = pool_here()
+        view: dict = {"release": pool.revision[:8], "typed": typed, "projects": []}
+        try:
+            found = pool.projects()
+        except PoolError as error:
+            view["problem"] = (
+                "The release's projects can't be listed: " + settings.redact(str(error)) + "."
+            )
+            return HTMLResponse(front.swe_chat_page(site, view), status_code=409)
+        words = plain(typed).split()
+        # The one with the most sessions of the kind that converts first.
+        order = sorted(found, key=lambda one: (-one.labelled, -one.sessions, one.name.lower()))
+        for project in order:
+            if all(word in plain(project.name) for word in words):
+                view["projects"].append(
+                    {
+                        "address": f"{prefix}/outside/swe-chat/{project.number}",
+                        "name": project.name,
+                        "words": plain(project.name),
+                        "count": project.sessions,
+                        "labelled": project.labelled,
+                        "listed": project.listed,
+                        "first": month(project.first),
+                        "last": month(project.last),
+                    }
+                )
+        return HTMLResponse(front.swe_chat_page(site, view))
+
+    def release_project_page(
+        request: Request,
+        number: int,
+        status: int = 200,
+        problem: str = "",
+        result: tuple[str, Sequence[str]] | None = None,
+        go_on: str = "",
+    ) -> HTMLResponse:
+        """A project of the release: its sessions, with what was just done about them."""
+        pool = pool_here()
+        try:
+            about, rows, held = pool.project(number)
+        except NoSuchProject as error:
+            raise HTTPException(404, "The release has no project with that number") from error
+        except PoolError as error:
+            view = {
+                "release": pool.revision[:8],
+                "problem": "The project can't be listed: " + settings.redact(str(error)) + ".",
+            }
+            return HTMLResponse(front.swe_chat_page(site, view), status_code=409)
+        viewer = at(request)
+        last: dict[str, Run] = {}
+        for run in runs():  # the newest first: the run that read a session last
+            for session_id in run.session_ids:
+                last.setdefault(session_id, run)
+        shown = []
+        for row in rows[:MOST_LISTED]:
+            run = last.get(row.session_id) if row.number is not None else None
+            sees = run is not None and viewer.sees(row.session_id)
+            shown.append(
+                {
+                    "place": row.place,
+                    "when": day(row.started),
+                    "agent": row.agent,
+                    "prompts": row.prompts,
+                    "number": row.number,
+                    "run": (run.name, place.when(run.started)) if sees else None,
+                }
+            )
+        view = {
+            "release": pool.revision[:8],
+            "name": about.name,
+            "address": f"{prefix}/outside/swe-chat/{number}",
+            "rows": shown,
+            "count": len(rows),
+            "labelled": about.labelled,
+            "held": held,
+            "first": month(about.first),
+            "last": month(about.last),
+            "most": MOST_TAKEN,
+            "can_add": pool.can_add and bool(settings.hf_token),
+            "problem": problem,
+            "result": result,
+            "go_on": go_on,
+        }
+        page = front.swe_chat_project_page(site, view, place.token(request))
+        return HTMLResponse(page, status_code=status)
+
+    def places_of(values: Sequence[str]) -> list[int]:
+        """The places a form names, as numbers: none of them when one isn't a number."""
+        if not all(str(value).isdigit() for value in values):
+            raise PoolError("that isn't one of this project's sessions")
+        return [int(value) for value in dict.fromkeys(values)]
+
+    @router.get("/outside/swe-chat", response_class=HTMLResponse)
+    def release_projects(request: Request, q: str = "") -> HTMLResponse:
+        front_here()
+        need_runner(at(request))
+        return release_projects_page(request, q[:200])
+
+    @router.get("/outside/swe-chat/{number}", response_class=HTMLResponse)
+    def release_project(request: Request, number: int) -> HTMLResponse:
+        front_here()
+        need_runner(at(request))
+        return release_project_page(request, number)
+
+    @router.post("/outside/swe-chat/{number}/read")
+    async def read_a_release_session(request: Request, number: int):
+        """Open one of a project's sessions to read: it is downloaded and converted first,
+        if it isn't on the list yet."""
+        front_here()
+        need_runner(at(request))
+        fields = await form(request)
+        pool = pool_here(adding=True)
+        try:
+            asked = places_of([one(fields, "read")])
+            taken = await run_in_threadpool(pool.take, number, asked)
+            problem = ""
+            if not taken.numbers:
+                problem = f"That session can't be read here: {taken.left[0][1]}."
+        except NoSuchProject as error:
+            raise HTTPException(404, "The release has no project with that number") from error
+        except PoolError as error:
+            problem = "The session wasn't opened: " + settings.redact(str(error)) + "."
+        if problem:
+            return await run_in_threadpool(release_project_page, request, number, 409, problem)
+        return RedirectResponse(f"{prefix}/sessions/new/{taken.numbers[0]}", status_code=303)
+
+    @router.post("/outside/swe-chat/{number}/judge")
+    async def judge_a_release_projects_sessions(request: Request, number: int):
+        """Give a project's ticked sessions to a judge: the ones not on the list yet are
+        downloaded and converted, and the page that says what a run would send and cost is
+        next. Nothing goes to a model by this."""
+        front_here()
+        need_runner(at(request))
+        fields = await form(request)
+        pool = pool_here(adding=True)
+
+        def take():
+            ticked = places_of([str(value) for value in fields.get("session") or []])
+            taken = pool.take(number, ticked)
+            started = {row.place: row.started for row in pool.project(number)[1]}
+            return ticked, taken, started
+
+        try:
+            ticked, taken, started = await run_in_threadpool(take)
+        except NoSuchProject as error:
+            raise HTTPException(404, "The release has no project with that number") from error
+        except PoolError as error:
+            problem = "Nothing was given to a judge: " + settings.redact(str(error)) + "."
+            return await run_in_threadpool(release_project_page, request, number, 409, problem)
+        if taken.left:  # some can't be read: say which, and offer to go on with the rest
+            count = len(taken.numbers)
+            said = (
+                "None of the ticked sessions can be given to a judge."
+                if not count
+                else f"{count} of the {len(ticked)} ticked sessions can be given to a judge."
+            )
+            lines = [
+                f"The session of {day(started[where])}: {why}."
+                if where in started
+                else f"A session: {why}."
+                for where, why in taken.left
+            ]
+            return await run_in_threadpool(
+                release_project_page,
+                request,
+                number,
+                200 if count else 409,
+                "",
+                (said, lines),
+                judge_new_address(taken.numbers) if count else "",
+            )
+        return RedirectResponse(judge_new_address(taken.numbers), status_code=303)
 
     @router.get("/study", response_class=HTMLResponse)
     def the_study(request: Request) -> str:
