@@ -1,11 +1,14 @@
-"""The pages as your own machine has them (docs/judge-ui.md): they open on three ways to
-start. The machine here is made up: its projects, its sessions and its commands. No model is
-called, and neither Docent nor Hugging Face is reached: a test fails if either is asked."""
+"""The pages as your own machine has them (docs/judge-ui.md): they open on the list of
+projects, and a project's page is its oversight map. The machine here is made up: its
+projects, its sessions and its commands. No model is called, and neither Docent nor Hugging
+Face is reached: a test fails if either is asked."""
 
 import json
 import os
+import re
 import shutil
 import subprocess
+import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,6 +29,7 @@ from test_judge_own import (
     made_up_projects,
     made_up_repos,
 )
+from test_judge_projects import Machine
 from test_judge_ui import IDS, KEY, TOKEN, _converter, _no_id, _pool, _text
 
 from comprehension_analysis import judge_claude_code, swe_chat
@@ -37,9 +41,9 @@ from comprehension_analysis.judge_ui import sample as sample_module
 from comprehension_analysis.judge_ui.app import create_app
 from comprehension_analysis.judge_ui.local import LocalLogs
 from comprehension_analysis.judge_ui.oversight import (
-    DEFAULT_REF,
     MADE,
     SCRIPT,
+    STOPPED,
     Maps,
 )
 from comprehension_analysis.judge_ui.own import MOST_FILES, OwnSessions
@@ -87,6 +91,13 @@ TOLD = [
 ]
 RULE = Path(__file__).parent / "sample_judge.py"
 COST = "/cost?judge=claude-code-haiku-5.5%2Fv0&{}&episodes=own&collection="
+
+
+@pytest.fixture(autouse=True)
+def no_claude_code_of_this_machines(monkeypatch):
+    """No test here asks this machine's own Claude Code anything: where a test doesn't bring
+    the stand-in (`claude`), there is no such command."""
+    monkeypatch.setattr(judge_claude_code, "COMMAND", "/nowhere/claude")
 
 
 @pytest.fixture
@@ -156,27 +167,73 @@ def _bar(page: str) -> list[str]:
     return [part.split(">")[1].split("<")[0] for part in nav.split("<a ")[1:]]
 
 
+def _tabs(page: str) -> list[str]:
+    """The pages of a project, as its strip under the bar has them side by side."""
+    nav = page.split("<div class=projbar>")[1].split("<nav>")[1].split("</nav>")[0]
+    return [re.sub(r"<[^>]+>", "", part.split(">", 1)[1]).strip() for part in nav.split("<a ")[1:]]
+
+
+@pytest.fixture
+def machine(tmp_path) -> Machine:
+    """The made-up machine's own work (test_judge_projects.py): a repository with a working
+    tree added to it, another repository, and a folder of notes that is in none."""
+    made = Machine(tmp_path)
+    seedbank = made.repo("code/seedbank", "git@github.com:a-dev/seedbank.git")
+    made.session(seedbank, "Fix the spacing of the bean rows")
+    frost = made.tree(seedbank, "trees/seedbank-frost")
+    made.session(frost, "Add the frost map " + "and more " * 30, branch="frost-map")
+    made.session(made.repo("code/kiln-log"), "Log the firing")
+    (made.home / "notes").mkdir()
+    made.session(made.home / "notes", "Write up the week")
+    made.session(seedbank, "Tidy the seed table")
+    return made
+
+
 # The first page
 
 
-def test_the_first_page_offers_three_ways_to_start_and_asks_for_no_key(newcomer, projects, claude):
-    client, _, _ = _front(newcomer, local=projects, sample=True, github=_hub(Path("/nowhere")))
+def test_the_first_page_is_the_list_of_projects_and_asks_for_no_key(newcomer, machine, claude):
+    hub = _hub(Path("/nowhere"))
+    maps = _maps(newcomer, machine.home.parent)
+    client, _, _ = _front(newcomer, local=machine.logs, sample=True, github=hub, maps=maps)
+    seedbank, kiln, scratch = machine.logs.groups()
 
     page = _text(client.get("/"))
 
     assert "<title>Comprehension analysis</title>" in page
-    assert "<h1>How closely was the agent's work followed?</h1>" in page
-    for start in ("Run the demo", "Browse your own work", "Load outside data"):
-        assert f"<section class=choice><h2>{start}</h2>" in page
-    assert 'href="/demo">Open the demo</a>' in page
-    assert "3 projects here; tidebot was worked in latest." in page
-    assert "what Entire.io saved in a public GitHub repo, Docent datasets." in page
-    # What asking a judge takes here is said, and nothing of the study's is asked for.
-    assert "<span class=ok>Claude Code 9.9.9 is signed in with a Claude plan.</span>" in page
-    assert "Your own work needs no Docent key and no Hugging Face token." in page
-    for studys in ("What a run needs", "No Docent key", "calibration", "Latest results"):
+    assert "<h1>How much of your code did a person look at?</h1>" in page
+    # The sample first, then this machine's own, the one worked in latest first: a
+    # repository's folders are one row, and what ran in none is the last.
+    names = [row.split("</a>")[0].rsplit(">", 1)[1] for row in page.split("<tr data-words")[1:]]
+    assert names == ["tidebot", "seedbank", "kiln-log", "Scratch"]
+    assert '<a href="/demo">tidebot</a> <span class=tag>Sample project</span>' in page
+    assert (
+        f'<a href="/projects/{seedbank.key}">seedbank</a><br>'
+        "<span class=note>~/code/seedbank · 2 folders</span></td><td class=num>3</td>" in page
+    )
+    assert (
+        f'<a href="/projects/{kiln.key}">kiln-log</a><br><span class=note>~/code/kiln-log<' in page
+    )
+    assert (
+        '<a href="/projects/scratch">Scratch</a><br>'
+        "<span class=note>Sessions that ran in no git repository</span>" in page
+    )
+    # Where each one's map stands: the sample came with one, and Scratch can have none.
+    assert "<th>Oversight map</th>" in page and page.count("Not made yet") == 2
+    assert page.count('<span class="state finished">Made</span>') == 1
+    # No session's ID is on the list, and nothing of the study's is asked for.
+    assert not any(f"{n:08x}-aaaa" in page for n in range(1, 9))
+    for studys in ("What a run needs", "Docent key", "calibration", "Hugging Face"):
         assert studys not in page
-    assert _bar(page) == ["Demo", "Your projects", "Outside data", "Results"]
+    assert _bar(page) == ["Projects", "Outside data"] and 'href="/" aria-current=page' in page
+    assert 'href="/outside">Load sessions from somewhere else</a>' in page
+    assert 'href="/sessions#file">Bring in a log file</a>' in page
+    # The same list is at its old address, and is narrowed by a name.
+    assert "<h1>How much of your code" in _text(client.get("/projects"))
+    narrowed = _text(client.get("/", params={"q": "seed BANK"}))
+    assert narrowed.count("<tr data-words") == 1 and 'value="seed BANK"' in narrowed
+    none = _text(client.get("/", params={"q": "no such project"}))
+    assert "<p class=note id=none-match>No project here goes by that name.</p>" in none
     # The study's page is still at its address, with what its runs need.
     study = _text(client.get("/study"))
     assert "<h1>The study</h1>" in study and "No Docent key." in study
@@ -186,18 +243,24 @@ def test_the_first_page_offers_three_ways_to_start_and_asks_for_no_key(newcomer,
     # Where something of the study is on the machine, its page is on the bar.
     client, _, _ = _front(replace(newcomer, docent_api_key=KEY))
     page = _text(client.get("/"))
-    assert _bar(page) == ["Outside data", "Results", "The study"]
-    assert "Run the demo" not in page and "Browse your own work" not in page
-    assert "<h2>Load outside data</h2>" in page and "Sessions from somewhere else: Docent" in page
+    assert _bar(page) == ["Projects", "Outside data", "The study"]
+    assert "<tr data-words" not in page and "projects aren't listed here" in page
 
-    # A machine without Claude Code says so, and why it matters.
-    judge_claude_code.COMMAND = str(Path("/nowhere/claude"))
-    client, _, _ = _front(newcomer, local=LocalLogs(newcomer.data_dir / "none"))
+    # A machine with no sessions says where it looked, and still has the sample to try.
+    nothing = LocalLogs(newcomer.data_dir / "none")
+    client, _, _ = _front(newcomer, local=nothing, sample=True, maps=maps)
     page = _text(client.get("/"))
-    assert "<span class=missing>" in page and "None were found in" in page
+    assert "No Claude Code session was found in" in page and page.count("<tr data-words") == 1
+    # A machine without Claude Code says so, and why it matters, where a map could be made.
     # Someone who has only used the desktop app has sessions and no command: it says so.
+    judge_claude_code.COMMAND = str(Path("/nowhere/claude"))
+    client, _, _ = _front(newcomer, local=machine.logs, maps=maps)
+    page = _text(client.get("/"))
     assert "there is no claude command. The Claude desktop app doesn't add it." in page
     assert "code.claude.com/docs/en/setup" in page
+    client, _, _ = _front(newcomer, local=machine.logs)  # no map is made here: nothing to say
+    page = _text(client.get("/"))
+    assert "claude command" not in page and "<th>Oversight map</th>" not in page
 
 
 def test_without_the_front_the_pages_are_the_studys(newcomer):
@@ -209,117 +272,161 @@ def test_without_the_front_the_pages_are_the_studys(newcomer):
     assert _post(client, "/demo/read", read="x").status_code == 404
 
 
-# Your projects
+# One project
 
 
-def test_this_machines_projects_are_listed_and_narrowed_by_name(newcomer, projects):
-    client, _, _ = _front(newcomer, local=projects)
+def test_a_projects_page_is_the_one_form_that_makes_its_map(newcomer, machine, claude):
+    maps = _maps(newcomer, machine.home.parent)
+    client, _, _ = _front(newcomer, local=machine.logs, maps=maps)
+    seedbank, _, scratch = machine.logs.groups()
+    address = f"/projects/{seedbank.key}"
 
-    page = _text(client.get("/projects"))
+    page = _text(client.get(address))
 
-    assert "<h1>Your projects</h1>" in page and "~/.claude/projects" in page
-    names = [row.split("</a>")[0].rsplit(">", 1)[1] for row in page.split("<tr data-words")[1:]]
-    assert names == ["tidebot", "Garden Seed Ledger (working tree keen-tree)", "Garden Seed Ledger"]
-    assert f'<a href="/projects/{LEDGER}">Garden Seed Ledger</a>' in page
-    assert "<span class=note>~/Documents/Shed - Yard/Garden Seed Ledger</span>" in page
-    assert "<td class=num>2</td>" in page and 'href="/sessions#file">Bring' in page
-    # No session's ID is on the list: a project is named, and counted.
-    assert not any(session in page for session in IDS_HERE)
-    narrowed = _text(client.get("/projects", params={"q": "seed LEDGER"}))
-    assert narrowed.count("<tr data-words") == 2 and "tidebot</a>" not in narrowed
-    assert 'value="seed LEDGER"' in narrowed
-    none = _text(client.get("/projects", params={"q": "no such project"}))
-    assert "<p class=note id=none-match>No project here goes by that name.</p>" in none
+    assert "<title>seedbank: Oversight map</title>" in page
+    assert "<h1>How much of seedbank's code did a person look at?</h1>" in page
+    assert "reads the project's code and its 3 sessions with a coding agent" in page
+    # Its pages side by side, the map first: the list of its sessions is one of them.
+    assert _tabs(page) == ["Oversight map", "Review queue", "Code reader", "Sessions 3"]
+    assert f'<a href="{address}" aria-current=page>Oversight map</a>' in page
+    assert f'<a href="{address}/sessions">Sessions <span class=count>3</span></a>' in page
+    assert '<a class=up href="/">Projects</a>' in page and _bar(page) == [
+        "Projects",
+        "Outside data",
+    ]
+    # One form: the model, whether the judge's calls are made too, and the button.
+    assert f'<form class=analyze method=post action="{address}/analyze">' in page
+    assert (
+        '<option value="haiku" selected>Haiku</option><option value="sonnet">Sonnet</option>'
+        in page
+    )
+    assert "<input type=checkbox name=calls> Also the judge's turn-by-turn calls</label>" in page
+    assert "<button class=go>Analyze</button>" in page and page.count("<button class=go>") == 1
+    # Where the sessions go is said beside it, and the rest is folded away.
+    assert "text goes to Anthropic under that login. Claude Code 9.9.9 is signed in" in page
+    assert "<details class=said><summary>What it reads, and what it costs</summary>" in page
+    assert "On a Claude plan this draws on the plan's usage" in page
+    assert f'<input type=hidden name=local value="{seedbank.key}">' in page
+    assert "See exactly what it would read</button>" in page
+    # Until there is a map, its other pages are the same form.
+    for tab in ("queue", "reader"):
+        other = _text(client.get(f"{address}/{tab}"))
+        assert "<button class=go>Analyze</button>" in other and f'{address}/{tab}" aria-' in other
+    # No page for a project that isn't there, or for a page a project doesn't have.
+    for key in ("no-such-project", "%2e%2e", "seedbank", seedbank.key.upper(), ".hidden"):
+        assert client.get(f"/projects/{key}").status_code == 404, key
+    assert client.get(f"{address}/nothing").status_code == 404
+    assert _post(client, "/projects/no-such-project/analyze").status_code == 404
 
-    # A machine with no sessions says where it looked, and what else there is.
-    client, _, _ = _front(newcomer, local=LocalLogs(newcomer.data_dir / "none"), sample=True)
-    page = _text(client.get("/projects"))
-    assert "No Claude Code sessions were found there." in page
-    assert 'href="/demo">Run the demo</a>' in page
+    # What ran in no repository has its sessions, and no map: there is no code to lay them over.
+    page = _text(client.get("/projects/scratch"))
+    assert _tabs(page) == ["Sessions 1"] and "Analyze" not in page
+    assert "in no git repository on this machine" in page and "Write up the week" in page
+    assert "<td class='where note'>~/notes · main</td>" in page
+    assert _post(client, "/projects/scratch/analyze").status_code == 409
 
-
-def test_a_projects_page_lists_all_its_sessions(newcomer, projects):
-    client, _, _ = _front(newcomer, local=projects)
-    one, two = IDS_HERE[:2]
-
-    page = _text(client.get(f"/projects/{LEDGER}"))
-
-    assert "<h1>Garden Seed Ledger</h1>" in page and "2 sessions, the latest of" in page
-    assert '<p class=crumb><a href="/projects">Your projects</a> › Garden Seed Ledger</p>' in page
-    newest, older = page.split("<tbody>")[1].split("</tbody>")[0].split("</tr>")[:2]
-    assert f'name=log value="{LEDGER}/{two}.jsonl"' in newest
-    assert "<td class=starts>Add the frost map and more" in newest
-    assert "<td class=starts>Fix the spacing of the bean rows</td>" in older
-    assert f'<button class=link name=read value="{LEDGER}/{one}.jsonl"' in older
-    assert f'formaction="/projects/{LEDGER}/read">Read</button>' in older
-    assert f'<form method=post action="/projects/{LEDGER}/judge">' in page
-    assert "Judge the ticked sessions</button>" in page and f"Up to {MOST_FILES} at a time" in page
-    # No map is made here (the pages were started without it), and the page says so.
+    # Where no map is made, or Claude Code isn't there to ask, the page says so and has no form.
+    client, _, _ = _front(newcomer, local=machine.logs)
+    page = _text(client.get(address))
     assert "The oversight map isn't made from these pages here." in page
-    # A session the desktop app gave a working tree of its own has its own folder's page.
-    assert "Tidy the working tree" in _text(client.get(f"/projects/{TREE}"))
-    # No way up or out of the projects folder, and no page for a folder that isn't there.
-    for folder in ("no-such-project", "%2e%2e", ".hidden", f"{LEDGER}%2f..", f"{LEDGER}/x"):
-        assert client.get(f"/projects/{folder}").status_code == 404, folder
-    assert _post(client, "/projects/no-such-project/judge", log="x").status_code == 404
+    assert "form class=analyze" not in page
+    judge_claude_code.COMMAND = str(Path("/nowhere/claude"))
+    client, _, _ = _front(newcomer, local=machine.logs, maps=maps)
+    page = _text(client.get(address))
+    assert "there is no claude command" in page and "form class=analyze" not in page
 
 
-def test_a_session_is_read_from_its_projects_page_with_no_token_and_no_key(newcomer, projects):
+def test_a_projects_sessions_come_from_all_its_folders(newcomer, machine):
+    client, _, _ = _front(newcomer, local=machine.logs)
+    seedbank = machine.logs.groups()[0]
+    address = f"/projects/{seedbank.key}"
+
+    page = _text(client.get(f"{address}/sessions"))
+
+    assert "<title>seedbank: Sessions</title>" in page
+    assert f'<a href="{address}/sessions" aria-current=page>Sessions' in page
+    newest, tree, oldest = page.split("<tbody>")[1].split("</tbody>")[0].split("</tr>")[:3]
+    # The newest first, whichever folder it ran in, with the working tree and the branch.
+    assert "<td class=starts>Tidy the seed table</td>" in newest
+    assert "<td class='where note'>main</td>" in newest
+    assert "<td class='where note'>working tree seedbank-frost · frost-map</td>" in tree
+    assert "<td class=starts>Add the frost map and more" in tree
+    assert "<td class=starts>Fix the spacing of the bean rows</td>" in oldest
+    keys = re.findall(r'name=log value="([^"]+)"', page)
+    assert len(keys) == 3 and len({key.split("/")[0] for key in keys}) == 2
+    assert f'<button class=link name=read value="{keys[2]}"' in oldest
+    assert f'formaction="{address}/read">Read</button>' in oldest
+    assert f'<form method=post action="{address}/judge">' in page
+    assert "Get the judge's calls on the ticked sessions</button>" in page
+    assert f"up to {MOST_FILES} sessions at a time" in page
+
+
+def test_a_session_is_read_from_its_projects_page_with_no_token_and_no_key(newcomer, machine):
     """What the PI tried on a machine without the study's keys. The session opens: nothing is
     asked of Hugging Face (`_hub_never`) or of Docent."""
-    client, _, own = _front(newcomer, local=projects)
-    one, two = IDS_HERE[:2]
-    address = f"/projects/{LEDGER}"
+    client, _, own = _front(newcomer, local=machine.logs)
+    seedbank, kiln, _ = machine.logs.groups()
+    address = f"/projects/{seedbank.key}"
+    newest, tree, oldest = (found.key for found in machine.logs.sessions(seedbank))
 
-    opened = _post(client, f"{address}/read", read=f"{LEDGER}/{one}.jsonl")
+    opened = _post(client, f"{address}/read", read=oldest)
 
     assert opened.status_code == 303 and opened.headers["location"] == "/sessions/own/1"
     (entry,) = own.entries()
-    assert entry.label.startswith("Garden Seed Ledger, as of ") and one not in entry.label
-    assert (entry.detail["project"], entry.detail["log"]) == (LEDGER, f"{one}.jsonl")
+    assert (
+        entry.label.startswith("seedbank, as of ") and oldest.split("/")[1][:8] not in entry.label
+    )
+    folder, file = oldest.split("/")
+    assert (entry.detail["project"], entry.detail["log"]) == (folder, file)
+    assert entry.detail["local"] == seedbank.key
     assert not entry.may_send  # kept on this machine: reading sends it nowhere
     read = _text(client.get("/sessions/own/1"))
-    assert "<h1>Uploaded session 1</h1>" in read and "A session of Garden Seed Ledger." in read
-    assert f'<a href="/projects/{LEDGER}#sessions">Back to the project</a>' in read
+    assert "<h1>Uploaded session 1</h1>" in read and "A session of seedbank." in read
+    assert f'<a href="{address}/sessions">Back to the sessions</a>' in read
     assert "Fix the spacing of the bean rows" in read
-    # Its page now leads to the copy that was made, and opening it again makes no other.
-    page = _text(client.get(address))
-    assert '<a href="/sessions/own/1">Read</a>' in page
-    assert f'name=read value="{LEDGER}/{two}.jsonl"' in page
-    again = _post(client, f"{address}/read", read=f"{LEDGER}/{one}.jsonl")
+    # The session's page is one of its project's: the map is a step away.
+    assert _tabs(read) == ["Oversight map", "Review queue", "Code reader", "Sessions 3"]
+    assert f'<a href="{address}">Oversight map</a>' in read
+    assert f'<a href="{address}/sessions" aria-current=page>Sessions' in read
+    # Its project's page now leads to the copy that was made, and opening it again makes no
+    # other.
+    page = _text(client.get(f"{address}/sessions"))
+    assert '<a href="/sessions/own/1">Read</a>' in page and f'name=read value="{tree}"' in page
+    again = _post(client, f"{address}/read", read=oldest)
     assert again.headers["location"] == "/sessions/own/1" and len(own.entries()) == 1
 
     # A session that has gone on since is opened as it is now: another copy.
-    path = projects.root / LEDGER / f"{one}.jsonl"
-    path.write_bytes(_log_of("x", "Fix the spacing of the bean rows, and the peas", one))
-    assert f'name=read value="{LEDGER}/{one}.jsonl"' in _text(client.get(address))
-    newer = _post(client, f"{address}/read", read=f"{LEDGER}/{one}.jsonl")
+    path = machine.root / oldest
+    path.write_text(path.read_text().replace("bean rows", "bean rows, and the peas"))
+    assert f'name=read value="{oldest}"' in _text(client.get(f"{address}/sessions"))
+    newer = _post(client, f"{address}/read", read=oldest)
     assert newer.headers["location"] == "/sessions/own/2" and len(own.entries()) == 2
-    assert '<a href="/sessions/own/2">Read</a>' in _text(client.get(address))
 
     # Only a session of this project, by the key its page gave, and with the page's token.
-    for key in (f"{TREE}/{IDS_HERE[2]}.jsonl", f"{LEDGER}/../x.jsonl", "", f"{LEDGER}/notes.jsonl"):
+    other = machine.logs.sessions(kiln)[0].key
+    for key in (other, f"{folder}/../x.jsonl", "", f"{folder}/notes.jsonl"):
         refused = _post(client, f"{address}/read", read=key)
-        assert refused.status_code == 409 and "The session wasn't opened: " in _text(refused), key
-    stale = client.post(f"{address}/read", data={"read": f"{LEDGER}/{two}.jsonl"})
+        assert refused.status_code == 409 and "The session wasn't opened: " in _text(refused)
+    stale = client.post(f"{address}/read", data={"read": newest})
     assert stale.status_code == 403 and len(own.entries()) == 2
-    # One that can't be read on is said, on the project's page.
-    (projects.root / LEDGER / f"{IDS_HERE[3]}.jsonl").write_bytes(b'{"not": "a log"}\n')
-    refused = _post(client, f"{address}/read", read=f"{LEDGER}/{IDS_HERE[3]}.jsonl")
-    assert refused.status_code == 409
+    # One that can't be read on is said, on the list of the project's sessions.
+    (machine.root / newest).write_bytes(b'{"not": "a log"}\n')
+    refused = _post(client, f"{address}/read", read=newest)
+    assert refused.status_code == 409 and "<title>seedbank: Sessions</title>" in _text(refused)
     assert "That session can't be read here." in _text(refused)
     assert "not a Claude Code log" in _text(refused)
 
 
-def test_ticked_sessions_go_to_a_judge_through_claude_code(newcomer, projects, claude):
-    client, jobs, own = _front(newcomer, local=projects)
-    one, two = IDS_HERE[:2]
-    address = f"/projects/{LEDGER}"
-    keys = [f"{LEDGER}/{two}.jsonl", f"{LEDGER}/{one}.jsonl"]
+def test_ticked_sessions_go_to_a_judge_through_claude_code(newcomer, machine, claude):
+    client, jobs, own = _front(newcomer, local=machine.logs)
+    seedbank = machine.logs.groups()[0]
+    address = f"/projects/{seedbank.key}"
+    newest, tree, oldest = (found.key for found in machine.logs.sessions(seedbank))
 
-    asked = _post(client, f"{address}/judge", log=keys)
+    asked = _post(client, f"{address}/judge", log=[tree, oldest], first="1")
 
-    # They are brought in, and the next page says what a run on them would send and cost.
+    # Whoever asks to see first: they are brought in, and the next page says what a run on
+    # them would send and cost.
     assert asked.status_code == 303 and asked.headers["location"] == COST.format("own=1&own=2")
     assert [entry.name for entry in own.entries()] == ["Uploaded session 1", "Uploaded session 2"]
     page = _text(client.get(asked.headers["location"]))
@@ -331,38 +438,59 @@ def test_ticked_sessions_go_to_a_judge_through_claude_code(newcomer, projects, c
     assert "<b>Asked through Claude Code.</b>" in page and "name=mine" in page
     assert not claude.asked  # nothing is sent by any of this
 
-    sent = _post(
+    # The list's own button sends them with one press, to the judge that asks the model picked.
+    page = _text(client.get(f"{address}/sessions"))
+    assert '<select name=model><option value="haiku" selected>Haiku</option>' in page
+    assert "<button class=link name=first value=1>See what it would send and cost first" in page
+    assert "text goes to Anthropic under that login. Claude Code 9.9.9 is signed in" in page
+    sent = _post(client, f"{address}/judge", log=[tree, oldest], model="sonnet")
+    assert sent.status_code == 303 and sent.headers["location"].startswith("/runs/"), _text(sent)
+    jobs.of(sent.headers["location"].rsplit("/", 1)[1]).thread.join(timeout=60)
+    (run,) = list_runs(newcomer.data_dir / "judge-runs")
+    assert run.about["via"] == "claude-code" and run.about["collection_id"] is None
+    assert run.about["candidate"] == "claude-code-sonnet-5.5" and len(own.entries()) == 2
+    # The list of the project's sessions has the run, and each session it read leads to it.
+    page = _text(client.get(f"{address}/sessions"))
+    assert "<h2 id=runs>The judge's calls so far</h2>" in page
+    assert page.count(f'<a href="/runs/{run.name}">Judge\'s calls</a>') == 2
+    assert "Uploaded sessions 1, 2" in page
+    # And the judge's own pages are pages of the project: its map is a step away from them.
+    for judged in (f"/runs/{run.name}", f"/runs/{run.name}/sessions/1"):
+        page = _text(client.get(judged))
+        assert _tabs(page) == ["Oversight map", "Review queue", "Code reader", "Sessions 3"], judged
+        assert f'<a href="{address}">Oversight map</a>' in page
+        assert 'href="/" aria-current=page>Projects</a>' in page
+    said = _text(client.get(f"/runs/{run.name}"))
+    assert "The judge's calls on 2 sessions of seedbank: what the person did at each turn" in said
+    results = _text(client.get("/results"))
+    assert f'href="/runs/{run.name}"' in results and "<h1>Results</h1>" in results
+    # A run that also read a session of no project is no one project's page.
+    assert _upload(client, LOG).json()["what"].startswith("Uploaded session 3")
+    mixed = _post(
         client,
         "/runs",
         judge="claude-code-haiku-5.5/v0",
-        own=["1", "2"],
+        own=["1", "3"],
         episodes="own",
         collection="",
         mine="on",
     )
-    assert sent.status_code == 303, _text(sent)
-    jobs.of(sent.headers["location"].rsplit("/", 1)[1]).thread.join(timeout=60)
-    (run,) = list_runs(newcomer.data_dir / "judge-runs")
-    assert run.about["via"] == "claude-code" and run.about["collection_id"] is None
-    # The project's page has the run, and each session leads to it.
-    page = _text(client.get(address))
-    assert "<h2 id=runs>Judge runs on these sessions</h2>" in page
-    assert page.count(f'<a class=note href="/runs/{run.name}">judged ') == 2
-    assert "Uploaded sessions 1, 2" in page
-    results = _text(client.get("/results"))
-    assert f'href="/runs/{run.name}"' in results and "<h1>Results</h1>" in results
-    home = _text(client.get("/"))
-    assert "<h2>Latest results</h2>" in home and f'href="/runs/{run.name}"' in home
+    assert mixed.status_code == 303, _text(mixed)
+    jobs.of(mixed.headers["location"].rsplit("/", 1)[1]).thread.join(timeout=60)
+    page = _text(client.get(mixed.headers["location"]))
+    assert "<div class=projbar>" not in page and "<h2>Progress</h2>" in page
+    assert "<h2 id=score>Score against the raters</h2>" in page
 
-    # Nothing ticked, or more than a page takes at a time: said on the project's page.
+    # Nothing ticked, or more than a page takes at a time: said on the list of sessions.
     none = _post(client, f"{address}/judge")
     assert none.status_code == 409 and "tick at least one session" in _text(none)
-    many = [f"{LEDGER}/{n:08x}-aaaa-4bbb-8ccc-000000000000.jsonl" for n in range(MOST_FILES + 1)]
+    folder = oldest.split("/")[0]
+    many = [f"{folder}/{n:08x}-aaaa-4bbb-8ccc-000000000000.jsonl" for n in range(MOST_FILES + 1)]
     over = _post(client, f"{address}/judge", log=many)
     assert over.status_code == 409 and f"at most {MOST_FILES} sessions at a time" in _text(over)
     # One of the ticked that can't be read is named, and the rest can go on.
-    (projects.root / LEDGER / f"{IDS_HERE[3]}.jsonl").write_bytes(b'{"not": "a log"}\n')
-    mixed = _post(client, f"{address}/judge", log=[keys[0], f"{LEDGER}/{IDS_HERE[3]}.jsonl"])
+    (machine.root / newest).write_bytes(b'{"not": "a log"}\n')
+    mixed = _post(client, f"{address}/judge", log=[tree, newest])
     page = _text(mixed)
     assert (
         mixed.status_code == 200 and "1 of the 2 ticked sessions can be given to a judge." in page
@@ -371,11 +499,15 @@ def test_ticked_sessions_go_to_a_judge_through_claude_code(newcomer, projects, c
     assert f'<a class=go href="{COST.format("own=1")}">Go on with the rest</a>' in page
 
 
-def test_without_claude_code_the_ticked_sessions_go_to_the_form(newcomer, projects):
-    client, _, _ = _front(newcomer, local=projects, claude_code=False)
-    asked = _post(client, f"/projects/{LEDGER}/judge", log=f"{LEDGER}/{IDS_HERE[0]}.jsonl")
+def test_without_claude_code_the_ticked_sessions_go_to_the_form(newcomer, machine):
+    client, _, _ = _front(newcomer, local=machine.logs, claude_code=False)
+    seedbank = machine.logs.groups()[0]
+    key = machine.logs.sessions(seedbank)[0].key
+    asked = _post(client, f"/projects/{seedbank.key}/judge", log=key)
     assert asked.status_code == 303 and asked.headers["location"] == "/new?from=list&own=1"
     assert 'href="/projects">Add a session</a>' in _text(client.get("/new"))
+    # Without it the judge's calls can't be asked for along with a map, and no box offers them.
+    assert "name=calls" not in _text(client.get(f"/projects/{seedbank.key}"))
 
 
 # The sessions brought in, and outside data
@@ -393,7 +525,7 @@ def test_the_sessions_brought_in_have_a_page_of_their_own(newcomer, claude):
     assert "<details><summary>For a judge reached through Docent</summary>" in page
     assert "<input type=checkbox name=send hidden>" in page
     assert "Find a session on this machine" not in page and "SWE-chat" not in page
-    assert _bar(page) == ["Outside data", "Results"]
+    assert _bar(page) == ["Projects", "Outside data"]
     # The list's button goes to what a run through Claude Code would send and cost.
     run = _post(client, "/sessions/own", do="run", own="1")
     assert run.status_code == 303 and run.headers["location"] == COST.format("own=1")
@@ -480,7 +612,7 @@ def test_a_releases_projects_are_listed_and_one_shows_all_its_sessions(newcomer,
     assert f"{seedbank}<td class=num>3</td><td class=num>2</td>" in page  # one is Codex's
     assert f'<a href="/outside/swe-chat/3">{KILN}</a></td><td class=num>2</td>' in page
     assert "<td>Sep 2026</td>" in page and "the study names no repository" in page
-    assert _no_id(page) and _bar(page)[-2:] == ["Outside data", "Results"]
+    assert _no_id(page) and _bar(page) == ["Projects", "Outside data"]
     narrowed = _text(client.get("/outside/swe-chat?q=kiln log"))
     assert KILN in narrowed and SEEDBANK not in narrowed
     assert "No project of the release goes by that name." in _text(
@@ -768,59 +900,63 @@ def test_the_sample_project_is_written_once_and_the_same_everywhere(newcomer, tm
 
 
 @needs_git
-def test_the_demo_opens_with_a_map_already_made_and_nothing_set_up(newcomer, tmp_path, claude):
+def test_the_demo_opens_on_a_map_already_made_with_nothing_set_up(newcomer, tmp_path, claude):
     maps = _maps(newcomer, tmp_path)
     client, _, own = _front(newcomer, sample=True, maps=maps)
+    sample = Sample(newcomer)
+    files = f"/maps/{FINISHED}/files/{KEY_OF_THE_MAPS}"
 
     page = _text(client.get("/demo"))
 
-    assert "<title>Demo: tidebot</title>" in page
-    assert "<h1>tidebot <span class=tag>Sample project</span></h1>" in page
-    assert "A made-up project: a small tool that reads a harbour's tide gauge" in page
-    assert "2 sessions with a coding agent. All of it is made up." in page
-    assert _bar(page) == ["Demo", "Outside data", "Results"] and 'href="/demo" aria-current' in page
-    # Its map came with the pages, and the page says how its answers were made.
-    assert f'<a class=go href="/maps/{FINISHED}/scorecard">Open the scorecard</a>' in page
-    assert Sample(newcomer).map_note in page
-    assert "<button class=plain>Make it yourself</button>" in page
-    assert "<input type=hidden name=sample value=1>" in page
-    assert 'name=repo value=""' in page  # the form says it is the sample's, and no folder
-    # Its sessions are listed as a project's are.
-    assert page.count("<button class=link name=read") == 2 and "Now alerts: when" in page
-    assert '<form method=post action="/demo/judge">' in page
-
-    # The map's pages are the prototype's, with the map that ships, and say what it is.
-    frame = _text(client.get(f"/maps/{FINISHED}/scorecard"))
-    assert "<span class=tag" in frame
-    assert f"Sample project: {Sample(newcomer).map_by}</span>" in frame
-    assert 'href="/demo" aria-current=page' in frame
-    files = f"/maps/{FINISHED}/files/{KEY_OF_THE_MAPS}"
+    # The sample is a project like any other, and its map came with the pages: what opens is
+    # the scorecard itself, as the prototype wrote it, in a frame that is boxed in.
+    assert "<title>tidebot: Oversight map</title>" in page
+    assert "<b>tidebot</b><span class=tag>Sample project</span>" in page
+    assert _tabs(page) == ["Oversight map", "Review queue", "Code reader", "Sessions 2"]
+    assert f'<iframe class=map sandbox="allow-scripts" src="{files}/scorecard.html"' in page
+    assert _bar(page) == ["Projects", "Outside data"] and 'href="/" aria-current=page' in page
+    # The line over it says whose answers it holds, and the whole of it for whoever points.
+    assert f"Came with the pages: {sample.map_by}</span>" in page
+    assert f'title="{sample.map_note}"' in page
+    assert f'<a href="/maps/{FINISHED}">About this map</a>' in page
+    # Making one's own is a step away, folded under a button.
+    assert "<details class=again><summary>Analyze again</summary>" in page
+    assert '<form class=analyze method=post action="/demo/analyze">' in page
+    for tab in ("queue", "reader"):
+        other = _text(client.get(f"/demo/{tab}"))
+        assert f'src="{files}/{tab}.html"' in other and f'href="/demo/{tab}" aria-current' in other
     assert client.get(f"{files}/data.js").content == (DATA / MAP).read_bytes()
     assert (
         client.get(f"{files}/scorecard.html").content
         == (SCRIPT.parent / "pages" / "scorecard.html").read_bytes()
     )
     about = _text(client.get(f"/maps/{FINISHED}"))
-    assert Sample(newcomer).map_note in about
-    assert "Of the sample project these pages come with." in about
+    assert sample.map_note in about and "Of the sample project these pages come with." in about
+    assert '<p class=crumb><a href="/demo">tidebot</a> › About its map</p>' in about
     assert "Make it again" not in about  # the one that came isn't made again: one's own is
     # It isn't among what was made on this machine.
     assert "No map has been made on this machine yet." in _text(client.get("/results"))
-    assert "Latest results" not in _text(client.get("/"))
     assert FINISHED not in _text(client.get("/maps"))  # nor on the form for a map of one's own
+    # The first page has it as a project, with its map.
+    home = _text(client.get("/"))
+    assert '<a href="/demo">tidebot</a> <span class=tag>Sample project</span>' in home
+    assert "A small made-up project to try the pages on" in home and ">Made</span>" in home
 
-    # A session of the sample is read like any other, and leads back to the demo.
+    # Its sessions are listed as a project's are, read like any other, and lead back to it.
+    page = _text(client.get("/demo/sessions"))
+    assert page.count("<button class=link name=read") == 2 and "Now alerts: when" in page
+    assert '<form method=post action="/demo/judge">' in page
     opened = _post(client, "/demo/read", read=f"{maps.settings.data_dir.name}/x")
     assert opened.status_code == 409  # only by the key the page gave
     key = page.split('name=read value="')[1].split('"')[0]
     opened = _post(client, "/demo/read", read=key)
     assert opened.headers["location"] == "/sessions/own/1"
     read = _text(client.get("/sessions/own/1"))
-    assert '<a href="/demo#sessions">Back to the demo</a>' in read
-    assert "A session of tidebot." in read and 'href="/demo" aria-current=page' in read
+    assert '<a href="/demo/sessions">Back to the sessions</a>' in read
+    assert "A session of tidebot." in read and '<a href="/demo">Oversight map</a>' in read
     assert own.entry(1).detail["sample"] is True
     # And given to a judge like any other.
-    asked = _post(client, "/demo/judge", log=key)
+    asked = _post(client, "/demo/judge", log=key, first="1")
     assert asked.headers["location"] == COST.format("own=1")
     # Nothing was written to the machine's own Claude Code folder.
     assert not (tmp_path / "home" / ".claude").exists()
@@ -842,7 +978,7 @@ def test_the_map_that_ships_is_a_map_of_the_sample_as_the_prototype_makes_one(
     client.get("/demo")
     sample = Sample(newcomer)
 
-    # What it would read: the sample, wherever a form says it is.
+    # What it would read, for whoever asks first: the sample, wherever a form says it is.
     looked = _post(client, "/maps/check", sample="1", repo="/etc", name="passwd", ref="x")
     page = _text(looked)
     assert looked.status_code == 200, page
@@ -850,11 +986,12 @@ def test_the_map_that_ships_is_a_map_of_the_sample_as_the_prototype_makes_one(
     assert "The snapshot: main (25b4882 2026-03-04), with 6 code files." in page
     assert f"2 sessions in {sample.projects}" in page and "/etc" not in page
     assert "No pull requests are read" in page and "Codex threads are left out." in page
-    assert '<a class=plain href="/demo#map">Not now</a>' in page
+    assert '<a class=plain href="/demo">Not now</a>' in page
     assert "<input type=hidden name=sample value=1>" in page
-    started = _post(client, "/maps", sample="1", model="haiku", mine="on")
-    assert started.status_code == 303, _text(started)
-    slug = started.headers["location"].rsplit("/", 1)[1]
+    # The demo's own button makes it, and the page it leads back to shows it being made.
+    started = _post(client, "/demo/analyze", model="haiku")
+    assert started.status_code == 303 and started.headers["location"] == "/demo", _text(started)
+    (slug,) = [made.slug for made in maps.listed() if made.slug != FINISHED]
     assert _ended(maps, slug, seconds=120) == MADE, maps.said(slug)[-12:]
 
     made = maps.made(slug)
@@ -886,21 +1023,24 @@ def test_the_map_that_ships_is_a_map_of_the_sample_as_the_prototype_makes_one(
     assert not _same_bones(js(project, {**found["META"], "inspected": 9}), written)
     other = [{**project["files"][0], "src": []}, *project["files"][1:]]
     assert not _same_bones(js({**project, "files": other}, found["META"]), written)
-    # The demo now opens the map that was made here, and still has the one that came.
+    # The demo now opens the map that was made here, and the one that came is a step away.
     page = _text(client.get("/demo"))
-    assert f'<a class=go href="/maps/{slug}/scorecard">Open the scorecard</a>' in page
-    assert f"The map that came with the pages ({sample.map_by}):" in page
-    assert f'<a href="/maps/{FINISHED}/queue">review queue</a>' in page
-    assert "<button class=plain>Make it again</button>" in page
+    assert f'src="/maps/{slug}/files/{KEY_OF_THE_MAPS}/scorecard.html"' in page
+    assert "<span class=by>Haiku · " in page and " · 2 sessions</span>" in page
+    assert f'<a href="/demo?map={FINISHED}">The one that came with the pages</a>' in page
+    came = _text(client.get(f"/demo?map={FINISHED}"))
+    assert f'src="/maps/{FINISHED}/files/{KEY_OF_THE_MAPS}/scorecard.html"' in came
+    assert f'<a href="/demo?map={slug}">Haiku\'s</a>' in came
     about = _text(client.get(f"/maps/{slug}"))
     assert "Of the sample project these pages come with." in about and str(sample.repo) not in about
-    assert "<input type=hidden name=sample value=1>" in about
+    assert '<a href="/demo">tidebot</a> › About its map' in about
     results = _text(client.get("/results"))
     assert f'href="/maps/{slug}">tidebot</a> <span class=tag>Sample project</span>' in results
     assert str(sample.folder) not in results
-    # A start that is refused comes back to the demo's page, not to a form with its folder.
+    # A start from the careful way that is refused comes back to the demo's page, not to a
+    # form with its folder.
     refused = _post(client, "/maps", sample="1")
-    assert refused.status_code == 409 and "<title>Demo: tidebot</title>" in _text(refused)
+    assert refused.status_code == 409 and "<title>tidebot: Oversight map</title>" in _text(refused)
     assert "Nothing was started. Tick that these sessions are yours to send" in _text(refused)
 
 
@@ -916,12 +1056,13 @@ def test_the_pages_say_who_answered_in_the_map_that_ships(newcomer, tmp_path, mo
     page = _text(client.get("/demo"))
     frame = _text(client.get(f"/maps/{FINISHED}/scorecard"))
 
-    # A model answered: its name and the day are on the page that opens the map, and on
-    # the map's own pages. Nothing says a rule did.
+    # A model answered: its name is on the line over the map, with the day for whoever
+    # points at it, and on the map's own pages. Nothing says a rule did.
     told = (
-        "The judge's answers in it are Claude Haiku 5.5's, asked through Claude Code on"
-        " Dec 16, 2026."
+        "The judge's answers in it are Claude Haiku 5.5's, asked through Claude Code"
+        " on Dec 16, 2026."
     )
+    assert "Came with the pages: answers by Claude Haiku 5.5</span>" in page
     assert told in page and "a model doesn't answer the same way twice" in page
     assert "Sample project: answers by Claude Haiku 5.5</span>" in frame
     assert "by rule" not in page and "by rule" not in frame
@@ -966,63 +1107,194 @@ def test_a_map_is_put_on_the_shelf_with_the_prototypes_own_pages(newcomer, tmp_p
 # A project's map, from its own page
 
 
-@needs_git
-def test_a_projects_map_is_made_from_its_page_with_nothing_to_fill_in(newcomer, tmp_path, claude):
+def _a_project(tmp_path, settings, **plan):
+    """A made-up project with a real checkout (test_judge_maps.py), a working tree added to
+    it, and sessions that ran in each. Another project's folder has its name in it."""
     from test_judge_maps import Project
 
-    project = Project(tmp_path, newcomer)
-    folder = "-" + str(project.repo).strip("/").replace("/", "-")
-    session = "dddddddd-1111-4222-8333-444444444444"
-    (project.projects / folder).mkdir()
-    log = _log_of(str(project.repo), "Make the bot answer faster", session)
-    (project.projects / folder / f"{session}.jsonl").write_bytes(log)
+    project = Project(tmp_path, settings, **plan)
+    tree = project.home / "trees" / "tidebot-faster"
+    tree.parent.mkdir()
+    _git(project.repo, "worktree", "add", "-q", "-b", "faster", str(tree))
+    for number, ran in enumerate((project.repo, tree), 1):
+        folder = project.projects / ("-" + str(ran).strip("/").replace("/", "-"))
+        folder.mkdir()
+        session = f"{number}ddddddd-1111-4222-8333-444444444444"
+        log = _log_of(str(ran), "Make the bot answer faster", session)
+        (folder / f"{session}.jsonl").write_bytes(log)
+        os.utime(folder / f"{session}.jsonl", (number * 1_000, number * 1_000))
+    return project
+
+
+@needs_git
+def test_a_projects_map_is_made_with_one_press_from_its_page(newcomer, tmp_path, claude):
+    project = _a_project(tmp_path, newcomer)
     maps = project.maps()
     local = LocalLogs(project.projects, project.home)
-    client, _, _ = _front(newcomer, local=local, maps=maps)
+    client, _, _ = _front(newcomer, local=local, maps=maps, sample=False)
+    tidebot, scratch = local.groups()
+    address = f"/projects/{tidebot.key}"
+    # The checkout, its working tree, and a folder that is gone and was named for it. The
+    # folders of the test's other projects ran elsewhere: they are scratch.
+    assert (tidebot.name, tidebot.trees, tidebot.count) == ("tidebot", 3, 3)
+    assert [member.folder for member in scratch.members] == ["-work-garden", "-work-Tidebot-tools"]
 
-    page = _text(client.get(f"/projects/{folder}"))
+    started = _post(client, f"{address}/analyze", model="haiku")
 
-    # The page knows where the project is, and asks for nothing but a click.
-    assert "<button class=go>Make the map</button>" in page
-    assert f'name=repo value="{project.repo}"' in page and 'name=ref value="usual"' in page
-    assert f'<input type=hidden name=from value="{folder}">' in page
-    form = {"repo": str(project.repo), "name": "", "ref": "usual", "model": "haiku", "from": folder}
-    looked = _post(client, "/maps/check", **form)
-    check = _text(looked)
-    assert looked.status_code == 200, check
-    # The snapshot is the main branch as the checkout has it: it has no remote's.
-    assert "The snapshot: main (" in check and 'name=ref value="main"' in check
-    assert f'<a class=plain href="/projects/{folder}#map">Not now</a>' in check
-    assert 'href="/projects" aria-current=page' in check
-    started = _post(client, "/maps", repo=str(project.repo), ref="main", model="haiku", mine="on")
-    slug = started.headers["location"].rsplit("/", 1)[1]
+    # One press: nothing to fill in, and no page in between. It comes back to the project.
+    assert started.status_code == 303 and started.headers["location"] == address, _text(started)
+    slug = project.slug
     assert _ended(maps, slug) == MADE
-    page = _text(client.get(f"/projects/{folder}"))
-    assert f'<a class=go href="/maps/{slug}/scorecard">Open the scorecard</a>' in page
-    assert "<button class=plain>Make it again</button>" in page
+    # The map read this project's sessions and no others: the folders that are its own, linked
+    # for the prototype's one pattern. A folder with its name that is another's is left out,
+    # where the prototype's own rule would have read it.
+    asked = project.asked["args"]
+    links = maps.folder / slug / "sessions"
+    assert asked["sessions"] == f"{links}/*/[0-9a-f]*-*.jsonl"
+    assert (asked["repo"], asked["name"], asked["ref"]) == (str(project.repo), "tidebot", "main")
+    linked = {link.name[4:]: Path(os.readlink(link)) for link in links.iterdir()}
+    assert set(linked) == set(tidebot.folders) and "-work-Tidebot-tools" not in linked
+    assert all(linked[folder] == project.projects / folder for folder in linked)
+    made = maps.made(slug)
+    assert (made.local, made.logs, made.ready) == (tidebot.key, 3, True)
 
-    # With the remote's main branch in the checkout, that is the snapshot.
-    _git(project.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-    assert maps.usual_ref(str(project.repo)) == "origin/main"
-    assert maps.usual_ref(str(tmp_path)) == DEFAULT_REF  # not a checkout: the form's own
-    # What keeps a map from being made is said on the check's page, with the way to the form.
+    # The project's page is now its map: the scorecard as the prototype wrote it, in a frame,
+    # with a line that says whose answers it holds.
+    page = _text(client.get(address))
+    files = f"/maps/{slug}/files/{KEY_OF_THE_MAPS}"
+    assert f'<iframe class=map sandbox="allow-scripts" src="{files}/scorecard.html"' in page
+    assert "<span class=by>Haiku · " in page and " · 3 sessions</span>" in page
+    assert f'<a href="/maps/{slug}">About this map</a>' in page
+    assert "<details class=again><summary>Analyze again</summary>" in page
+    assert f'src="{files}/queue.html"' in _text(client.get(f"{address}/queue"))
+    assert f'src="{files}/reader.html"' in _text(client.get(f"{address}/reader"))
+    assert ">Made</span>" in _text(client.get("/"))
+    # The page about the map leads back, and its project's page is where it is made again.
+    about = _text(client.get(f"/maps/{slug}"))
+    assert f'<p class=crumb><a href="{address}">tidebot</a> › About its map</p>' in about
+    assert "Analyze it again from the project's page</a>" in about
+    assert "Check what it would read now" not in about
+    # Whoever wants to see first what it would read can: the check reads the same folders.
+    looked = _post(client, "/maps/check", local=tidebot.key, model="haiku", ref="usual")
+    check = _text(looked)
+    assert looked.status_code == 200 and "From this project's folders: " in check
+    assert "3 sessions in" in check and f'name=local value="{tidebot.key}"' in check
+    assert f'<a class=plain href="{address}">Not now</a>' in check
+    # A session written since is said on the line over the map.
+    newest = project.projects / tidebot.folders[0]
+    later = time.time() + 60
+    os.utime(next(newest.glob("*.jsonl")), (later, later))
+    assert "Worked in since: analyze again to bring it up to date." in _text(client.get(address))
+
+    # While one is being made, the page says how it stands and has the way to stop it.
+    project.plan(sleep=60)
+    again = _post(client, f"{address}/analyze", model="haiku")
+    assert again.status_code == 303
+    page = _text(client.get(address))
+    assert "<h1>Analyzing tidebot</h1>" in page and f'data-status="/maps/{slug}/status"' in page
+    assert f'<form method=post action="{address}/stop">' in page
+    assert "Open the map from last time</a>" in page
+    assert f'is being analyzed: <a href="{address}">watch it</a>' in _text(client.get("/"))
+    busy = _post(client, f"{address}/analyze", model="haiku")
+    assert busy.status_code == 409 and "Nothing was started. A map is being made" in _text(busy)
+    # Nor is a judge asked meanwhile: the two go through the same login.
+    key = local.sessions(tidebot)[0].key
+    refused = _post(client, f"{address}/judge", log=key, model="haiku")
+    assert refused.status_code == 409 and "<title>tidebot: Sessions</title>" in _text(refused)
+    assert "Nothing was sent: An oversight map is being made" in _text(refused)
+    stopped = _post(client, f"{address}/stop")
+    assert stopped.status_code == 303 and stopped.headers["location"] == address
+    assert _ended(maps, slug) == STOPPED
+    # The map from before is still what opens, and its line says it is from before.
+    page = _text(client.get(address))
+    assert "<iframe class=map" in page and "From the last time it was made in full." in page
+
+    # What keeps a map from being made is said on the project's own page, with the form.
     (project.repo / "src" / "calc.py").unlink()
     (project.repo / "run.sh").unlink()
     _git(project.repo, "commit", "-q", "-am", "no code")
-    _git(project.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-    looked = _post(client, "/maps/check", **form)
-    check = _text(looked)
-    assert looked.status_code == 409 and "has no file of the kinds the map reads" in check
-    assert f'<a class=go href="/projects/{folder}#map">Back to the project</a>' in check
-    assert "Fill in the form instead</a>" in check
+    refused = _post(client, f"{address}/analyze", model="haiku")
+    page = _text(refused)
+    assert refused.status_code == 409 and "<title>tidebot: Oversight map</title>" in page
+    assert "Nothing was started. The snapshot main has no file of the kinds the map reads" in page
+    assert "<button class=go>Analyze again</button>" in page
+    assert "Open the map it has</a>" in page
+    refused = _post(client, f"{address}/analyze", model="no-such-model")
+    assert refused.status_code == 409 and "That judge isn't one the map can ask." in _text(refused)
+    # A stale form starts nothing.
+    assert client.post(f"{address}/analyze", data={"model": "haiku"}).status_code == 403
 
-    # A project whose folder isn't a checkout, or isn't there, says so on its own page.
-    assert maps.checkout(str(project.home)).endswith("which it reads from git.")
-    (project.projects / "-gone").mkdir()
-    gone = _log_of(str(project.home / "gone"), "Sort the shed", session)
-    (project.projects / "-gone" / f"{session}.jsonl").write_bytes(gone)
-    page = _text(client.get("/projects/-gone"))
-    assert "There is no folder ~/gone on this machine." in page and "Make the map" not in page
+
+@needs_git
+def test_the_judges_calls_follow_the_map_when_they_are_asked_for(newcomer, tmp_path, claude):
+    project = _a_project(tmp_path, newcomer)
+    maps = project.maps()
+    local = LocalLogs(project.projects, project.home)
+    client, jobs, own = _front(newcomer, local=local, maps=maps, sample=False)
+    tidebot = local.groups()[0]
+    address = f"/projects/{tidebot.key}"
+
+    def run_of() -> runs.Run | None:
+        """The run that followed the map, once it has ended."""
+        for _ in range(600):
+            found = list_runs(newcomer.data_dir / "judge-runs")
+            if found and jobs.of(found[0].name) is not None:
+                jobs.of(found[0].name).thread.join(timeout=60)
+                return list_runs(newcomer.data_dir / "judge-runs")[0]
+            time.sleep(0.05)
+        return None
+
+    # Left as it is, the box asks for nothing more than the map.
+    assert _post(client, f"{address}/analyze", model="haiku").status_code == 303
+    assert _ended(maps, project.slug) == MADE
+    time.sleep(0.3)
+    assert not list_runs(newcomer.data_dir / "judge-runs") and not own.entries()
+
+    # Ticked, the project's sessions go to the judge that asks the same model, once the map
+    # is made: the two aren't asked at the same time.
+    project.plan(sleep=1)
+    started = _post(client, f"{address}/analyze", model="haiku", calls="on")
+    assert started.status_code == 303
+    page = _text(client.get(address))
+    assert "The judge's calls start when the map is done." in page
+    assert not list_runs(newcomer.data_dir / "judge-runs")
+    assert _ended(maps, project.slug) == MADE
+    run = run_of()
+    assert run is not None and run.about["candidate"] == "claude-code-haiku-5.5"
+    assert run.about["via"] == "claude-code" and len(run.session_ids) == 3
+    assert [entry.detail["local"] for entry in own.entries()] == [tidebot.key] * 3
+    page = _text(client.get(address))
+    assert "<iframe class=map" in page  # the map is what the page shows, with a line about it
+    assert "<span class=says>The judge's calls on its 3 sessions are under Sessions.</span>" in page
+    sessions = _text(client.get(f"{address}/sessions"))
+    assert sessions.count(f'<a href="/runs/{run.name}">Judge\'s calls</a>') == 3
+
+    # The other way round: while a judge is reading, no map is started.
+    claude.plan(**{"else": {"sleep": 0.5}})
+    project.plan()
+    time.sleep(1.1)  # a run's folder is named to the second: this one is another run
+    sent = _post(client, f"{address}/judge", log=local.sessions(tidebot)[0].key, model="haiku")
+    assert sent.status_code == 303, _text(sent)
+    busy = _post(client, f"{address}/analyze", model="haiku")
+    assert busy.status_code == 409
+    assert "Nothing was started. A judge is reading sessions now" in _text(busy)
+    jobs.of(sent.headers["location"].rsplit("/", 1)[1]).thread.join(timeout=60)
+    claude.plan()
+
+    # A map that doesn't finish is followed by nothing, and the page says so.
+    project.plan(fails="boom")
+    (project.repo / "src" / "more.py").write_text("x = 1\n")
+    _git(project.repo, "add", "-A")
+    _git(project.repo, "commit", "-q", "-m", "more")
+    assert _post(client, f"{address}/analyze", model="haiku", calls="on").status_code == 303
+    _ended(maps, project.slug)
+    for _ in range(100):
+        page = _text(client.get(address))
+        if "weren't started" in page:
+            break
+        time.sleep(0.05)
+    assert "The judge's calls weren't started: the map didn't finish." in page
+    assert len(list_runs(newcomer.data_dir / "judge-runs")) == 2
 
 
 # This machine's logs, by project

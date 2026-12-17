@@ -214,8 +214,8 @@ class Place:
         self.claude_code = claude_code  # whether a judge is reached through Claude Code here
         self.maps = maps  # where the oversight map is made and kept; None: not here
         self.sample = sample  # the sample project the pages come with; None: not here
-        # Whether the pages open on the ways to start (front.py): on your own machine they
-        # do. An app that hosts them for the study leaves it off, and has the runs first.
+        # Whether the pages open on the list of projects (front.py): on your own machine
+        # they do. An app that hosts them for the study leaves it off, and has the runs first.
         self.front = front
         # Held while a run or a map is let in. Whether the other is going is looked at and
         # the start is made as one step, so two forms sent at once can't both get through.

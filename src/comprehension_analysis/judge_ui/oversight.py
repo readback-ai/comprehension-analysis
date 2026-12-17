@@ -59,7 +59,7 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -67,10 +67,13 @@ from pathlib import Path
 from comprehension_analysis import judge_claude_code
 from comprehension_analysis.config import Settings
 from comprehension_analysis.judge_claude_code import Login
+from comprehension_analysis.judge_ui.local import FOLDER_NAME
 
 FOLDER = "oversight-maps"  # in the data folder
 RECORD = "judge-pages.json"  # what the pages keep of a map, in the map's own folder
 SAID = "judge-pages.log"  # what the prototype printed, each time the pages ran it
+LINKS = "sessions"  # in a map's folder: links to the folders whose sessions it reads
+A_LOG = "[0-9a-f]*-*.jsonl"  # a session's log, as the prototype's own pattern has it
 SCRIPT = Path(__file__).resolve().parents[3] / "explore" / "project_map.py"
 CHILD = "comprehension_analysis.judge_ui.oversight_child"
 PARENT = "JUDGE_PAGES_PID"  # tells the program which process to stop with
@@ -174,6 +177,12 @@ class Wanted:
     # The projects folder the sessions are in; empty: this machine's own. Only the sample
     # project has another (sample.py), and no form gives one: the pages do.
     sessions: str = ""
+    # The folders of the projects folder whose sessions are read, where the pages know which
+    # they are (local.py puts a repository's together): those and no others. Empty: every
+    # folder whose name holds the project's, which is the prototype's own rule. No form
+    # gives these either.
+    folders: tuple[str, ...] = ()
+    local: str = ""  # the project's key among the pages, kept with the map
 
 
 @dataclass(frozen=True)
@@ -209,6 +218,7 @@ class Made:
     why: str = ""  # why it stopped, where it did
     sample: bool = False  # whether it is of the sample project the pages come with
     note: str = ""  # what a page that opens it says first, where there is something to say
+    local: str = ""  # the key of the project it was made of from that project's page
 
 
 @dataclass(frozen=True)
@@ -279,6 +289,8 @@ class MapJob:
     failed_first: int = 0  # of them, the ones the other answers are made from (FIRST)
     turn_calls: tuple[int, int] | None = None  # how many it had to make for the turns, of all
     process: subprocess.Popen | None = None
+    # What is done once the map has ended and its record is written, whoever asked for it.
+    then: Callable[[MapJob], None] | None = None
     closed: bool = False  # whether the program has ended and its record is written
     # Held while what the program said, or what its answers cost, is added to or read: the
     # threads that follow the program add, and a page reads.
@@ -573,6 +585,7 @@ class Maps:
             why=why,
             sample=bool(record.get("sample")),
             note=str(record.get("note") or ""),
+            local=str(record.get("local") or ""),
         )
 
     def shelve(self, slug: str, data: Path, record: Mapping) -> bool:
@@ -666,7 +679,40 @@ class Maps:
         for the path its session ran in, with a dash for what isn't a letter or a digit.
         `projects` is the projects folder, where it isn't this machine's own."""
         held = "".join(f"[{c}{c.upper()}]" if c.isalpha() else c for c in key_of(name))
-        return f"{glob.escape(str(projects or self.projects))}/*{held}*/[0-9a-f]*-*.jsonl"
+        return f"{glob.escape(str(projects or self.projects))}/*{held}*/{A_LOG}"
+
+    def _logs(self, wanted: Wanted, name: str) -> tuple[str, list[str]]:
+        """The session logs a map of `wanted` reads, and the pattern that takes them in:
+        the logs of the folders it names, or of every folder whose name holds the
+        project's. With folders named there is no pattern yet: `start` links them."""
+        if not wanted.folders:
+            pattern = self.pattern(name, wanted.sessions)
+            return pattern, sorted(glob.glob(pattern))
+        root = Path(wanted.sessions or self.projects)
+        logs = []
+        for folder in wanted.folders:
+            if FOLDER_NAME.match(folder):
+                logs += glob.glob(f"{glob.escape(str(root / folder))}/{A_LOG}")
+        return "", sorted(logs)
+
+    def _link(self, folder: Path, wanted: Wanted) -> str:
+        """Link the folders a map reads into the map's own folder, and return the pattern
+        that takes in their logs and no others. The prototype is given one pattern, and the
+        folders of a project have no name in common."""
+        links = folder / LINKS
+        root = Path(wanted.sessions or self.projects)
+        try:
+            links.mkdir(exist_ok=True)
+            for entry in list(links.iterdir()):  # the last time's
+                if not entry.is_symlink():
+                    raise MapError(f"{self.short(entry)} isn't a link the pages made")
+                entry.unlink()
+            for place, name in enumerate(wanted.folders, 1):
+                if FOLDER_NAME.match(name):
+                    (links / f"{place:03d}-{name}"[:200]).symlink_to(root / name, True)
+        except OSError as error:
+            raise MapError(f"the project's sessions couldn't be linked: {error}") from error
+        return f"{glob.escape(str(links))}/*/{A_LOG}"
 
     def look(self, wanted: Wanted, login: Login | None) -> Look:
         """Check what a map of `wanted` would read. Commands are asked what is here (git,
@@ -707,9 +753,11 @@ class Maps:
         project = self._identity(git, wanted.ref, repo, remote) if commit else ""
         slug = self._slug(name, wanted.model, project, repo)
         found = replace(found, project=project, slug=slug)
-        pattern = self.pattern(name, wanted.sessions)
-        folders = self._folders(pattern)
-        if not folders:
+        pattern, logs = self._logs(wanted, name)
+        folders = self._folders(logs)
+        if not folders and wanted.folders:
+            problems.append("This project has no Claude Code session on this machine any more.")
+        elif not folders:
             problems.append(
                 f"No Claude Code session of a project called {name} is on this machine:"
                 f" {self.short(wanted.sessions or self.projects)} has no folder whose name"
@@ -730,7 +778,7 @@ class Maps:
         with contextlib.suppress(MapError):
             found = replace(found, made=self.made(slug))
         if commit:
-            made_from = self._made_from(git, wanted.ref, pattern, name, codex=not no_codex)
+            made_from = self._made_from(git, wanted.ref, logs, name, codex=not no_codex)
             kept = _answers(self.folder / slug)
             answers = len(kept)
             changed = self._changed(self.folder / slug, made_from) if answers else ()
@@ -847,15 +895,15 @@ class Maps:
         return slug_of(name, model, mark_of(name, project))
 
     def _made_from(
-        self, git: list[str], ref: str, pattern: str, name: str, codex: bool
+        self, git: list[str], ref: str, logs: Sequence[str], name: str, codex: bool
     ) -> dict[str, str]:
         """What a map's answers are made from, each as a fingerprint (MADE_FROM): the session
-        logs the pattern takes in, the project's Codex threads where they are read, the
-        snapshot's commit, and the prototype's own files with its codebook."""
+        logs it reads, the project's Codex threads where they are read, the snapshot's
+        commit, and the prototype's own files with its codebook."""
         commit = self._run([*git, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"])[1]
         rules = [*self.script.parent.glob("*.py"), self.script.parent.parent / CODEBOOK]
         return {
-            "sessions": fingerprint(Path(path) for path in glob.glob(pattern)),
+            "sessions": fingerprint(Path(path) for path in logs),
             "codex": fingerprint(self._codex_threads(name)) if codex else "",
             "snapshot": commit.strip(),
             "rules": fingerprint(path for path in rules if path.is_file()),
@@ -917,10 +965,10 @@ class Maps:
         first = record.get("failed_first")
         return bool(first if isinstance(first, int) else record.get("failed"))
 
-    def _folders(self, pattern: str) -> list[Folder]:
-        """The folders whose logs the pattern takes in, with how many and how large."""
+    def _folders(self, logs: Sequence[str]) -> list[Folder]:
+        """The folders those logs are in, with how many each has and how large."""
         found: dict[str, list[int]] = {}
-        for path in sorted(glob.glob(pattern)):
+        for path in logs:
             try:
                 size = os.path.getsize(path)
             except OSError:
@@ -932,9 +980,10 @@ class Maps:
 
     # Making one
 
-    def start(self, look: Look) -> MapJob:
+    def start(self, look: Look, then: Callable[[MapJob], None] | None = None) -> MapJob:
         """Start the prototype on what `look` found, as a program of its own. Refused while
-        another map is being made, and when the look found a problem."""
+        another map is being made, and when the look found a problem. `then` is called with
+        the job once the map has ended, however it ended."""
         if not look.ready:
             raise MapError(look.problems[0])
         with self._lock:
@@ -948,6 +997,7 @@ class Maps:
             except OSError as error:
                 raise MapError(f"the map's folder couldn't be made: {error}") from error
             started = datetime.now(UTC)
+            pattern = self._link(folder, look.wanted) if look.wanted.folders else look.pattern
             record = {
                 "name": look.name,
                 "name_typed": look.wanted.name.strip(),
@@ -956,7 +1006,8 @@ class Maps:
                 "ref": look.wanted.ref,
                 "model": look.wanted.model,
                 "codex": look.codex,
-                "sessions": self.short(look.pattern),
+                "sessions": self.short(pattern),
+                "local": look.wanted.local,
                 "logs": look.logs,
                 "started": started.isoformat(timespec="seconds"),
                 "finished": "",
@@ -984,6 +1035,7 @@ class Maps:
                 started=started,
                 limit_usd=self.limit_usd,
                 replies=_replies(folder),
+                then=then,
             )
             if earlier:
                 files = "1 answer was" if earlier == 1 else f"{earlier:,} answers were"
@@ -1016,7 +1068,7 @@ class Maps:
                 "--name",
                 look.name,
                 "--sessions",
-                look.pattern,
+                pattern,
                 "--out",
                 str(folder),
             ]
@@ -1193,6 +1245,9 @@ class Maps:
                 job.why = f"{job.why} {HIT_A_LIMIT}".strip()
         self._write(job, finished=True)
         job.closed = True
+        if job.then is not None:
+            with contextlib.suppress(Exception):  # what follows a map never undoes it
+                job.then(job)
 
     def _hit_a_limit(self, job: MapJob) -> bool:
         """Whether a call that failed this time was refused for the login's usage limit:

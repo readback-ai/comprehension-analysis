@@ -47,11 +47,11 @@ BUILT = "built.json"  # written last: a folder without it was cut short
 FINISHED = "sample-tidebot"
 BY_RULE = (
     "This map came with the pages. The judge's answers in it were written by rule, to show"
-    " the three pages: no model was asked. Make the map yourself to see what a model says."
+    " the three pages: no model was asked. Analyze it again to see what a model says."
 )
 BY_MODEL = (
     "This map came with the pages. The judge's answers in it are {judge}'s, asked through"
-    " Claude Code on {made}. Make the map yourself to ask again: a model doesn't answer the"
+    " Claude Code on {made}. Analyze it again to ask again: a model doesn't answer the"
     " same way twice."
 )
 NO_GIT = "the git command isn't on this machine"

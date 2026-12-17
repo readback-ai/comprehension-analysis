@@ -11,11 +11,19 @@ Looking reads names, dates and the first lines of a log. Nothing is copied, conv
 until a log is brought in (own.py), and what is brought in stays on this machine unless it is
 marked as one that may be sent.
 
+Claude Code has a folder for every path a session ran in, so one piece of work is spread over
+many: the checkout, each working tree of it, a subfolder, a second clone. The pages show it
+as one project (`groups`). A project is a git repository on this machine: every folder whose
+sessions ran in a checkout or a working tree of it goes with it, and so does one that is gone
+where its path says whose it was. What ran in no repository is listed together as scratch.
+Which repository a folder is in is read from git's own files there. No command is run.
+
 This is for the app on your own machine. A hosted app has no such folder, and isn't given one.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -37,6 +45,11 @@ MOST_PROJECTS = 6  # projects shown for what was typed
 MOST_LOGS = 12  # sessions shown of each
 RECENT_LOGS = 4  # of each, when nothing is typed: the latest projects, at a glance
 MOST_LISTED = 300  # sessions listed on a project's own page: the newest
+SCRATCH = "scratch"  # what the sessions that ran in no git repository are listed under
+KEY = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")  # a project, in a page's address
+JOINS = "-_. "  # what joins a project's name to the rest of a folder's, as in app-fix
+SHORTEST_NAME = 3  # a shorter name isn't looked for in a path that is gone
+ORIGIN = re.compile(r'^\[\s*remote\s+"origin"\s*\]$', re.I)
 
 
 class LocalError(OwnError):
@@ -52,6 +65,8 @@ class Found:
     size: int
     changed: datetime  # when it was last written
     starts: str  # how the human's first typed words start; empty when the head has none
+    branch: str = ""  # the branch it started on, where its log says
+    tree: str = ""  # which of its project's folders it ran in; empty for the checkout itself
 
     @property
     def session(self) -> str:
@@ -75,6 +90,220 @@ class Project:
         return self.logs[0].changed if self.logs else None
 
 
+@dataclass(frozen=True)
+class Checkout:
+    """The git repository a folder is in, as git's own files there say."""
+
+    top: Path | None  # the working tree the folder is in; None in a repository without one
+    common: Path  # the repository itself, which its working trees share
+    added: bool = False  # whether that working tree is one added to the repository
+
+    @property
+    def main(self) -> Path | None:
+        """The repository's first folder: the one its .git folder is in, or the one whose
+        .git file points straight at it (seedbank/.git, for seedbank/.bare). None for a
+        repository that is its own folder."""
+        if self.common.name == ".git":
+            return self.common.parent
+        beside = self.common.parent / ".git"
+        try:
+            if beside.is_file():
+                kept = re.match(r"gitdir:\s*(.+)", beside.read_text(errors="replace"))
+                if kept and (beside.parent / kept.group(1).strip()).resolve() == self.common:
+                    return beside.parent
+        except (OSError, RuntimeError):
+            pass
+        return None
+
+    @property
+    def origin(self) -> str:
+        """Where the repository was cloned from, the same however it is reached and whoever
+        by: github.com/owner/name. Empty when it has no remote called origin."""
+        try:
+            lines = (self.common / "config").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+        inside = False
+        for line in lines.splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                inside = bool(ORIGIN.match(line))
+            elif inside and (found := re.match(r"url\s*=\s*(.+)$", line, re.I)):
+                where = found.group(1).strip().strip('"')
+                where = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", where)
+                where = re.sub(r"^[^/:@]*@", "", where)
+                return re.sub(r"\.git$", "", where.rstrip("/")).replace(":", "/").lower()
+        return ""
+
+    @property
+    def name(self) -> str:
+        """What the project goes by: the repository's name where it was cloned from, or
+        failing that the folder it is in."""
+        named = self.origin.rsplit("/", 1)[-1]
+        if not named and self.main is not None:
+            named = self.main.name
+        elif not named:
+            # A repository kept without a working tree: its own folder (seedbank.git), or
+            # the folder it is tucked into under a hidden name (seedbank/.bare).
+            hidden = self.common.name.startswith(".")
+            named = self.common.parent.name if hidden else self.common.name
+        return re.sub(r"\.git$", "", named) or self.common.name
+
+    @property
+    def trees(self) -> list[Path]:
+        """The working trees git has on record beside the first: one that was deleted by
+        hand is still here, until git clears its record."""
+        found = []
+        try:
+            records = sorted((self.common / "worktrees").iterdir())
+        except OSError:
+            return found
+        for record in records:
+            try:
+                kept = (record / "gitdir").read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                continue
+            if kept:
+                found.append(Path(kept).parent)
+        return found
+
+
+def checkout_of(folder: Path, home: Path | None = None) -> Checkout | None:
+    """The git repository `folder` is in, by the files git keeps there; None when it is in
+    none. A repository at the home folder or above it isn't taken: some keep their settings
+    in one there, and it would take in every folder they have."""
+    for at in (folder, *folder.parents):
+        if home is not None and (at == home or at in home.parents):
+            return None
+        dot = at / ".git"
+        try:
+            if dot.is_dir():
+                return Checkout(at, dot.resolve())
+            if dot.is_file():  # a working tree added to a repository, or a submodule
+                kept = re.match(
+                    r"gitdir:\s*(.+)", dot.read_text(encoding="utf-8", errors="replace")
+                )
+                if kept is None:
+                    return None
+                own = Path(kept.group(1).strip())
+                own = own if own.is_absolute() else at / own
+                shared = own / "commondir"
+                if shared.is_file():
+                    common = own / shared.read_text(encoding="utf-8", errors="replace").strip()
+                    return Checkout(at, common.resolve(), added=True)
+                if own.parent.name == "worktrees" and not own.exists():
+                    # Its repository is gone: still one project.
+                    return Checkout(at, own.parent.parent.resolve(), added=True)
+                return Checkout(at, own.resolve())  # it points straight at its repository
+            if (at / "HEAD").is_file() and (at / "objects").is_dir() and (at / "refs").is_dir():
+                return Checkout(None, at.resolve())  # a repository with no working tree
+        except (OSError, RuntimeError):  # unreadable, or links that lead in a circle
+            return None
+    return None
+
+
+@dataclass(frozen=True)
+class Member:
+    """A folder of the projects folder whose sessions are a project's."""
+
+    folder: str  # under the projects folder
+    ran: str  # where its sessions ran, in full; empty when its logs don't say
+    tree: str  # which of the project's folders that is, as a page says it; empty: the first
+    count: int  # how many sessions it has
+    changed: datetime  # when its newest was last written
+
+
+@dataclass(frozen=True)
+class Group:
+    """A project as the pages show one: a git repository on this machine, with every folder
+    of the projects folder whose sessions ran in it. Or `SCRATCH`: what ran in none."""
+
+    key: str  # in a page's address
+    name: str
+    path: str  # where it is, with the home folder as ~; empty for scratch
+    checkout: str  # a folder of it on this machine to read its code from, in full, or empty
+    members: tuple[Member, ...]  # the one worked in latest first
+
+    @property
+    def scratch(self) -> bool:
+        return self.key == SCRATCH
+
+    @property
+    def count(self) -> int:
+        return sum(member.count for member in self.members)
+
+    @property
+    def changed(self) -> datetime | None:
+        return self.members[0].changed if self.members else None
+
+    @property
+    def folders(self) -> tuple[str, ...]:
+        return tuple(member.folder for member in self.members)
+
+    @property
+    def trees(self) -> int:
+        """How many folders its sessions ran in."""
+        return len(self.members)
+
+
+def _whose(
+    ran: str, places: dict[str, list[tuple[Path, str]]], names: dict[str, str]
+) -> tuple[str, str | None]:
+    """Which repository a folder that is gone was of, as far as its path says, and which of
+    its folders it was, as a page says it. It is a working tree git has on record, a folder
+    under one that is known, or a folder named for the project (app-fix, for app): then
+    nothing says which of its folders, and that is None. The longest fit is taken. Without
+    one, the repository is empty."""
+    at = Path(ran.partition(WORKTREES)[0])
+    above = {at, *at.parents}  # itself and every folder it was in, to look each one up once
+    under = [
+        (len(top.parts), same, top, label)
+        for same, known in places.items()
+        for top, label in known
+        if top in above
+    ]
+    if under:
+        _, same, top, label = max(under, key=lambda fit: fit[:2])
+        below = at.relative_to(top).as_posix()
+        below = "" if below == "." else below
+        return same, f"{label}/{below}" if label and below else label or below
+    parts = [part.lower() for part in at.parts]
+    named = []
+    for same, name in names.items():
+        name = name.lower()
+        if len(name) >= SHORTEST_NAME and any(
+            part == name or (part.startswith(name) and part[len(name)] in JOINS) for part in parts
+        ):
+            named.append((len(name), same))
+    return (max(named)[1], None) if named else ("", "")
+
+
+def _tree(found: Checkout, at: Path) -> str:
+    """Which of a repository's folders `at` is, as a page says it: nothing for its first
+    working tree, the folder below it, or the working tree that was added."""
+    top = found.top
+    try:
+        if top is None:  # a repository with no working tree: the folder of it the session ran in
+            below = at.resolve().relative_to(found.common).as_posix()
+            return "" if below == "." else below
+        below = at.resolve().relative_to(top.resolve()).as_posix()
+    except (OSError, ValueError, RuntimeError):
+        below = "."
+    if top is None:
+        return ""
+    below = "" if below == "." else below
+    if not found.added:
+        return below
+    return f"working tree {top.name}" + (f"/{below}" if below else "")
+
+
+def _key(name: str, same: str) -> str:
+    """A project's key in a page's address: its name as an address takes it, and a mark of
+    which repository it is, so that two of one name are two."""
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40].strip("-") or "project"
+    return f"{slug}-{hashlib.sha256(same.encode()).hexdigest()[:8]}"
+
+
 def plain(text: str) -> str:
     """Words as they are compared: lower case, with anything that isn't a letter or a digit
     as a space. A project's folder and a typed name meet here whatever joins their parts."""
@@ -84,7 +313,12 @@ def plain(text: str) -> str:
 def _head(path: Path) -> tuple[str, str]:
     """Where a log's session ran, and how the human's first typed words start, from the
     log's first lines. Either is empty when those lines don't say."""
-    cwd = starts = ""
+    return _about(path)[:2]
+
+
+def _about(path: Path) -> tuple[str, str, str]:
+    """The same, and the branch the session started on."""
+    cwd = starts = branch = ""
     left = HEAD_BYTES
     try:
         with path.open("rb") as file:
@@ -103,11 +337,13 @@ def _head(path: Path) -> tuple[str, str]:
                     continue
                 if not cwd and isinstance(record.get("cwd"), str):
                     cwd = record["cwd"]
+                    told = record.get("gitBranch")
+                    branch = told if isinstance(told, str) and told != "HEAD" else ""
                 if not starts:
                     starts = _typed(record)
     except OSError:
-        return cwd, starts
-    return cwd, starts
+        return cwd, starts, branch
+    return cwd, starts, branch
 
 
 def _typed(record: dict) -> str:
@@ -268,6 +504,128 @@ class LocalLogs:
             self._listed(folder, logs, shown) for _, folder, logs in matching[:MOST_PROJECTS]
         ]
         return projects, max(0, len(matching) - MOST_PROJECTS)
+
+    # A project at a time: the folders of one git repository together
+
+    def groups(self) -> list[Group]:
+        """Every project with sessions here, the one worked in latest first, and after them
+        what ran in no repository. Each folder's newest log says where its sessions ran;
+        git's files there say which repository that is."""
+        folders = []
+        for folder in self._folders():
+            logs = self._logs(folder)
+            if not logs:
+                continue
+            ran = next((cwd for cwd in (_head(path)[0] for _, _, path in logs[:3]) if cwd), "")
+            written = datetime.fromtimestamp(logs[0][0], UTC)
+            folders.append((written, folder.name, len(logs), ran))
+        folders.sort(key=lambda found: (found[0], found[1]), reverse=True)
+
+        # By what makes a repository the same one: each folder git keeps it in on this
+        # machine (two clones of one remote are two), the one worked in latest first.
+        repos: dict[str, list[Checkout]] = {}
+        origins: dict[Path, str] = {}  # read once for each
+        members: dict[str, list[Member]] = {}
+        # The working trees sessions ran in, newest first, each with what a page calls it.
+        tops: dict[str, list[tuple[Path, str]]] = {}
+        seen: set[Path] = set()
+        left = []  # the folders no repository was found for, with whether they are there
+        for written, name, count, ran in folders:
+            base, _, tree = ran.partition(WORKTREES)
+            at = Path(ran) if ran else None
+            if at is not None and not at.is_dir() and tree and Path(base).is_dir():
+                at = Path(base)  # the app's own working tree, cleared away: its project's
+            there = at is not None and at.is_dir()
+            found = checkout_of(at, self.home) if at is not None and there else None
+            if found is None:
+                left.append((written, name, count, ran, there))
+                continue
+            if found.common not in origins:
+                origins[found.common] = found.origin
+            same = origins[found.common] or str(found.common)
+            kept = repos.setdefault(same, [])
+            if all(found.common != other.common for other in kept):
+                kept.append(found)
+            label = f"working tree {tree}" if tree and str(at) == base else _tree(found, at)
+            members.setdefault(same, []).append(Member(name, ran, label, count, written))
+            if found.top is not None and found.top not in seen:
+                seen.add(found.top)
+                tops.setdefault(same, []).append((found.top, _tree(found, found.top)))
+
+        names = {same: kept[0].name for same, kept in repos.items()}
+        # Where each repository's folders are, or were: its first working tree, the ones git
+        # has on record, and the ones sessions ran in.
+        places = {
+            same: [
+                *((found.main, "") for found in kept if found.main is not None),
+                *((tree, f"working tree {tree.name}") for found in kept for tree in found.trees),
+                *tops.get(same, []),
+            ]
+            for same, kept in repos.items()
+        }
+        scratch = []
+        for written, name, count, ran, there in left:
+            same, label = ("", "") if there or not ran else _whose(ran, places, names)
+            if same:
+                tree = ran.partition(WORKTREES)[2]
+                if tree:
+                    label = f"working tree {tree}"
+                elif label is None:  # by its name alone
+                    label = f"{self._short(ran)}, which is gone"
+                members[same].append(Member(name, ran, label, count, written))
+            else:
+                scratch.append(Member(name, ran, self._short(ran) or name, count, written))
+
+        groups = []
+        for same, kept in repos.items():
+            mains = (found.main for found in kept if found.main is not None)
+            first = next((main for main in mains if main.is_dir()), None)
+            # Its code is read from its first folder, or from a working tree sessions ran in.
+            # One that is its own folder, with no first working tree, is shown as that.
+            read = first or next((top for top, _ in tops.get(same, [])), None) or kept[0].common
+            listed = sorted(members[same], key=lambda m: (m.changed, m.folder), reverse=True)
+            groups.append(
+                Group(
+                    _key(names[same], same),
+                    names[same],
+                    self._short(str(first or kept[0].common)),
+                    str(read),
+                    tuple(listed),
+                )
+            )
+        groups.sort(key=lambda group: (group.changed, group.key), reverse=True)
+        if scratch:
+            groups.append(Group(SCRATCH, "Scratch", "", "", tuple(scratch)))
+        return groups
+
+    def group(self, key: str) -> Group | None:
+        """One project by its key in a page's address; None when there is no such one."""
+        if not KEY.match(str(key)):
+            return None
+        return next((group for group in self.groups() if group.key == key), None)
+
+    def sessions(self, group: Group, most: int = MOST_LISTED) -> list[Found]:
+        """A project's sessions from all of its folders, the newest first, up to `most`."""
+        logs = []
+        for member in group.members:
+            for written, size, path in self._logs(self.root / member.folder):
+                logs.append((written, size, path, member))
+        logs.sort(key=lambda log: (log[0], log[2].name), reverse=True)
+        listed = []
+        for written, size, path, member in logs[:most]:
+            _, starts, branch = _about(path)
+            listed.append(
+                Found(
+                    f"{member.folder}/{path.name}",
+                    path.name,
+                    size,
+                    datetime.fromtimestamp(written, UTC),
+                    starts,
+                    branch,
+                    member.tree,
+                )
+            )
+        return listed
 
     def _named(self, folder: str, cwd: str) -> tuple[str, str]:
         """What to call a project, and where it is: from where its sessions ran, which the

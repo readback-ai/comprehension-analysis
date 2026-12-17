@@ -1,15 +1,15 @@
 """The pages as your own machine has them (docs/judge-ui.md).
 
-Someone who opens them wants one of three things: to see what the pages do before anything is
-set up, to look at their own work, or to load sessions from somewhere else. The first page
-offers those three, and each leads to a page of its own:
+Someone who opens them wants to know how much of their code a person looked at. So the first
+page is the list of projects: the sample the pages come with (sample.py), then this
+machine's own, a git repository each (local.py). A project's page is its oversight map: the
+scorecard, the review queue and the code reader, as the prototype wrote them, with the list
+of the project's sessions beside them. Where there is no map yet, the page is the one form
+that makes it: a model, and a button.
 
-- the demo: the sample project the pages come with (sample.py);
-- your projects: the Claude Code sessions on this machine, a project at a time (local.py);
-- outside data: SWE-chat, what Entire.io saved in a public GitHub repo, a Docent dataset.
-
-A project's page lists all of its sessions. One can be read, the ticked ones given to a judge,
-and the oversight map made of the whole project. The results have a page, and so does what
+The judge's calls on a session (what the person did at each turn) are a step from there, and
+every page of the judge's on a project's sessions carries the project's strip, so the map is
+a step from them. Sessions from somewhere else have a page (outside data), and so does what
 the study itself needs (a Docent key, its calibration sessions, the raters' labels): nobody
 who doesn't open that page is asked for any of it.
 
@@ -18,20 +18,20 @@ Everything shown comes in as plain values, as in pages.py: the routes decide wha
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from html import escape
+from urllib.parse import quote
 
 from comprehension_analysis.judge_ui.pages import (
     FRONT,
     MAP_STATE,
-    MAPS,
     SENDING,
     UPLOAD_SCRIPT,
     Site,
-    _map_fields,
     _pool_part,
-    _size,
     _token,
+    bar,
+    document,
     github_part,
     maps_table,
     message,
@@ -44,21 +44,24 @@ from comprehension_analysis.judge_ui.pages import (
     upload_form,
 )
 
-QUESTION = "How closely was the agent's work followed?"
+QUESTION = "How much of your code did a person look at?"
 WHAT = (
-    "These pages read a coding agent's sessions, as Claude Code keeps them, and show what the"
-    " person did with the agent's work: what they asked about, what they checked, and what"
-    " went through unread. There are three ways to start."
+    "Pick a project. Its oversight map lays your sessions with a coding agent over the code,"
+    " and shows what you looked at and what nobody did."
 )
-MAP_WORDS = (
-    "How much of the project's code somebody looked at, from all of its sessions: a scorecard"
-    " by feature area, a review queue of what nobody looked at, and the code with every line"
-    " marked."
+MANY_PROJECTS = 8  # with more than this, the list has a box to narrow it by
+CALLS_WORDS = (
+    "After the map, a judge also labels what the person did at each turn of the newest"
+    " {most} sessions. It takes longer and asks the model more."
+)
+SCRATCH_WORDS = (
+    "Sessions that ran in a folder that is in no git repository on this machine. There is no"
+    " code to lay them over, so they have no oversight map: each can be read, and given to a"
+    " judge."
 )
 COPIED = (
-    "Reading a session, or giving it to a judge, first copies its log into these pages' own"
-    " folder and converts it there. Nothing leaves this machine until a judge is asked, and"
-    " the page before that says where it goes and what it costs."
+    "Reading a session copies its log into these pages' own folder. Nothing leaves this"
+    " machine until a model is asked."
 )
 # Ticking a list's sessions at once, where there is a box for it: as many as a run takes at
 # a time, the newest first, and the page says so where there are more.
@@ -121,251 +124,136 @@ def _going(site: Site, view: Mapping) -> str:
             f'<a href="{site.prefix}/runs/{escape(view["running"])}">watch it</a>.</div>'
         )
     if view.get("making"):
-        slug, name = view["making"]
+        address, name = view["making"]
         said += (
-            f'<div class="card warn">The oversight map of {escape(name)} is being made: '
-            f'<a href="{site.prefix}/maps/{escape(slug)}">watch it</a>.</div>'
+            f'<div class="card warn">{escape(name)} is being analyzed: '
+            f'<a href="{escape(address)}">watch it</a>.</div>'
         )
     return said
 
 
-# The first page
+# The first page: the projects
 
 
-def _start(title: str, does: str, address: str, button: str, first: bool = False) -> str:
-    kind = "go" if first else "plain"
-    return (
-        f"<section class=choice><h2>{escape(title)}</h2><p class=does>{escape(does)}</p>"
-        f'<p><a class={kind} href="{escape(address)}">{escape(button)}</a></p></section>'
-    )
-
-
-def home_page(site: Site, view: Mapping) -> str:
-    """The first page: the three ways to start, what asking a judge takes here, and the
-    latest of what has been made. `view` holds `sample` (the sample project's name), `projects`
-    (how many are on this machine, the latest one's name and where they are kept), `outside`
-    (the sources there are), `login` (how Claude Code is signed in), and the latest `maps`
-    and `runs`."""
-    starts = []
-    if view.get("sample"):
-        starts.append(
-            _start(
-                "Run the demo",
-                f"{view['sample']}: a small made-up project, with its code and two sessions"
-                " with a coding agent. It opens as it is, with nothing to set up.",
-                f"{site.prefix}/demo",
-                "Open the demo",
-                first=True,
-            )
-        )
-    projects = view.get("projects")
-    if projects is not None:
-        if projects["count"]:
-            found = (
-                f"{counted(projects['count'], 'project')} here;"
-                f" {projects['latest']} was worked in latest."
-            )
-        else:
-            found = f"None were found in {projects['where']} yet."
-        starts.append(
-            _start(
-                "Browse your own work",
-                f"The Claude Code sessions on this machine, project by project. {found}",
-                f"{site.prefix}/projects",
-                "Your projects",
-            )
-        )
-    if view.get("outside"):
-        starts.append(
-            _start(
-                "Load outside data",
-                f"Sessions from somewhere else: {', '.join(view['outside'])}.",
-                f"{site.prefix}/outside",
-                "Outside data",
-            )
-        )
-    login = view.get("login")
-    if login is None:
-        needs = "A judge can't be asked from these pages here: sessions can be read."
-    else:
-        state = "ok" if login["ok"] else "missing"
-        needs = (
-            "Reading a session takes nothing but this machine. Having a judge read one asks a"
-            " model through Claude Code, under the login Claude Code has here."
-            f" <span class={state}>{escape(login['words'])}</span>"
-            " Your own work needs no Docent key and no Hugging Face token."
-        )
-    latest = ""
-    if view.get("maps") or view.get("runs"):
-        latest = "<h2>Latest results</h2>"
-        if view.get("maps"):
-            latest += f"<h3>Oversight maps</h3>{maps_table(site, view['maps'])}"
-        if view.get("runs"):
-            latest += f"<h3>Judge runs</h3>{runs_table(view['runs'], site, '')}"
-        latest += f'<p><a class=plain href="{site.prefix}/results">All results</a></p>'
-    content = (
-        f"{_going(site, view)}<h1>{QUESTION}</h1><p class=lede>{WHAT}</p>"
-        f"<div class=choices>{''.join(starts)}</div><p class=needs>{needs}</p>{latest}"
-    )
-    return page(FRONT, content, site, heading=False)
-
-
-# Your projects
+def _map_cell(made: Mapping | None) -> str:
+    """Where a project's map stands, in its row of the list."""
+    if made is None:
+        return "<span class=note>Not made yet</span>"
+    badge = state_badge(MAP_STATE.get(made["state"], "by-hand"), made["state_words"])
+    return f"{badge} <span class=note>{escape(made['when'])}</span>" if made["when"] else badge
 
 
 def projects_page(site: Site, view: Mapping) -> str:
-    """The projects with sessions on this machine. `view` holds `where` they are kept,
-    `typed` (what the list is narrowed by) and the `projects`, each with its `address`
-    among these pages, `name`, `path`, `count` of sessions and `when` it was last worked
-    in."""
-    lede = (
-        "<p class=lede>The projects with Claude Code sessions on this machine, the one worked"
-        " in latest first.</p>"
-        f"<p class=note>Claude Code keeps a log of every session in {escape(view['where'])}."
-        " Looking here reads names and dates, and copies nothing.</p>"
-    )
-    file = (
-        f'<p class=note>A session that isn\'t here? <a href="{site.prefix}/sessions#file">Bring'
-        " in a log file</a>.</p>"
-    )
-    if not view["projects"] and not view["typed"]:
-        content = (
-            f"{lede}<p>No Claude Code sessions were found there. Claude Code writes one each"
-            " time it is used on this machine.</p>"
-            + (
-                f'<p><a class=go href="{site.prefix}/demo">Run the demo</a>'
-                " <span class=note>The same pages, on a sample project.</span></p>"
-                if site.sample
-                else ""
-            )
-            + file
-        )
-        return page("Your projects", content, site, current="projects")
+    """The first page: the projects to pick from. `view` holds the `projects`, each with its
+    `address`, `name`, a `tag` (the sample's), what is said `about` it under its name, the
+    `count` of its sessions, `when` it was last worked in and its `map` (None: none yet;
+    False: it can have none); `typed` (what the list is narrowed by), `where` the sessions
+    are kept, `maps` (whether a map is made here at all), `login` (why one can't be made
+    yet; empty when it can) and `outside`: whether sessions are loaded from elsewhere."""
     rows = []
     for project in view["projects"]:
-        where = f"<br><span class=note>{escape(project['path'])}</span>" if project["path"] else ""
-        words = escape(f"{project['name']} {project['path']}".lower())
+        tag = f" <span class=tag>{escape(project['tag'])}</span>" if project.get("tag") else ""
+        about = ""
+        if project["about"]:
+            about = f"<br><span class=note>{escape(project['about'])}</span>"
+        words = escape(f"{project['name']} {project['about']}".lower())
+        made = ""
+        if view.get("maps"):  # where no map is made, the list has no column that says so
+            made = "" if project["map"] is False else _map_cell(project["map"])
+            made = f"<td>{made}</td>"
         rows.append(
-            f'<tr data-words="{words}"><td>'
-            f'<a href="{escape(project["address"])}">'
-            f"{escape(project['name'])}</a>{where}</td>"
-            f"<td class=num>{project['count']:,}</td><td>{escape(project['when'])}</td></tr>"
+            f'<tr data-words="{words}"><td><a href="{escape(project["address"])}">'
+            f"{escape(project['name'])}</a>{tag}{about}</td>"
+            f"<td class=num>{project['count']:,}</td><td>{escape(project['when'])}</td>"
+            f"{made}</tr>"
         )
-    none = (
-        f"<p class=note id=none-match{'' if not rows else ' hidden'}>No project here goes by"
-        " that name.</p>"
-    )
+    column = "<th>Oversight map</th>" if view.get("maps") else ""
     listed = (
         "<table class='wide projects'><thead><tr><th>Project</th><th class=num>Sessions</th>"
-        f"<th>Last worked in</th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
+        f"<th>Last worked in</th>{column}</tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table>"
         if rows
         else ""
     )
+    none = ""
+    if view["typed"] or len(rows) > MANY_PROJECTS:
+        none = (
+            f"<p class=note id=none-match{'' if not rows else ' hidden'}>No project here goes by"
+            " that name.</p>"
+        )
+        listed = (
+            f'<form class=filter method=get action="{site.prefix}/">'
+            "<input type=search name=q autocomplete=off spellcheck=false"
+            ' placeholder="Filter by name" aria-label="Filter the projects by name"'
+            f' value="{escape(view["typed"])}"></form>{listed}'
+        )
+    empty = ""
+    if view.get("where") and not view.get("local"):
+        empty = (
+            f"<p class=note>No Claude Code session was found in {escape(view['where'])}: Claude"
+            " Code writes one each time it is used on this machine.</p>"
+        )
+    elif not rows and not view["typed"]:
+        empty = "<p class=note>This machine&#39;s own projects aren&#39;t listed here.</p>"
+    more = []
+    if view.get("outside"):
+        more.append(f'<a href="{site.prefix}/outside">Load sessions from somewhere else</a>')
+    if view.get("file"):
+        more.append(f'<a href="{site.prefix}/sessions#file">Bring in a log file</a>')
+    links = f"<p class=note>{' · '.join(more)}</p>" if more else ""
     content = (
-        f"{lede}"
-        f'<form class=filter method=get action="{site.prefix}/projects">'
-        '<input type=search name=q autocomplete=off spellcheck=false placeholder="Filter by name"'
-        f' aria-label="Filter the projects by name" value="{escape(view["typed"])}"></form>'
-        f"{listed}{none}{file}"
+        f"{_going(site, view)}<h1>{QUESTION}</h1><p class=lede>{WHAT}</p>"
+        f"{message(view.get('login') or '', 'warn')}{listed}{none}{empty}{links}"
     )
-    return page("Your projects", content, site, FILTER_SCRIPT, current="projects")
+    return page(FRONT, content, site, FILTER_SCRIPT, current="projects", heading=False)
 
 
 # One project: this machine's, or the sample
 
 
-def _made_map(site: Site, made: Mapping) -> str:
-    """A map that is here already, as a project's page says it."""
-    to = f"{site.prefix}/maps/{escape(made['slug'])}"
-    badge = state_badge(MAP_STATE.get(made["state"], "by-hand"), made["state_words"])
-    if not made["ready"]:
-        return f'<p>{badge} <a href="{to}">See how it stands</a></p>'
-    first, *rest = made["pages"]
-    opens = (
-        f'<a class=go href="{to}/{first[0]}">Open the {escape(first[1].lower())}</a> '
-        + " ".join(f'<a class=plain href="{to}/{name}">{escape(words)}</a>' for name, words in rest)
+def project_bar(site: Site, project: Mapping, tab: str = "", more: str = "") -> str:
+    """The strip under the bar on every page of a project: its name, and its pages side by
+    side, the oversight map first. `project` holds its `name`, a `tag`, and its `tabs` as
+    (name, words, address, count). A page of the judge's on one of its sessions has it too,
+    so the map is always one step away."""
+    tabs = "".join(
+        f'<a href="{escape(address)}"{" aria-current=page" if name == tab else ""}>{escape(words)}'
+        + (f" <span class=count>{count:,}</span>" if count is not None else "")
+        + "</a>"
+        for name, words, address, count in project["tabs"]
     )
-    about = f"{escape(made['judge'])}, {escape(made['when'])}" if made.get("judge") else ""
-    more = f' <a class=note href="{to}">{about or "About this map"}</a>'
-    return f"<p>{opens}</p><p class=note>{badge}{more}</p>"
+    tag = f"<span class=tag>{escape(project['tag'])}</span>" if project.get("tag") else ""
+    return (
+        f'<div class=projbar><a class=up href="{site.prefix}/">Projects</a>'
+        f"<span class=sep>›</span><b>{escape(project['name'])}</b>{tag}"
+        f"<nav>{tabs}</nav>{more}</div>"
+    )
 
 
-def project_page(site: Site, view: Mapping, token: str) -> str:
-    """A project's sessions, and what can be made of them. `view` holds the project's
-    `name`, its `address` among these pages, `sample` (what the sample is, in a sentence,
-    where this is it), `path`, `count`, the `logs` listed (each with its `key`, `when`,
-    `size`, how it `starts`, its `number` among the sessions brought in when it is one, and
-    the `run` that read it last), the `maps` made of it, the `finished` map the sample comes
-    with, `map_fields` for making one (None: it can't be made here, and `no_map` says why),
-    the `runs` on its sessions, `most` that can be judged at a time, and `judge`: whether a
-    judge can be asked here."""
+def _analyze(site: Site, view: Mapping, token: str, again: bool = False) -> str:
+    """The form a project is analyzed with: the model, whether the judge's calls are made
+    too, and the one button."""
+    models = "".join(
+        f'<option value="{escape(value)}"{" selected" if value == view["model"] else ""}>'
+        f"{escape(words)}</option>"
+        for value, words in view["models"]
+    )
+    calls = ""
+    if view.get("calls"):
+        calls = (
+            f'<label class=also title="{escape(CALLS_WORDS.format(most=view["most"]))}">'
+            "<input type=checkbox name=calls> Also the judge&#39;s turn-by-turn calls</label>"
+        )
+    return (
+        f'<form class=analyze method=post action="{escape(view["address"])}/analyze">'
+        f"{_token(token)}<label>Model <select name=model>{models}</select></label>{calls}"
+        f"<button class=go>{'Analyze again' if again else 'Analyze'}</button></form>"
+    )
+
+
+def _sessions(site: Site, view: Mapping, token: str) -> str:
+    """A project's sessions, each to read, and the way to the judge's calls on them."""
     address = view["address"]
-    notice = message(view.get("problem") or "", "bad")
-    if view.get("result"):
-        said, notes = view["result"]
-        lines = "".join(f"<li>{escape(note)}</li>" for note in notes)
-        go_on = ""
-        if view.get("go_on"):
-            go_on = f'<p><a class=go href="{escape(view["go_on"])}">Go on with the rest</a></p>'
-        notice += f"<div class=card><b>{escape(said)}</b><ul>{lines}</ul>{go_on}</div>"
-    sessions = counted(view["count"], "session")
-    if view.get("sample"):
-        crumb = ""
-        tag = " <span class=tag>Sample project</span>"
-        lede = (
-            f"<p class=lede>{escape(view['sample'])}</p>"
-            f"<p>It comes with these pages: the code, as a git checkout, and {sessions} with a"
-            " coding agent. All of it is made up. What can be done with it here is what can be"
-            " done with a project of your own.</p>"
-        )
-        current = "demo"
-    else:
-        crumb = _crumb(("Your projects", f"{site.prefix}/projects"), (view["name"], ""))
-        tag = ""
-        where = f"{escape(view['path'])}. " if view["path"] else ""
-        lede = f"<p class=lede>{where}{sessions}, the latest of {escape(view['latest'])}.</p>"
-        current = "projects"
-
-    # The oversight map
-    made = "".join(_made_map(site, one) for one in view.get("maps") or [])
-    finished = view.get("finished")
-    if finished and made:  # their own is the one to open: the one that came is still there
-        to = f"{site.prefix}/maps/{escape(finished['slug'])}"
-        links = ", ".join(
-            f'<a href="{to}/{name}">{escape(words.lower())}</a>'
-            for name, words in finished["pages"]
-        )
-        made += (
-            f"<p class=note>The map that came with the pages ({escape(finished['by'])}):"
-            f" {links}.</p>"
-        )
-    elif finished:
-        to = f"{site.prefix}/maps/{escape(finished['slug'])}"
-        first, *rest = finished["pages"]
-        made = (
-            f'<p><a class=go href="{to}/{first[0]}">Open the {escape(first[1].lower())}</a> '
-            + " ".join(f'<a class=plain href="{to}/{name}">{escape(w)}</a>' for name, w in rest)
-            + f"</p><p class=note>{escape(finished['note'])}</p>"
-        )
-    if view.get("map_fields") is not None:
-        again = "Make it yourself" if finished and not view.get("maps") else "Make it again"
-        button = again if made else "Make the map"
-        kind = "plain" if made else "go"
-        came = ""
-        if view.get("map_from"):
-            came = f'<input type=hidden name=from value="{escape(view["map_from"])}">'
-        make = (
-            f'<form method=post action="{site.prefix}/maps/check">{_token(token)}'
-            f"{_map_fields(view['map_fields'])}{came}"
-            f"<p><button class={kind}>{button}</button>"
-            " <span class=note>First it says what it would read. Nothing is asked or sent"
-            " by that.</span></p></form>"
-        )
-    else:
-        make = f"<p class=note>{escape(view.get('no_map') or '')}</p>"
-    oversight = f"<h2 id=map>{MAPS}</h2><p>{MAP_WORDS}</p>{made}{make}"
-
-    # Its sessions
     rows = []
     for log in view["logs"]:
         starts = (
@@ -384,12 +272,13 @@ def project_page(site: Site, view: Mapping, token: str) -> str:
         if log.get("run"):
             name, when = log["run"]
             run = (
-                f'<a class=note href="{site.prefix}/runs/{escape(name)}">judged {escape(when)}</a>'
+                f'<a href="{site.prefix}/runs/{escape(name)}">Judge&#39;s calls</a>'
+                f" <span class=note>{escape(when)}</span> · "
             )
         rows.append(
             f'<tr><td><label class=pick><input type=checkbox name=log value="{escape(log["key"])}">'
-            f" {escape(log['when'])}</label></td><td class=num>{_size(log['size'])}</td>"
-            f"{starts}<td class=act>{run}{' · ' if run else ''}{read}</td></tr>"
+            f" {escape(log['when'])}</label></td><td class='where note'>{escape(log['where'])}</td>"
+            f"{starts}<td class=act>{run}{read}</td></tr>"
         )
     shown = len(view["logs"])
     more = (
@@ -397,13 +286,29 @@ def project_page(site: Site, view: Mapping, token: str) -> str:
         if view["count"] > shown
         else ""
     )
-    if view.get("judge"):
+    some = (
+        f"<p class=note id=ticked-some hidden>The newest {view['most']} are ticked: a run takes"
+        " that many at a time.</p>"
+    )
+    if view.get("judge") and view.get("direct"):
+        models = "".join(
+            f'<option value="{escape(value)}"{" selected" if value == view["model"] else ""}>'
+            f"{escape(words)}</option>"
+            for value, words in view["models"]
+        )
         judge = (
-            "<p><button class=go>Judge the ticked sessions</button>"
-            f" <span class=note>Up to {view['most']} at a time. The next page says what it would"
-            " send and cost.</span></p>"
-            f"<p class=note id=ticked-some hidden>The newest {view['most']} are ticked: a run"
-            " takes that many at a time.</p>"
+            f"<p class=calls><label>Model <select name=model>{models}</select></label>"
+            " <button class=plain>Get the judge&#39;s calls on the ticked sessions</button>"
+            " <button class=link name=first value=1>See what it would send and cost first"
+            "</button></p>"
+            f"<p class=note>What the person did at each turn, up to {view['most']} sessions at"
+            f" a time. {escape(view['sends'])}</p>{some}"
+        )
+    elif view.get("judge"):
+        judge = (
+            "<p><button class=plain>Get the judge&#39;s calls on the ticked sessions</button>"
+            f" <span class=note>What the person did at each turn. Up to {view['most']} at a"
+            f" time; the next page says what it sends and costs.</span></p>{some}"
         )
     else:
         judge = f"<p class=note>{escape(view.get('no_judge') or '')}</p>"
@@ -411,20 +316,153 @@ def project_page(site: Site, view: Mapping, token: str) -> str:
         f'<form method=post action="{address}/judge">{_token(token)}'
         "<table class='wide logs'><thead><tr>"
         f'<th><label class=pick><input type=checkbox id=tick-all data-most="{view["most"]}"'
-        ' aria-label="Tick the sessions"> Last written</label></th><th class=num>Size</th>'
+        ' aria-label="Tick the sessions"> Last written</label></th><th>Where</th>'
         "<th>How it starts</th><th></th>"
         f"</tr></thead><tbody>{''.join(rows)}</tbody></table>{more}{judge}</form>"
-        f"<p class=note>{COPIED}</p>"
     )
     runs = ""
     if view.get("runs"):
-        runs = f"<h2 id=runs>Judge runs on these sessions</h2>{runs_table(view['runs'], site, '')}"
-    content = (
-        f"{crumb}<h1>{escape(view['name'])}{tag}</h1>{lede}{notice}{oversight}"
-        f"<h2 id=sessions>Sessions</h2>{listed}{runs}"
-    )
-    title = f"Demo: {view['name']}" if view.get("sample") else view["name"]
-    return page(title, content, site, TICK_SCRIPT, current=current, heading=False)
+        table = runs_table(view["runs"], site, "")
+        runs = f"<h2 id=runs>The judge&#39;s calls so far</h2><div class=scroll>{table}</div>"
+    lede = ""
+    if view.get("scratch"):
+        lede = f"<p class=lede>{escape(SCRATCH_WORDS)}</p>"
+    return f"{lede}{listed}{runs}<p class=note>{COPIED}</p>"
+
+
+STATUS_SCRIPT = """
+(() => {
+  const at = document.getElementById('making');
+  if (!at) return;
+  const log = document.getElementById('log'), count = document.getElementById('count');
+  async function look() {
+    try {
+      const status = await (await fetch(at.dataset.status)).json();
+      if (!status.running) { location.reload(); return; }
+      count.textContent = status.count;
+      if (log) log.textContent = status.lines.join('\\n');
+    } catch (error) {}
+    setTimeout(look, 2000);
+  }
+  setTimeout(look, 2000);
+})();
+"""
+
+
+def project_page(site: Site, view: Mapping, token: str) -> str:
+    """One project. Its oversight map is what opens: the scorecard, the review queue and the
+    code reader, as the prototype wrote them, each in a frame under the strip. Beside them is
+    the list of its sessions. Where there is no map yet, the page is the one form that makes
+    it. `view` holds the project's `name`, `address` and `tabs`, the `tab` shown, the `map`
+    shown (None: none yet), `can` (whether one can be made here, with `cannot`: why not), the
+    `models` and the `model` picked, and for the list of sessions what `_sessions` reads."""
+    tab = view["tab"]
+    made = view.get("map")
+    notice = message(view.get("problem") or "", "bad")
+    if view.get("result"):
+        said, notes = view["result"]
+        lines = "".join(f"<li>{escape(note)}</li>" for note in notes)
+        go_on = ""
+        if view.get("go_on"):
+            go_on = f'<p><a class=go href="{escape(view["go_on"])}">Go on with the rest</a></p>'
+        notice += f"<div class=card><b>{escape(said)}</b><ul>{lines}</ul>{go_on}</div>"
+    # What is to be said beside the map, and takes nothing's place: a line over the frame,
+    # or a card on a page of the pages' own.
+    asides = view.get("notices") or []
+    cards = "".join(message(text, kind) for text, kind in asides)
+    title = f"{view['name']}: {dict((n, w) for n, w, _, _ in view['tabs']).get(tab, '')}"
+    ready = bool(made and made["ready"] and not made["running"])
+    again = ""
+    if view["can"] and ready:
+        again = (
+            "<details class=again><summary>Analyze again</summary><div class=pop>"
+            f"{_analyze(site, view, token, again=True)}"
+            f"<p class=note>{escape(view['sends'])}</p></div></details>"
+        )
+    strip = project_bar(site, view, tab, again)
+
+    if tab == "sessions":
+        said = "".join(message(text, kind) for text, kind in asides if kind)
+        body = f"{bar(site, 'projects')}{strip}<main class=judge>{notice}{said}"
+        body += f"{_sessions(site, view, token)}</main>"
+        return document(title, body, TICK_SCRIPT)
+
+    if ready and not notice:
+        # The map, as the prototype wrote it. The frame is boxed in: its scripts run in it
+        # and reach nothing of these pages.
+        to = f"{site.prefix}/maps/{escape(made['slug'])}"
+        file = f"{to}/files/{quote(made['key'], safe='')}/{tab}.html"
+        about = f' title="{escape(made["about"])}"' if made.get("about") else ""
+        said = f"<span class=by{about}>{escape(made['by'])}</span>"
+        for text in (made.get("note") or "", *(text for text, _ in asides)):
+            said += f"<span class=says>{escape(text)}</span>" if text else ""
+        others = "".join(
+            f'<a href="{escape(address)}">{escape(words)}</a>' for address, words in view["others"]
+        )
+        line = (
+            f"<div class=mapline>{said}{others}"
+            f'<a href="{to}">About this map</a>'
+            f'<a class=out href="{file}" target=_blank rel=noopener>Open on its own</a></div>'
+        )
+        body = (
+            f"{bar(site, 'projects')}{strip}{line}"
+            f'<iframe class=map sandbox="allow-scripts" src="{file}"'
+            f' title="{escape(title)}"></iframe>'
+        )
+        return document(title, body, framed=True)
+
+    # No map to show: the way to make one, how the one being made stands, or why not.
+    if made and made["running"]:
+        to = f"{site.prefix}/maps/{escape(made['slug'])}"
+        older = ""
+        if made["ready"]:
+            older = (
+                f'<p class=note><a href="{to}/scorecard">Open the map from last time</a>'
+                " while this one is made.</p>"
+            )
+        panel = (
+            f"<h1>Analyzing {escape(view['name'])}</h1>"
+            f'<p class=lede id=making data-status="{to}/status">'
+            f"{state_badge('running', 'Being made')}"
+            f" <span id=count>{escape(made['count'])}</span></p>"
+            f'<form method=post action="{escape(view["address"])}/stop">{_token(token)}'
+            "<p><button class=plain>Stop</button> <span class=note>Stopping keeps the answers it"
+            " has. This page can be shut: it goes on for as long as the pages run.</span></p>"
+            f"</form>{older}<details class=said><summary>What it is doing</summary>"
+            f"<pre class=log id=log>{escape(chr(10).join(made['lines']))}</pre></details>"
+        )
+    else:
+        why = ""
+        if made and made.get("why"):
+            kind = "bad" if made["state"] == "failed" else "warn"
+            why = message(f"The last time: {made['why']}", kind)
+        if made and made.get("failed"):
+            calls = "1 call" if made["failed"] == 1 else f"{made['failed']:,} calls"
+            why += message(
+                f"{calls} to the model failed the last time. Analyzing again asks for those,"
+                " and again for what was made without them.",
+                "warn",
+            )
+        if view["can"]:
+            start = (
+                f"{_analyze(site, view, token, again=bool(made))}"
+                f"<p class=note>{escape(view['sends'])}</p>"
+                f"<details class=said><summary>What it reads, and what it costs</summary>"
+                f"{''.join(f'<p>{escape(line)}</p>' for line in view['details'])}"
+                f"{view.get('check') or ''}</details>"
+            )
+        else:
+            start = message(view.get("cannot") or "", "warn")
+        seen = ""
+        if made and made["ready"]:  # a notice took the frame's place: the map is still there
+            to = f"{site.prefix}/maps/{escape(made['slug'])}"
+            seen = f'<p><a class=plain href="{to}/{tab}">Open the map it has</a></p>'
+        panel = (
+            f"<h1>How much of {escape(view['name'])}&#39;s code did a person look at?</h1>"
+            f"<p class=lede>{escape(view['what'])}</p>{why}{start}{seen}"
+        )
+    body = f"{bar(site, 'projects')}{strip}<main class='judge start'>{notice}{cards}{panel}</main>"
+    return document(title, body, STATUS_SCRIPT)
 
 
 # Outside data
@@ -490,6 +528,7 @@ def outside_page(site: Site, view: Mapping, token: str) -> str:
         "<div class=source><h2 id=github>Sessions Entire.io saved in a public GitHub repo</h2>"
         f"{hub}</div>"
         f"<div class=source><h2 id=docent>Docent datasets</h2>{docent}</div>"
+        f'<p class=note><a href="{site.prefix}/results#runs">Every judge run so far</a></p>'
     )
     return page("Outside data", content, site, current="outside")
 
@@ -694,7 +733,7 @@ def brought_page(site: Site, own: Mapping, token: str) -> str:
 
 def study_page(site: Site, setup: Mapping, token: str, running: str = "") -> str:
     """What a run on the study's own sessions needs, and whether it is here: what the first
-    page was, before the pages opened on the ways to start."""
+    page was, before the pages opened on the projects."""
     content = (
         f"{_going(site, {'running': running})}"
         "<p class=lede>The study these pages were built for tries judge models against people"
@@ -735,15 +774,7 @@ def results_page(site: Site, view: Mapping) -> str:
 
 
 def no_runs_words(sample: bool) -> str:
-    """What an empty list of runs says, where the pages open on the ways to start."""
+    """What an empty list of runs says, where the pages open on the projects."""
     return "No judge has read anything yet. A project's page gives its sessions to one" + (
         ": the demo's, for a start." if sample else "."
     )
-
-
-def sources(pool: bool, github: bool) -> Sequence[str]:
-    """The sources of outside data, as the first page names them."""
-    named = ["SWE-chat"] if pool else []
-    if github:
-        named.append("what Entire.io saved in a public GitHub repo")
-    return [*named, "Docent datasets"]
