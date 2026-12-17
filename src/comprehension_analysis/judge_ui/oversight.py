@@ -22,6 +22,14 @@ What holds here:
 - The program stops when it is told to, when its answers have cost more than the pages'
   limit, and when the pages themselves stop (oversight_child.py): it is never left asking a
   model with nobody there.
+- An answer is used again only for what it was made from. The prototype keeps each answer
+  in a file and doesn't ask again what it has a file for, by the file's name alone: after a
+  session has gone on, the name can stand for another file's parts, and the grouping into
+  areas for other parts. So a map's record keeps a fingerprint of what its answers were made
+  from (the session logs, the Codex threads, the snapshot's commit, the prototype with its
+  codebook). Made again with all of it as it was, a map asks only what wasn't answered: a
+  map that was stopped goes on from where it stopped. With any of it changed, the answers
+  are set aside and everything is asked again, and the page says so before it is started.
 
 This is for the app on your own machine. A hosted app has no checkout, no logs and no login of
 yours, and isn't given this.
@@ -38,12 +46,13 @@ import re
 import secrets
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -82,6 +91,17 @@ NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,80}$")
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,100}$")
 LINES = 400  # of what the prototype printed, kept for the page
 CUT_OFF_ANSWER = ".cut-off"  # added to the name of an answer that can't be read
+EARLIER_ANSWER = ".earlier"  # and to one made from other sessions, another snapshot or rules
+# What a map's answers are made from, as its record keeps a fingerprint of each, with how a
+# page says that one isn't what it was when the answers were made.
+MADE_FROM = {
+    "sessions": "the sessions aren't what they were (one has gone on, or there are more or fewer)",
+    "codex": "the Codex threads aren't what they were",
+    "snapshot": "the snapshot is another commit",
+    "rules": "the prototype or its codebook has changed",
+}
+NOT_KEPT = "what they were made from wasn't kept with them"
+CODEBOOK = Path("docs") / "oversight-map-codebook.md"  # beside the prototype's folder
 # What the program is given of this process's environment beside what Claude Code gets: how
 # the GitHub command is signed in, and where this project's data and code are.
 ALSO_PASSED_ON = (
@@ -196,6 +216,11 @@ class Look:
     no_pull_requests: str = ""  # why the project's pull requests aren't read; empty: they are
     slug: str = ""
     made: Made | None = None  # the map of this name that is here already
+    # What the map's answers would be made from: a fingerprint of each (MADE_FROM).
+    made_from: tuple[tuple[str, str], ...] = ()
+    answers: int = 0  # the answers in the map's folder now
+    # Why those can't be used again: what has changed since they were made. Empty: they can.
+    changed: tuple[str, ...] = ()
     problems: tuple[str, ...] = ()
 
     @property
@@ -322,6 +347,19 @@ def _answers(folder: Path) -> list[Path]:
         return [entry for entry in folder.iterdir() if is_answer(entry.name) and entry.is_file()]
     except OSError:
         return []
+
+
+def fingerprint(paths: Iterable[Path]) -> str:
+    """One fingerprint of some files: of each one's name and of all it holds, whatever order
+    they come in. A file that can't be read counts as one that holds nothing."""
+    whole = hashlib.sha256()
+    for path in sorted(paths, key=lambda path: (path.name, str(path))):
+        held = hashlib.sha256()
+        with contextlib.suppress(OSError), open(path, "rb") as file:
+            for block in iter(lambda: file.read(1 << 20), b""):
+                held.update(block)
+        whole.update(f"{path.name}\0{held.hexdigest()}\n".encode())
+    return whole.hexdigest()
 
 
 def _now() -> str:
@@ -610,6 +648,15 @@ class Maps:
             problems.append(BEING_MADE.capitalize() + ".")
         with contextlib.suppress(MapError):
             found = replace(found, made=self.made(slug))
+        if commit:
+            made_from = self._made_from(git, wanted.ref, pattern, name, codex=not no_codex)
+            answers = len(_answers(self.folder / slug))
+            found = replace(
+                found,
+                made_from=tuple(made_from.items()),
+                answers=answers,
+                changed=self._changed(self.folder / slug, made_from) if answers else (),
+            )
         return replace(
             found,
             commit=commit,
@@ -712,6 +759,59 @@ class Maps:
             pass
         return slug_of(name, model, mark_of(name, project))
 
+    def _made_from(
+        self, git: list[str], ref: str, pattern: str, name: str, codex: bool
+    ) -> dict[str, str]:
+        """What a map's answers are made from, each as a fingerprint (MADE_FROM): the session
+        logs the pattern takes in, the project's Codex threads where they are read, the
+        snapshot's commit, and the prototype's own files with its codebook."""
+        commit = self._run([*git, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"])[1]
+        rules = [*self.script.parent.glob("*.py"), self.script.parent.parent / CODEBOOK]
+        return {
+            "sessions": fingerprint(Path(path) for path in glob.glob(pattern)),
+            "codex": fingerprint(self._codex_threads(name)) if codex else "",
+            "snapshot": commit.strip(),
+            "rules": fingerprint(path for path in rules if path.is_file()),
+        }
+
+    def _codex_threads(self, name: str) -> list[Path]:
+        """The Codex threads the prototype reads for a project of this name, by its own rule
+        (`codex_threads` there): the ones Codex's list has as started in a folder whose path
+        holds the name."""
+        listed = self.home / ".codex" / "state_5.sqlite"
+        try:
+            base = sqlite3.connect(f"{listed.as_uri()}?mode=ro", uri=True)
+            try:
+                rows = base.execute(
+                    "select rollout_path from threads where cwd like ?", (f"%{name}%",)
+                ).fetchall()
+            finally:
+                base.close()
+        except (sqlite3.Error, ValueError):
+            return []
+        found = []
+        for (kept,) in rows:
+            for path in (Path(str(kept)), Path(f"{kept}.zst")):
+                if path.is_file():
+                    found.append(path)
+                    break
+        return found
+
+    @staticmethod
+    def _changed(folder: Path, made_from: Mapping[str, str]) -> tuple[str, ...]:
+        """Why the answers in a map's folder can't be used again for a map made from
+        `made_from`: which of it isn't what the folder's record says they were made from.
+        Empty when all of it is. A folder whose record doesn't say (a map from before the
+        pages kept it, or one the prototype's own command wrote) has answers nobody can
+        vouch for."""
+        try:
+            was = json.loads((folder / RECORD).read_text(encoding="utf-8")).get("made_from")
+        except (OSError, ValueError, AttributeError):
+            was = None
+        if not isinstance(was, dict) or not was:
+            return (NOT_KEPT,)
+        return tuple(why for key, why in MADE_FROM.items() if was.get(key) != made_from.get(key))
+
     def _folders(self, pattern: str) -> list[Folder]:
         """The folders whose logs the pattern takes in, with how many and how large."""
         found: dict[str, list[int]] = {}
@@ -759,7 +859,14 @@ class Maps:
                 "why": "",
                 "failed": 0,
                 "sample": bool(look.wanted.sessions),
+                "made_from": dict(look.made_from),
             }
+            earlier = self._set_aside(folder, everything=True) if look.changed else 0
+            if look.changed and _answers(folder):
+                raise MapError(
+                    "the answers in the map's folder were made from other input, and couldn't"
+                    " be set aside"
+                )
             cut_off = self._set_aside(folder)
             job = MapJob(
                 slug=look.slug,
@@ -769,6 +876,12 @@ class Maps:
                 started=started,
                 limit_usd=self.limit_usd,
             )
+            if earlier:
+                files = "1 answer was" if earlier == 1 else f"{earlier:,} answers were"
+                job.lines.append(
+                    f"(the pages: {files} made from other input and set aside, so everything"
+                    f" is asked again: {'; '.join(look.changed)})"
+                )
             if cut_off:
                 files = "1 answer was" if cut_off == 1 else f"{cut_off:,} answers were"
                 job.lines.append(
@@ -845,16 +958,29 @@ class Maps:
         return folder
 
     @staticmethod
-    def _set_aside(folder: Path) -> int:
+    def _set_aside(folder: Path, everything: bool = False) -> int:
         """Rename the answers in a map's folder that can't be read, and say how many. An
         answer is cut off when the program is stopped, or the machine is, while it is being
         written. The prototype doesn't ask again what it has a file for, and would fail on
-        that file each time it is run: set aside, the question is asked again."""
-        cut_off = [path for path in _answers(folder) if cost_of(path) is None]
-        for path in cut_off:
-            with contextlib.suppress(OSError):
-                path.replace(path.with_name(path.name + CUT_OFF_ANSWER))
-        return len(cut_off)
+        that file each time it is run: set aside, the question is asked again.
+
+        With `everything`, every answer is set aside: they were made from other sessions,
+        another snapshot or other rules, and the prototype would use them as they are. One
+        that can't be renamed is removed: an answer left in place would be used."""
+        if not everything:
+            cut_off = [path for path in _answers(folder) if cost_of(path) is None]
+            for path in cut_off:
+                with contextlib.suppress(OSError):
+                    path.replace(path.with_name(path.name + CUT_OFF_ANSWER))
+            return len(cut_off)
+        earlier = _answers(folder)
+        for path in earlier:
+            try:
+                path.replace(path.with_name(path.name + EARLIER_ANSWER))
+            except OSError:
+                with contextlib.suppress(OSError):
+                    path.unlink()
+        return len(earlier)
 
     def stop(self, slug: str, why: str = STOPPED_HERE) -> bool:
         """Stop the map being made, with every call it has going. The answers it has are

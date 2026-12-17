@@ -6,10 +6,12 @@ answers are made up."""
 import json
 import os
 import re
+import sqlite3
 import stat
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -27,10 +29,13 @@ from comprehension_analysis.judge_ui.local import LocalLogs
 from comprehension_analysis.judge_ui.oversight import (
     BY_HAND,
     CODE,
+    CODEBOOK,
     CUT_OFF,
     FAILED,
     MADE,
+    MADE_FROM,
     MAKING,
+    NOT_KEPT,
     PAGES,
     RECORD,
     SCRIPT,
@@ -39,6 +44,7 @@ from comprehension_analysis.judge_ui.oversight import (
     MapError,
     Maps,
     Wanted,
+    fingerprint,
     is_answer,
     key_of,
     mark_of,
@@ -530,9 +536,12 @@ def test_a_map_made_before_folders_had_the_mark_keeps_its_folder(settings, tmp_p
     (old / RECORD).write_text(json.dumps({**record, "state": MADE}))
     (old / "aaaaaaaa.turn.0.a.json").write_text('{"_meta": {"cost_usd": 0.5}}')
 
-    # Made again from the same checkout, by the same name, it goes on where its answers are.
+    # Made again from the same checkout, by the same name, it keeps the folder it has. Its
+    # record is from before the pages kept what answers were made from, so the answer is
+    # set aside, not used.
     assert _made(client, project, maps) == "tidebot-haiku"
-    assert maps.of("tidebot-haiku").before == {"aaaaaaaa.turn.0.a.json"}
+    assert maps.of("tidebot-haiku").before == frozenset()
+    assert (old / "aaaaaaaa.turn.0.a.json.earlier").read_text() == '{"_meta": {"cost_usd": 0.5}}'
     # Another checkout's map by that folder name isn't taken for this one's.
     (old / RECORD).write_text(json.dumps({**record, "repo": "~/elsewhere/tidebot"}))
     assert maps.look(Wanted(repo=str(project.repo), ref="main"), SIGNED_IN).slug == project.slug
@@ -714,6 +723,177 @@ def test_answers_cut_off_while_written_are_set_aside_and_asked_again(settings, t
         "(the pages: 2 answers were cut off while being written, and set aside to be asked again)"
     )
     assert "set aside to be asked again" in _text(client.get(f"/maps/{slug}"))
+
+
+def test_answers_are_used_again_only_for_what_they_were_made_from(settings, tmp_path, claude):
+    project = Project(tmp_path, settings, answers=3)
+    client, maps, _ = _pages(project)
+    wanted = Wanted(repo=str(project.repo), ref="main")
+    slug = _made(client, project, maps)
+    folder = maps.folder / slug
+    answers = {f"aaaaaaaa.turn.{number}.a.json" for number in range(3)}
+
+    def look():
+        found = maps.look(wanted, SIGNED_IN)
+        return found.answers, found.changed
+
+    def again(**plan) -> str:
+        project.plan(**plan)
+        assert _made(client, project, maps) == slug
+        return maps.of(slug).said[0]
+
+    def set_aside() -> set[str]:
+        return {path.name.removesuffix(".earlier") for path in folder.glob("*.earlier")}
+
+    # The record keeps a fingerprint of each thing the answers were made from.
+    made_from = json.loads((folder / RECORD).read_text())["made_from"]
+    assert list(made_from) == list(MADE_FROM) and made_from["codex"] == ""
+    assert made_from["snapshot"] == _git(project.repo, "rev-parse", "main").strip()
+    assert all(re.fullmatch(r"[0-9a-f]{64}", made_from[key]) for key in ("sessions", "rules"))
+    # With all of it as it was, the answers are used: a map that was stopped goes on from
+    # where it stopped, and the page says so before it is started.
+    assert look() == (3, ())
+    page = _text(client.post("/maps/check", data=project.form()))
+    assert "The 3 answers it has are kept, and only what wasn't answered is asked" in page
+    again(answers=0)
+    assert maps.of(slug).before == answers and not set_aside()
+
+    # A session goes on. The prototype would use the answers as they are, by their files'
+    # names: the page says they are set aside, and they are, before it is started.
+    log = project.logs / f"{SESSION}.jsonl"
+    more = json.dumps(_entry("user", 11, "and round the mean to two places")) + "\n"
+    log.write_bytes(log.read_bytes() + more.encode())
+    assert look() == (3, (MADE_FROM["sessions"],))
+    page = _text(client.post("/maps/check", data=project.form()))
+    assert (
+        "Since its answers were made, the sessions aren't what they were (one has gone on" in page
+    )
+    assert "so the 3 answers it has are set aside and everything is asked again." in page
+    said = again(answers=1)
+    job = maps.of(slug)
+    assert (job.before, job.answers) == (frozenset(), 1) and set_aside() == answers
+    assert said == (
+        "(the pages: 3 answers were made from other input and set aside, so everything is"
+        f" asked again: {MADE_FROM['sessions']})"
+    )
+    assert "set aside, so everything is asked again" in _text(client.get(f"/maps/{slug}"))
+    # The record now says what the new answer was made from.
+    assert look() == (1, ())
+
+    # So with one session more, another snapshot, and the prototype's own files.
+    def one_more_session() -> None:
+        (project.logs / "dddddddd-1111-4222-8333-444444444444.jsonl").write_bytes(LOG)
+
+    def another_snapshot() -> None:
+        (project.repo / "src" / "calc.py").write_text(FINAL + "\n# rounded\n")
+        _git(project.repo, "commit", "-q", "-am", "rounding")
+
+    def the_prototype() -> None:
+        project.script.write_text(PROTOTYPE + "# its prompt says something else now\n")
+
+    def its_codebook() -> None:
+        codebook = project.script.parent.parent / CODEBOOK
+        codebook.parent.mkdir(exist_ok=True)
+        codebook.write_text("# Oversight map codebook\n\nSupport: what holds the behaviour up.\n")
+
+    for change, key in (
+        (one_more_session, "sessions"),
+        (another_snapshot, "snapshot"),
+        (the_prototype, "rules"),
+        (its_codebook, "rules"),
+    ):
+        change()
+        assert look() == (1, (MADE_FROM[key],)), key
+        assert MADE_FROM[key] in again(answers=1), key
+        assert look() == (1, ()), key
+    # What isn't the map's input changes nothing: another project's session, a file of the
+    # checkout that isn't committed, the prototype's plan beside it.
+    (project.projects / "-work-garden" / "eeeeeeee-1111-4222-8333-444444444444.jsonl").write_bytes(
+        LOG
+    )
+    (project.repo / "notes.txt").write_text("not committed\n")
+    project.plan(answers=2)
+    assert look() == (1, ())
+    # Two things at once are both said.
+    one_more = project.logs / "ffffffff-1111-4222-8333-444444444444.jsonl"
+    one_more.write_bytes(LOG)
+    _git(project.repo, "commit", "-q", "--allow-empty", "-m", "nothing")
+    assert look() == (1, (MADE_FROM["sessions"], MADE_FROM["snapshot"]))
+    page = _text(client.post("/maps/check", data=project.form()))
+    assert f"{MADE_FROM['sessions']} and {MADE_FROM['snapshot']}." in page.replace("&#x27;", "'")
+    assert "so the 1 answer it has is set aside" in page
+    again(answers=1)
+
+    # A record that doesn't say what the answers were made from vouches for none of them.
+    record = json.loads((folder / RECORD).read_text())
+    del record["made_from"]
+    (folder / RECORD).write_text(json.dumps(record))
+    assert look() == (1, (NOT_KEPT,))
+    page = _text(client.post("/maps/check", data=project.form()))
+    assert "what they were made from wasn't kept with them, so nothing says they fit" in page
+    assert NOT_KEPT in again(answers=1) and look() == (1, ())
+    # And a folder with no answers has nothing to set aside, whatever its record says.
+    for path in folder.glob("aaaaaaaa.turn.*.json"):
+        path.unlink()
+    assert look() == (0, ())
+
+
+def test_the_codex_threads_a_map_reads_are_part_of_what_its_answers_are_made_from(
+    settings, tmp_path, claude
+):
+    project = Project(tmp_path, settings, answers=1)
+    client, maps, _ = _pages(project)
+    wanted = Wanted(repo=str(project.repo), ref="main")
+    # A machine with Codex threads and the command that reads them: one thread of this
+    # project, kept packed as Codex keeps an older one, and one of another project.
+    codex = project.home / ".codex"
+    (codex / "sessions").mkdir(parents=True)
+    ours, others = codex / "sessions" / "rollout-1.jsonl", codex / "sessions" / "rollout-2.jsonl"
+    Path(f"{ours}.zst").write_bytes(b"a packed thread")
+    others.write_bytes(b"another project's thread")
+    listed = sqlite3.connect(codex / "state_5.sqlite")
+    listed.execute("create table threads (rollout_path text, cwd text, created_at integer)")
+    rows = [(str(ours), "/work/tidebot", 1), (str(others), "/work/garden", 2)]
+    listed.executemany("insert into threads values (?, ?, ?)", rows)
+    listed.commit()
+    listed.close()
+    maps._has = lambda command: True
+
+    slug = _made(client, project, maps)
+    made_from = json.loads((maps.folder / slug / RECORD).read_text())["made_from"]
+
+    assert made_from["codex"] == fingerprint([Path(f"{ours}.zst")])
+    assert maps.look(wanted, SIGNED_IN).changed == ()
+    # The project's thread goes on: the answers aren't for it any more. Another project's
+    # thread changes nothing.
+    others.write_bytes(b"another project's thread, longer")
+    assert maps.look(wanted, SIGNED_IN).changed == ()
+    Path(f"{ours}.zst").write_bytes(b"a packed thread, longer")
+    assert maps.look(wanted, SIGNED_IN).changed == (MADE_FROM["codex"],)
+    # Left out, as with the form's box unticked, they aren't part of it: the answers were
+    # made with them, so they don't fit a map without them either.
+    without = maps.look(replace(wanted, codex=False), SIGNED_IN)
+    assert dict(without.made_from)["codex"] == "" and without.changed == (MADE_FROM["codex"],)
+    # A list that can't be read is a machine with no thread of the project.
+    (codex / "state_5.sqlite").write_bytes(b"not a database")
+    assert dict(maps.look(wanted, SIGNED_IN).made_from)["codex"] == fingerprint([])
+
+
+def test_a_fingerprint_is_of_names_and_of_what_files_hold(tmp_path):
+    one, two = tmp_path / "one.jsonl", tmp_path / "two.jsonl"
+    one.write_bytes(b"first")
+    two.write_bytes(b"second")
+    both = fingerprint([one, two])
+
+    assert both == fingerprint([two, one]) and re.fullmatch(r"[0-9a-f]{64}", both)
+    assert fingerprint([one]) != both != fingerprint([])
+    two.write_bytes(b"second, and more")
+    assert fingerprint([one, two]) != both
+    # The same bytes under another name are another file, and so is one that has gone.
+    two.write_bytes(b"second")
+    renamed = two.rename(tmp_path / "three.jsonl")
+    assert fingerprint([one, renamed]) != both
+    assert fingerprint([one, tmp_path / "two.jsonl"]) != both
 
 
 def test_a_map_stops_by_itself_when_its_answers_pass_the_limit(settings, tmp_path, claude):
@@ -1057,3 +1237,18 @@ def test_the_prototype_itself_makes_a_map_the_pages_serve(settings, tmp_path, cl
     assert (made.answers, maps.of(slug).answers) == (10, 1)
     assert len([asked for asked in claude.asked if "--system-prompt-file" in asked["args"]]) == 11
     assert json.loads(cut.read_text())["evidence"] and cut.with_name(cut.name + ".cut-off").exists()
+
+    # The session goes on. By its files' names the prototype would use every answer it has,
+    # the grouping into areas too, for a session that isn't the one they were made from. The
+    # pages set them aside first, so all of it is asked again, the new turn with the rest.
+    log = project.logs / f"{SESSION}.jsonl"
+    more = json.dumps(_entry("user", 11, "why is the mean taken that way?")) + "\n"
+    log.write_bytes(log.read_bytes() + more.encode())
+    assert _made(client, project, maps) == slug
+    made = maps.made(slug)
+    assert made.state == MADE, (made.why, maps.said(slug)[-12:])
+    assert "turn calls to make: 10 of 10" in maps.said(slug)
+    assert (made.answers, maps.of(slug).answers) == (12, 12)
+    assert len([asked for asked in claude.asked if "--system-prompt-file" in asked["args"]]) == 23
+    assert len(list((maps.folder / slug).glob("*.json.earlier"))) == 10
+    assert "why is the mean taken that way?" in client.get(f"{files}/data.js").text

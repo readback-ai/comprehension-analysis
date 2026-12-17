@@ -2018,11 +2018,34 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         notes = []
         if found.made is not None and found.ready:
             at_ = _time(found.made.finished or found.made.started)
-            notes.append(
+            here = (
                 f"A map of {found.name} by this judge is here already"
                 + (f", from {place.when(at_)}" if at_ else "")
-                + ". This makes it again in the same folder: the answers it has are kept."
+                + ". This makes it again in the same folder."
             )
+            has = (
+                "1 answer it has is"
+                if found.answers == 1
+                else f"{found.answers:,} answers it has are"
+            )
+            if found.changed == (oversight.NOT_KEPT,):
+                here += (
+                    f" The {has} set aside and everything is asked again: what they were made"
+                    " from wasn't kept with them, so nothing says they fit the sessions, the"
+                    " snapshot and the prototype as they are now."
+                )
+            elif found.changed:
+                here += (
+                    f" Since its answers were made, {' and '.join(found.changed)}. An answer"
+                    f" is only good for what it was made from, so the {has} set aside and"
+                    " everything is asked again."
+                )
+            elif found.answers:
+                here += (
+                    f" The {has} kept, and only what wasn't answered is asked: the sessions,"
+                    " the snapshot and the prototype are what they were when those were made."
+                )
+            notes.append(here)
         return {
             "checks": checks,
             "problems": list(found.problems),

@@ -1781,7 +1781,8 @@ def map_check_page(site: Site, view: Mapping, token: str) -> str:
         " sessions with about 660 human turns. A small project takes a few minutes, a large"
         f" one an hour or more.{escape(limit)} The answers are kept in the map's folder:"
         " stopping loses none of them, and making the map again asks only what wasn't"
-        " answered.</p>"
+        " answered, as long as the sessions, the snapshot and the prototype are what they"
+        " were. Once one of them has changed, everything is asked again.</p>"
         f'<form method=post action="{site.prefix}/maps">{_token(token)}'
         f"{_map_fields(view['fields'])}"
         "<label class=pick><input type=checkbox name=mine required> These sessions are mine"

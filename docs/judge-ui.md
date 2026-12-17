@@ -530,11 +530,22 @@ What holds for a map made here:
   give about $6 at list price on Haiku for 11 sessions with about 660 human turns. A map
   stops by itself when Claude Code's figure for its answers passes the pages' limit
   (`--max-usd`, $50 unless given).
-- **Nothing is asked twice.** The prototype keeps each answer in the map's folder. Stopping
-  loses none of them, and making the map again asks only what has no answer: the sessions
-  that are new, and the calls that failed. An answer cut off while it was being written is
-  set aside and asked again: by itself the prototype would fail on that file each time.
-  Another judge's map is another folder.
+- **Nothing is asked twice, and an answer is used only for what it was made from.** The
+  prototype keeps each answer in the map's folder. Stopping loses none of them, and making
+  the map again asks only what has no answer: a map that was stopped goes on from where it
+  stopped, and a call that failed is made again. An answer cut off while it was being
+  written is set aside and asked again: by itself the prototype would fail on that file
+  each time. Another judge's map is another folder.
+
+  The prototype goes by an answer's file name alone. After a session has gone on, a name
+  can stand for another file's parts, and the grouping into areas for other parts. So the
+  map's record keeps a fingerprint of what its answers were made from: the session logs,
+  the Codex threads where they are read, the snapshot's commit, and the prototype's own
+  files with its codebook. When any of it is no longer what it was, the answers are set
+  aside (`.earlier` is added to their names) and everything is asked again. The page that
+  says what a map would read says which it will be, before anything is started. The same
+  holds for a map from before the pages kept this, and for one the prototype's own command
+  wrote: nothing says what their answers were made from.
 - **It stops with the pages.** The prototype runs as a program of its own. Stop, the limit
   and the end of the pages each stop it together with every call it has going: a map is
   never left asking a model with nobody there. A call that doesn't stop when asked is killed
