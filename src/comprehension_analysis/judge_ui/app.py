@@ -1,17 +1,21 @@
 """The judge pages' web app (FastAPI). Run it with `uv run judge-ui`.
 
-On your own machine the pages open on the button that uploads sessions, and the list of
-projects (front.py):
+On your own machine the pages are three steps (front.py): upload sessions, analyze, read
+the map.
 
-- `/`: the button, and the projects to pick from: this machine's own, a git repository each
-  with every folder its sessions ran in (local.py). `POST /sessions/upload` takes a log and
-  sends it to the project its session ran in, or makes a project of it;
-- `/projects/<key>`: a project's page, which is its oversight map: the scorecard, with
-  `/queue` and `/reader` beside it and `/sessions` for the list of its sessions. Where there
-  is no map yet it is the form that makes one: `POST .../analyze` starts it with the model
-  picked, and `POST .../stop` stops it. `POST .../read` opens a session, and
-  `POST .../judge` gives the ticked ones to a judge. For a project of uploaded sessions,
-  `POST .../code` says where its code is, and `POST .../uncode` takes that back;
+- `/`: the question, the three steps, and the button that starts on the first; and the
+  projects someone has brought this far already;
+- `/upload`: the first step. The sessions Claude Code saved on this machine, a project at a
+  time: a git repository each, with every folder its sessions ran in (local.py). Choosing
+  one leads to its page. `POST /sessions/upload` takes a log from another machine and sends
+  it to the project its session ran in, or makes a project of it;
+- `/projects/<key>`: a project's page. Where there is no map yet it is the second step, the
+  form that makes one: `POST .../analyze` starts it with the model picked, and
+  `POST .../stop` stops it. Then it is the third, its oversight map: the scorecard, with
+  `/queue` and `/reader` beside it and `/sessions` for the list of its sessions.
+  `POST .../read` opens a session, and `POST .../judge` gives the ticked ones to a judge.
+  For a project of uploaded sessions, `POST .../code` says where its code is (one of this
+  machine's projects, or a folder), and `POST .../uncode` takes that back;
 - `/demo`: the same, for the sample project (sample.py);
 - `/outside`: sessions other people made public: a newer SWE-chat release's (pool.py), and
   what Entire.io saved in a public GitHub repo (github.py);
@@ -266,7 +270,9 @@ MAP_ON_A_PLAN = (
 )
 MAP_BILLED = "This login isn't a plan's: each call is billed by the token to its account."
 # A project's own page, where its map is made with one button.
-SCRATCH_ABOUT = "Sessions that ran outside any git repository"
+SCRATCH_ABOUT = "Sessions that ran in a folder that isn't a git project"
+MOST_CHOICES = 12  # projects the first step lists at a time: the ones worked in latest
+PREVIEWED = 3  # of each, the sessions whose first words are shown
 WHAT_A_MAP_IS = (
     "Its oversight map reads the project's code and its {sessions} with a coding agent, and"
     " marks every part of the code: looked at by you, reviewed only by another AI, or looked"
@@ -794,9 +800,9 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         }
 
     @router.get("/", response_class=HTMLResponse)
-    def home(request: Request, q: str = "") -> str:
+    def home(request: Request) -> str:
         if place.front:
-            return front.projects_page(site, projects_view(q[:200]), place.token(request))
+            return front.projects_page(site, projects_view())
         found = runs()
         job = place.current()
         setup = {
@@ -2322,6 +2328,34 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             line += f" {job.failed:,} calls failed." if job.failed > 1 else " 1 call failed."
         return line
 
+    def map_stage(slug: str) -> str:
+        """What the map being made is doing, in a few words for someone who is waiting: the
+        line under the bar on its project's page. The prototype reads the code and the
+        sessions first, then asks about each thing the human said, then makes the map of the
+        answers. How many answers there are and what they cost is `map_count`'s to say."""
+        job = maps_here().of(slug)
+        if job is None or not job.running:
+            return ""
+        if not job.turn_calls:
+            stage = "Reading the code and the sessions."
+        elif job.turn_answers >= job.turn_calls[0]:
+            stage = "Putting the map together."
+        else:
+            stage = f"{job.turn_answers:,} of {job.turn_calls[0]:,} questions answered."
+        if job.failed:
+            failed = "1 call" if job.failed == 1 else f"{job.failed:,} calls"
+            stage += f" {failed} failed so far."
+        return stage
+
+    def map_part(slug: str) -> int | None:
+        """How far the map being made is, as a part of a hundred, once that can be said: the
+        prototype says how many questions about what the human said it has to ask as it
+        starts on them, and those are most of what it asks. None before then."""
+        job = maps_here().of(slug)
+        if job is None or not job.running or not job.turn_calls or not job.turn_calls[0]:
+            return None
+        return min(99, 100 * job.turn_answers // job.turn_calls[0])
+
     @router.get("/maps/{slug}/status")
     def map_status(request: Request, slug: str) -> JSONResponse:
         need_runner(at(request))
@@ -2333,6 +2367,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 "state": made.state,
                 "lines": maps.said(slug),
                 "count": map_count(slug),
+                "stage": map_stage(slug),
+                "part": map_part(slug),
             }
         )
 
@@ -2676,60 +2712,105 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         year = "" if here.year == datetime.now().astimezone().year else f", {here.year}"
         return f"{here:%b} {here.day}{year}"
 
-    def projects_view(typed: str = "") -> dict:
-        """The first page: what an upload takes, this machine's projects, and the way to the
-        sample."""
+    def project_rows() -> list[tuple[Group, dict]]:
+        """This machine's projects, each with what a list says of it: its page's address,
+        its name, a tag and a note where one is needed, how many sessions it has, the day of
+        the last, and where its map stands (None: it has none)."""
         local = place.local
         listed = place.maps.listed() if place.maps is not None else []
-
-        def stands(shown: Shown) -> tuple[str, str] | None:
-            """Where the project's map stands, as the kind and the words of the mark in its
-            row. None: it has none."""
-            found = maps_of(shown, listed)
-            if not found:
-                return None
-            if found[0].state == oversight.MAKING:
-                return ("running", "Analyzing")
-            return ("ready", "Map ready") if found[0].ready else ("part", "Not finished")
-
         groups = local.groups() if local is not None and local.here else []
         named = Counter(group.name.lower() for group in groups)
         rows = []
         for group in groups:
             shown = shown_group(local, group)
+            found = maps_of(shown, listed)
+            stands = None
+            if found and found[0].state == oversight.MAKING:
+                stands = ("running", "Analyzing")
+            elif found:
+                stands = ("ready", "Map ready") if found[0].ready else ("part", "Not finished")
             note = ""
             if group.scratch:
                 note = SCRATCH_ABOUT
             elif named[group.name.lower()] > 1:  # two of one name: where each is
                 note = group.path
             rows.append(
-                {
-                    "address": shown.address,
-                    "name": group.name,
-                    "tag": "Uploaded" if group.uploaded else "",
-                    "note": note,
-                    "count": group.count,
-                    "when": a_day(group.changed),
-                    "map": stands(shown),
-                }
+                (
+                    group,
+                    {
+                        "address": shown.address,
+                        "name": group.name,
+                        "tag": "Uploaded" if group.uploaded else "",
+                        "note": note,
+                        "count": group.count,
+                        "when": a_day(group.changed),
+                        "map": stands,
+                    },
+                )
             )
+        return rows
+
+    def sample_address() -> str:
+        if place.sample is None:
+            return ""
+        with contextlib.suppress(HTTPException):
+            return shown_sample().address
+        return ""
+
+    def projects_view() -> dict:
+        """The first page: the three steps, the way into the first of them, and the projects
+        someone has already brought this far: the ones with a map, and the ones uploaded."""
+        rows = project_rows()
+        local = place.local
+        takes = place.own is not None and place.own.can_add
+        return {
+            **going(),
+            "projects": [row for group, row in rows if row["map"] or group.uploaded],
+            # What Claude Code saved here: not what was uploaded, wherever that was put.
+            "found": sum(
+                member.count for group, _ in rows for member in group.members if not member.uploaded
+            ),
+            "choose": f"{prefix}/upload" if local is not None else "",
+            "upload": bool(local is not None and takes and uploads_here()),
+            "sample": sample_address(),
+            "outside": site.outside,
+            "study": site.study,
+        }
+
+    def choose_view(typed: str = "") -> dict:
+        """The first step's page: the sessions Claude Code has saved on this machine, a
+        project at a time, each with its newest few as its files' first words show them; and
+        the way to bring a file from somewhere else."""
+        local = local_here()
+        rows = project_rows()
         words = plain(typed).split()
-        rows = [row for row in rows if all(word in plain(row["name"]) for word in words)]
-        sample = ""
-        if place.sample is not None:
-            with contextlib.suppress(HTTPException):
-                sample = shown_sample().address
+        picks, scratch = [], None
+
+        def with_files(group: Group, row: dict) -> dict:
+            newest = local.sessions(group, PREVIEWED)
+            files = [{"when": place.when(log.changed), "starts": log.starts} for log in newest]
+            return {**row, "files": files}
+
+        for group, row in rows:
+            if group.scratch:
+                scratch = with_files(group, row) if not words else None
+            elif all(word in plain(group.name) for word in words):
+                picks.append((group, row))
+        shown = [with_files(group, row) for group, row in picks[:MOST_CHOICES]]
         login = place.claude_login()
         takes = place.own is not None and place.own.can_add
         return {
             **going(),
-            "projects": rows,
+            "projects": shown,
+            "more": len(picks) - len(shown),
+            "scratch": scratch,
             "typed": typed,
-            "sample": sample,
-            "where": local.where if local is not None else "",
-            "local": bool(groups),
+            "where": local.where,
             "login": login.problem if login is not None and place.maps is not None else "",
             "upload": {"most_files": MOST_FILES} if takes and uploads_here() else None,
+            "sample": sample_address(),
+            "outside": site.outside,
+            "study": site.study,
         }
 
     def map_shown(shown: Shown, made: Made, maps: Maps) -> dict:
@@ -2761,6 +2842,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "why": made.why,
             "failed": made.failed if made.state != oversight.MAKING else 0,
             "count": map_count(made.slug),
+            "stage": map_stage(made.slug),
+            "part": map_part(made.slug),
             "lines": maps.said(made.slug) if made.state == oversight.MAKING else [],
             "key": maps.key,
         }
@@ -2822,6 +2905,13 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "scratch": shown.scratch,
             "no_code": shown.uploaded,
             "typed": typed,
+            # The projects whose code is on this machine: one of them may be the code an
+            # uploaded project's sessions are about, and is picked with a press.
+            "known": [
+                (group.key, group.name)
+                for group in (shown.logs.groups() if shown.uploaded else [])
+                if group.checkout
+            ][:MOST_CHOICES],
             "count": shown.count,
             "map": map_shown(shown, made, maps) if made is not None and maps is not None else None,
             "others": [
@@ -3126,14 +3216,21 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         local = local_here()
         folders = shown.group.placed if take_out else shown.folders
         typed = "" if take_out else one(fields, "folder")[:1000]
+        where = typed
         try:
             if not take_out and not shown.uploaded:
                 raise LocalError("this project's code is on this machine already")
-            if not take_out and not typed:
-                raise LocalError("type the folder its code is in")
+            picked = "" if take_out else one(fields, "project")
+            if picked:  # one of this machine's projects, picked from the page's list of them
+                other = local.group(picked)
+                if other is None or not other.checkout:
+                    raise LocalError("that isn't a project with code on this machine")
+                where = other.checkout
+            if not take_out and not where:
+                raise LocalError("pick the project it is, or type the folder its code is in")
             if not folders:
                 raise LocalError("none of its sessions were put here that way")
-            await run_in_threadpool(local.place, folders, typed)
+            await run_in_threadpool(local.place, folders, where)
         except LocalError as error:
             problem = capital(settings.redact(str(error))) + "."
             tab = "sessions" if take_out else "scorecard"
@@ -3184,10 +3281,17 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         return tab
 
     @router.get("/projects", response_class=HTMLResponse)
-    def list_projects(request: Request, q: str = "") -> str:
+    def list_projects(request: Request) -> str:
         need_runner(at(request))
         local_here()
-        return front.projects_page(site, projects_view(q[:200]), place.token(request))
+        return front.projects_page(site, projects_view())
+
+    @router.get("/upload", response_class=HTMLResponse)
+    def choose_sessions(request: Request, q: str = "") -> str:
+        """The first step: the sessions on this machine to choose from, and the way to
+        bring a file from somewhere else."""
+        need_runner(at(request))
+        return front.choose_page(site, choose_view(q[:200]), place.token(request))
 
     @router.get("/projects/{key}", response_class=HTMLResponse)
     def one_project(request: Request, key: str, picked: str = Query("", alias="map")):
@@ -3541,8 +3645,9 @@ def create_app(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Comprehension analysis in a browser: upload sessions or pick one of your"
-        " own projects, a sample to try, public datasets, and the study's judge runs"
+        description="Comprehension analysis in a browser, in three steps: upload a project's"
+        " sessions, analyze them, and read how much of the code a person looked at. Also a"
+        " sample to try, public datasets, and the study's judge runs"
     )
     parser.add_argument("--port", type=int, default=8010)
     parser.add_argument(

@@ -58,6 +58,7 @@ MOST_LOGS = 12  # sessions shown of each
 RECENT_LOGS = 4  # of each, when nothing is typed: the latest projects, at a glance
 MOST_LISTED = 300  # sessions listed on a project's own page: the newest
 SCRATCH = "scratch"  # what the sessions that ran in no git repository are listed under
+SCRATCH_NAME = "Not in a git project"  # and what a page calls them
 KEY = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")  # a project, in a page's address
 JOINS = "-_. "  # what joins a project's name to the rest of a folder's, as in app-fix
 SHORTEST_NAME = 3  # a shorter name isn't looked for in a path that is gone
@@ -679,7 +680,7 @@ class LocalLogs:
             groups.append(Group(key, name, "", "", (member,), uploaded=True))
         groups.sort(key=lambda group: (group.changed, group.key), reverse=True)
         if scratch:
-            groups.append(Group(SCRATCH, "Scratch", "", "", tuple(scratch)))
+            groups.append(Group(SCRATCH, SCRATCH_NAME, "", "", tuple(scratch)))
         return groups
 
     def group(self, key: str) -> Group | None:

@@ -10,17 +10,26 @@ then open <http://127.0.0.1:8010/>. The pages listen only on this machine. They 
 agent's sessions, as Claude Code keeps them, and show how much of the code a person looked
 at.
 
-The first page asks one question, how much of your code a person actually looked at, and
-has two ways to answer it. **Upload sessions** is the one large button: the files chosen, or
-dropped anywhere on the page, go to the project their sessions ran in
-([below](#uploading-sessions)). Under it are the **projects** with Claude Code sessions on
-this machine already, a row each ([below](#projects)). Either way the next page is a
-project's, and a project's page is its **oversight map**: how much of its code somebody
-looked at ([below](#the-oversight-map)). Where there is no map yet, the page is one form:
-pick a model, press **Analyze**, and the map fills in on the same page. The bar has the
-lab's name, which leads back to the first page, and one other place, **Public datasets**:
-SWE-chat, what Entire.io saved in a public GitHub repo, a Docent dataset
-([below](#public-datasets)).
+They are three steps, and the first page says so to someone who has never seen them: the
+question (how much of your code did a person actually look at?), what each step is, and one
+large button that starts on the first.
+
+1. **Upload sessions.** The button opens a page that lists the sessions Claude Code has
+   saved on this machine, a project at a time, each with how its newest sessions start.
+   **Choose** takes a project ([below](#projects)). A session file from another machine is
+   brought in on the same page ([below](#uploading-sessions)).
+2. **Analyze.** The project's page is one form: a model, already picked, and **Analyze**. A
+   bar shows how far it is.
+3. **Read the map.** The same page becomes the project's **oversight map**: every part of
+   its code, marked as looked at by you, checked only by another AI, or seen by nobody
+   ([below](#the-oversight-map)).
+
+Each page has one thing to press, and says which of the three steps it is. **See a sample
+map first**, beside the button, shows what comes out of the third step before anything of
+your own is used ([The demo](#the-demo)). Once a project has a map, or was uploaded, the
+first page lists it under **Your projects**. The bar has the lab's name, which leads back to
+the first page, and nothing else: what isn't a project's is a line at the foot of the
+page, **For researchers** ([Public datasets](#public-datasets), and the study's own runs).
 
 A second thing can be made of sessions. A **judge run** has a judge model read each session
 ten ways and say where the agent handed work over and what the person did about it
@@ -35,8 +44,8 @@ anything else.
 
 For your own work, and for the demo: nothing to read a session. To have a judge read one,
 or to make a map, Claude Code installed and signed in on this machine: the judge is asked
-through it, under the login it has here. The first page says so where it isn't. It is the
-`claude` command that is asked: the Claude desktop app has Claude Code in it and doesn't
+through it, under the login it has here. The first step's page says so where it isn't,
+before a project is chosen. It is the `claude` command that is asked: the Claude desktop app has Claude Code in it and doesn't
 put that command in a terminal, so someone who has only used the app
 [installs it](https://code.claude.com/docs/en/setup) and signs in once (`claude`).
 
@@ -61,8 +70,9 @@ is missing:
 - Only for scoring, and for reading on the raters' episodes: the label export
   (`uv run export-labels`). It holds every rater's labels, so it is the PI's to make and keep.
 
-The study's page is on the bar where something of the study is on the machine (a Docent
-key, a calibration session converted, the label export). It is at `/study` either way.
+The study's page is linked from the foot of the first page where something of the study is
+on the machine (a Docent key, a calibration session converted, the label export). It is at
+`/study` either way.
 
 ## The demo
 
@@ -78,7 +88,7 @@ kept them, in a projects folder of the sample's own. Nothing is written into you
 `~/.claude`. From there it is a project like any other, with the page any project has: its
 sessions can be read and given to a judge, and the map can be made of it. It isn't one of
 the machine's own projects, so it isn't in their list: the first page has the way to it
-under the list, **Try it on a sample project**.
+beside its button, **See a sample map first**, and so has the first step's page.
 
 **It comes with a map already made**, so its page opens on the scorecard at once
 (`sample_data/data.js`). `sample_data/map.json` says who answered in that one, and the
@@ -102,13 +112,19 @@ levels). Where the prototype or the sample changes, the map that ships is made a
 
 ## Projects
 
-Under the button, the first page lists the projects with Claude Code sessions on this
-machine, the one worked in latest first. A row is the project's name, how many sessions it
-has and the day of the last, and **Map ready** where it has a map. Where a project is on the
-disk isn't on the list, unless two go by one name. Claude Code writes one `.jsonl` file a
-session under `~/.claude/projects/`, in a hidden folder named for the path the session ran
-in. Looking reads names, dates and a log's first lines. Nothing is copied, converted or sent
-by looking.
+**Upload sessions** leads to the first step's page (`/upload`), which asks which project to
+check and lists the projects with Claude Code sessions on this machine, the one worked in
+latest first. A project is shown as its files would be in a folder window, without one
+being opened: its name, how many sessions it has, and its newest three, each with when it
+was written and how the human's first words start. **Choose** is its one button (**Open**,
+where it has a map already). Where a project is on the disk isn't on the list, unless two
+go by one name. A machine with more than twelve projects shows the twelve worked in latest,
+and a box finds the others by name.
+
+Claude Code writes one `.jsonl` file a session under `~/.claude/projects/`, in a hidden
+folder named for the path the session ran in. Looking reads names, dates and a log's first
+lines. Nothing is copied, converted or sent by looking, and choosing a project copies
+nothing either: its sessions are read where they are.
 
 **A project is a git repository.** Claude Code has a folder for every path, so one piece of
 work is spread over many: the checkout, each working tree added to it, a folder below it, a
@@ -122,8 +138,10 @@ second clone. The list has one row for all of them (`judge_ui/local.py`):
   tree git still has on record, a folder that was under one that is known, or a folder named
   for the project (`app-fix`, for `app`). The list of a project's sessions says which
   folder each ran in, so one that doesn't belong can be seen.
-- What ran in no repository is listed together, last, as **Scratch**. It has no map: there is
-  no code to lay its sessions over.
+- What ran in no repository is listed together, last, as **Not in a git project**, with its
+  newest sessions shown like any project's. It has **Read** where the others have
+  **Choose**, and says why: a map lays sessions over a project's code as git has it, so
+  there is none for these until their folder is a git project.
 
 Which repository a folder is in is read from the files git keeps there (`.git`, and a
 working tree's `gitdir` and `commondir`). No command is run to list the projects. A
@@ -132,10 +150,12 @@ it.
 
 ### Uploading sessions
 
-**Upload sessions** takes Claude Code session files: the `.jsonl` logs, up to 20 at a time,
-each up to 200 MB. Choosing them, or dropping them anywhere on the first page, sends them at
-once, and a line for each says what became of it. Nothing else is asked. When they all went
-to one project its page is next. Otherwise the lines stay, each with the way to its project.
+A session that isn't on this machine comes as its file. Under the list, the first step's
+page has **Sessions from another machine**: **Browse for files** opens the machine's own
+file window, and the page takes what is dropped anywhere on it. It takes Claude Code session
+files: the `.jsonl` logs, up to 20 at a time, each up to 200 MB. They are sent at once, and
+a line for each says what became of it. Nothing else is asked. When they all went to one
+project its page is next. Otherwise the lines stay, each with the way to its project.
 
 A log is sorted by where its own first lines say its session ran, by the rules a folder of
 the machine's own is sorted by:
@@ -149,9 +169,10 @@ the machine's own is sorted by:
   on this one.
 - Any other is a project of its own, marked **Uploaded**, named for the folder its session
   ran in. Its sessions can be read and given to a judge. It has no map until the pages know
-  where its code is: its page asks for **the folder of its git repository on this machine**,
-  and from then on its sessions are that repository's. **Take it out**, on the list of that
-  project's sessions, undoes that.
+  where its code is. Its page asks, and each project on this machine with a checkout is a
+  button there: one press says it is that one. Or **the folder of its git repository on
+  this machine** is typed. From then on its sessions are that repository's. **Take it
+  out**, on the list of that project's sessions, undoes that.
 
 Every log is converted first, as every session brought in is
 ([below](#what-holds-for-every-one-of-them)): one that isn't a Claude Code log, or holds a
@@ -168,11 +189,16 @@ It has a strip under the bar with the project's name and its pages side by side:
 **Oversight map** and **Sessions**, and once there is a map, its **Review queue** and
 **Code reader** between them.
 
-- With no map yet, the page is one form: the model (Haiku unless Sonnet is picked) and
-  **Analyze**. One press makes the map ([below](#the-oversight-map)) and the page shows how
-  it stands, with **Stop**. When it is made the page is the map. What keeps it from being
-  made is said on the same page: Claude Code not signed in, no code of the kinds the map
-  reads, a map already being made.
+- With no map yet, the page is the second step, and says so over its heading: one form,
+  the model (Haiku unless Sonnet is picked) and **Analyze**. One press makes the map
+  ([below](#the-oversight-map)), and the page shows how far it is: a bar that fills as the
+  questions about what the human said are answered (they are most of what is asked; before
+  the prototype has said how many there are, the bar only moves), a few words on what it is
+  doing (reading the code and the sessions, then how many questions are answered, then
+  putting the map together), and **Stop**. How many answers there are, what they cost at
+  list price and what the prototype printed are folded under **What it is doing**. When it
+  is made the page is the map. What keeps it from being made is said on the same page:
+  Claude Code not signed in, no code of the kinds the map reads, a map already being made.
 - One line under the button says where the sessions' text goes, and how Claude Code is
   signed in. The rest is folded under **More options, and what it costs**:
   **Also the judge's turn-by-turn calls**, a box left empty (ticked, the project's newest 20
@@ -214,7 +240,7 @@ project's code, which is only ever read, and only by the map.
 ### How they look
 
 The pages on your own machine have Readback Labs' look, as its website has it: its mark and
-name on a white bar, its paper grey, ink and one blue, a reading serif for the question a
+name on a white bar, with nothing else on it, its paper grey, ink and one blue, a reading serif for the question a
 page asks and for the record of a session, and a sans for everything that is operated
 (`FRONT_STYLE`, in `judge_ui/pages.py`). Both name the website's faces first (Newsreader, IBM
 Plex Sans) and fall back to the system's: no font is fetched, so opening a page asks nothing
@@ -223,7 +249,8 @@ app hosts keep the look they had, with the dark bar that tells them from the rat
 
 ## Public datasets
 
-**Public datasets** is where sessions other people made public come from. Each source says
+**Public datasets** is where sessions other people made public come from. It is linked from
+the foot of the first page (**For researchers**) and is at `/outside`. Each source says
 there what it needs.
 
 - **SWE-chat**: sessions of a newer SWE-chat release than the study's
@@ -463,8 +490,8 @@ in**, in three ways:
 
 - from [a project's page](#projects): reading a session there, or giving it to a judge,
   brings it in;
-- **Upload sessions**, on the first page ([above](#uploading-sessions)): each log is
-  brought in as it is uploaded, and goes to its project;
+- a file from another machine, on the first step's page ([above](#uploading-sessions)):
+  each log is brought in as it is uploaded, and goes to its project;
 - **Public datasets**: the sessions [Entire.io](https://entire.io) saved in a public GitHub
   repo, for a repo that uses it. **Look at the repo** reads none of them: it lists the
   repo's refs with git and asks GitHub once for the repo's license. Then **Pull and
@@ -733,8 +760,8 @@ signed in and what they have finished.
 place of its own (`judge_ui/place.py`), which says who is at a page and which sessions'
 labels they may see, where the runs are kept, how a run is started, and what one may cost.
 `Place` itself is your own machine, as above. Its `front` says whether the pages open on the
-upload button and the list of projects (`judge_ui/front.py`), with a page for each project,
-for public datasets and for the study; `create_app` turns it on. Left off, as a place of another app's
+three steps (`judge_ui/front.py`), with a page for each project, for public datasets and for
+the study; `create_app` turns it on. Left off, as a place of another app's
 has it unless it says otherwise, they are the study's pages: the runs first, **Start a run**,
 and **Add sessions**. A place's `pool` is its list of new sessions
 (`judge_ui/pool.py`), or `None` where there are none. Its `own` is its list of sessions

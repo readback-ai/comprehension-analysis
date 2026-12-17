@@ -121,7 +121,7 @@ def test_a_repositorys_folders_are_one_project_and_the_rest_is_scratch(tmp_path)
     assert [(group.name, group.count, group.trees) for group in groups] == [
         ("seedbank", 8, 7),
         ("kiln-log", 1, 1),
-        ("Scratch", 4, 4),
+        ("Not in a git project", 4, 4),
     ]
     project, other, scratch = groups
     assert project.path == "~/code/seedbank" and project.checkout == str(seedbank)
@@ -264,7 +264,7 @@ def test_a_broken_working_tree_and_a_submodule_are_told_apart(tmp_path):
         ("vanished", 2),
         ("glaze", 1),
         ("kiln-log", 1),
-        ("Scratch", 1),
+        ("Not in a git project", 1),
     ]
 
 

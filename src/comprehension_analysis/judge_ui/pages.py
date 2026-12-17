@@ -482,11 +482,85 @@ body.front .scroll { overflow-x: auto; }
   box-shadow: 0 0 0 1px var(--rule), 0 1px 2px rgba(17, 28, 46, 0.08); }
 .seg label:has(input:focus-visible) { outline: 2px solid var(--blue); outline-offset: 2px; }
 
-/* The first page: the question, the one large button, and the projects. */
-body.front main.home { max-width: 880px; padding-top: 56px; }
+/* The first page: the question, the three steps, and the one large button. */
+body.front main.home { max-width: 940px; padding-top: 56px; }
 body.front main.home > h1 { font-size: clamp(34px, 5.4vw, 52px); line-height: 1.06;
   letter-spacing: -0.022em; max-width: 15em; margin-bottom: 18px; }
-body.front main.home > .lede { font-size: 19px; max-width: 37em; }
+body.front main.home > .lede { font-size: 19px; max-width: 36em; }
+/* The steps. On the first page each says what it is. On the pages of a step they are a
+   strip, with the one a page is at in ink and the ones behind it ticked. */
+ol.steps { list-style: none; counter-reset: step; display: flex; flex-wrap: wrap; gap: 6px 28px;
+  margin: 0 0 30px; padding: 0; font-size: 14.5px; color: var(--faint); }
+ol.steps li { counter-increment: step; display: flex; align-items: center; gap: 9px; }
+ol.steps li::before { content: counter(step); flex: none; width: 24px; height: 24px;
+  border-radius: 50%; border: 1.5px solid var(--rule); box-sizing: border-box; display: grid;
+  place-items: center; font-size: 13px; font-weight: 600; }
+ol.steps b { font-weight: 500; }
+ol.steps li[aria-current] { color: var(--ink); }
+ol.steps li[aria-current] b { font-weight: 600; }
+ol.steps li[aria-current]::before { background: var(--blue); border-color: var(--blue);
+  color: #fff; }
+ol.steps li.done::before { content: "\\2713"; border-color: var(--blue); color: var(--blue); }
+ol.steps.told { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0;
+  margin: 36px 0 30px; background: var(--paper); border: 1px solid var(--line);
+  border-radius: 12px; color: var(--muted); font-size: 15px; line-height: 1.5; }
+ol.steps.told li { display: block; padding: 22px 24px 24px; }
+ol.steps.told li + li { border-left: 1px solid var(--line); }
+ol.steps.told li::before { width: 30px; height: 30px; font-size: 15px; border-color: var(--blue);
+  color: var(--blue); margin-bottom: 12px; }
+ol.steps.told b { display: block; color: var(--ink); font-size: 17.5px; font-weight: 600;
+  margin-bottom: 4px; }
+body.front main.judge p.begin { display: flex; flex-wrap: wrap; gap: 12px 14px; margin: 0 0 12px;
+  max-width: none; }
+body.front main.judge a.go.big, body.front main.judge a.plain.big { display: inline-flex;
+  align-items: center; gap: 10px; font-size: 18px; font-weight: 600; padding: 16px 30px;
+  border-radius: 8px; }
+body.front main.judge .shelf-title { font: 600 15px/1.3 var(--sans); letter-spacing: 0;
+  color: var(--muted); margin: 44px 0 0; padding: 0; border: 0; }
+
+/* The first step: the projects to choose from, each with its newest sessions. */
+body.front main.judge.choose { max-width: 900px; }
+body.front main.judge.choose > .lede { max-width: 40em; margin-bottom: 26px; }
+body.front main.choose form.filter { display: flex; gap: 8px; margin: 0 0 14px; }
+body.front main.choose form.filter input[type=search] { width: min(320px, 100%); }
+.picks { list-style: none; margin: 0; padding: 0; background: var(--paper);
+  border: 1px solid var(--line); border-radius: 12px; }
+.picks > li { padding: 18px 20px 16px; }
+.picks > li + li { border-top: 1px solid var(--line); }
+.picks .which { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.picks .name { flex: 1 1 200px; min-width: 0; }
+.picks .name b { font-size: 18.5px; font-weight: 600; overflow-wrap: anywhere; }
+.picks .name small { display: block; font-size: 14px; color: var(--muted); }
+.picks .meta { color: var(--muted); font-size: 15px; white-space: nowrap; }
+.picks .has { font-size: 13px; font-weight: 600; padding: 3px 11px; border-radius: 999px;
+  white-space: nowrap; background: var(--blue-tint); color: var(--blue); }
+.picks .has.running { background: #fff1d6; color: #8a5300; }
+.picks .has.part { background: var(--hush); color: var(--muted); }
+body.front main.judge .picks a.go { padding: 9px 22px; }
+.picks .files { list-style: none; margin: 12px 0 0; padding: 0; }
+.picks .files li { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 2px 16px;
+  align-items: baseline; padding: 5px 0; border-top: 1px dashed var(--line); }
+.picks .files li:first-child { border-top: 0; }
+body.front .picks .files .when { color: var(--muted); font-size: 14px;
+  font-variant-numeric: tabular-nums; }
+.picks .files .starts { font: 15.5px/1.45 var(--serif); overflow-wrap: anywhere; }
+.picks .files .starts.none { font: 14.5px/1.45 var(--sans); color: var(--faint); }
+.picks .files li.rest { display: block; color: var(--faint); font-size: 14px; }
+.picks > li.apart { background: #fafbfd; border-radius: 0 0 11px 11px; }
+.picks > li.apart:only-child { border-radius: 11px; }
+.picks > li.apart .name b { color: var(--muted); }
+body.front main.judge .picks p.nomap { margin: 8px 0 0; color: var(--muted); font-size: 15px;
+  line-height: 1.5; max-width: 66ch; }
+body.front main.judge .picks a.plain { padding: 9px 22px; }
+body.front main.choose h2 { font: 600 21px/1.25 var(--serif); margin: 44px 0 0; padding: 0;
+  border: 0; }
+body.front main.choose .drop { margin: 14px 0 0; }
+/* Choosing a project is what this page is for: the way in for a file is the quieter one. */
+main.choose .drop .upload { background: var(--paper); color: var(--blue);
+  box-shadow: inset 0 0 0 1.5px var(--blue); font-size: 16.5px; padding: 13px 24px; }
+main.choose .drop .upload:hover { background: var(--blue-tint); }
+main.choose .drop.busy .upload { box-shadow: inset 0 0 0 1.5px var(--rule); color: var(--faint);
+  background: var(--paper); }
 .lv { white-space: nowrap; color: var(--ink); }
 .lv::before { content: ""; display: inline-block; width: 0.62em; height: 0.62em;
   border-radius: 2px; margin-right: 0.36em; background: var(--nobody); }
@@ -515,10 +589,6 @@ body.front main.judge .drop .how { flex: 1 1 270px; margin: 0; color: var(--mute
   font-weight: 700; }
 .drop .sent li.ok::before { content: "\\2713"; color: #1f6b3a; }
 .drop .sent li.bad::before { content: "\\2717"; color: #8c2f2f; }
-.shelf-head { display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  flex-wrap: wrap; }
-body.front main.judge .shelf-head h2 { font: 600 15px/1.3 var(--sans); letter-spacing: 0;
-  color: var(--muted); margin: 0; padding: 0; border: 0; }
 body.front form.filter { margin: 0; }
 body.front form.filter input[type=search] { width: min(260px, 100%); padding: 7px 12px;
   font-size: 15px; }
@@ -596,6 +666,18 @@ body.front details.said { margin-top: 22px; font-size: 15px; }
 body.front details.said > summary { color: var(--muted); }
 body.front details.said > summary:hover { color: var(--blue); }
 details.said .also { display: block; margin: 12px 0 0; cursor: pointer; }
+.progress { margin: 26px 0 14px; }
+.progress .track { height: 10px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.progress .track i { display: block; height: 100%; width: 0; min-width: 14px;
+  border-radius: 999px; background: var(--blue); transition: width 0.6s ease; }
+.progress .track.waiting i { width: 28%; }
+@media (prefers-reduced-motion: no-preference) {
+  .progress .track.waiting i { animation: waiting 1.6s ease-in-out infinite alternate; }
+  @keyframes waiting { from { margin-left: 0; } to { margin-left: 72%; } } }
+body.front main.judge .progress p { margin: 12px 0 0; font-size: 16px; color: var(--ink); }
+form.known { margin: 26px 0 0; }
+form.known p { margin: 0 0 10px; }
+form.known .picked { display: flex; flex-wrap: wrap; gap: 8px; }
 form.place { margin: 26px 0 12px; }
 form.place label { display: block; font-weight: 600; margin-bottom: 8px; }
 form.place .line { display: flex; flex-wrap: wrap; gap: 10px; }
@@ -647,6 +729,15 @@ body.front .actbar button.link:hover { color: #fff; }
   body.front header.bar nav a { padding: 6px 8px; }
   body.front main.judge { padding: 28px 16px 72px; }
   body.front main.home { padding-top: 34px; }
+  ol.steps.told { grid-template-columns: minmax(0, 1fr); margin-top: 26px; }
+  ol.steps.told li { padding: 16px 18px 18px; }
+  ol.steps.told li + li { border-left: 0; border-top: 1px solid var(--line); }
+  ol.steps.told li::before { float: left; margin: 0 12px 0 0; }
+  ol.steps { gap: 6px 16px; margin-bottom: 22px; }
+  body.front main.judge a.go.big, body.front main.judge a.plain.big { width: 100%;
+    justify-content: center; box-sizing: border-box; }
+  .picks > li { padding: 15px 16px 13px; }
+  .picks .files li { grid-template-columns: minmax(0, 1fr); }
   .drop { padding: 20px; margin: 26px 0 36px; }
   .drop .upload { width: 100%; justify-content: center; box-sizing: border-box; }
   body.front main.judge .shelf a.row { grid-template-columns: minmax(0, 1fr) auto 18px;
@@ -747,40 +838,24 @@ MARK = (
     ' stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'
     "</svg>"
 )
-# Where a page's place among the study's pages is on the front's bar.
-# Where a page of the pages' own belongs on the front's bar: a project's work is under
-# Projects, and a judge's run isn't marked as anywhere (a project's own strip is its way back).
-FRONT_PLACES = {
-    "runs": "",
-    "results": "",
-    "new": "",
-    "maps": "projects",
-    "sessions": "projects",
-    "demo": "projects",
-}
 
 
 def bar(site: Site, current: str = "") -> str:
     """The top of a judge page: the pages' name, and the places to go, with the one the page
-    belongs to marked (`current`: runs, new, sessions or maps; on the front's bar projects,
-    outside or study)."""
+    belongs to marked (`current`: runs, new, sessions or maps). The front's bar has no
+    places of its own to mark."""
 
     def to(place: str, address: str, text: str) -> str:
         here = " aria-current=page" if place == current else ""
         return f'<a href="{escape(address)}"{here}>{escape(text)}</a>'
 
     if site.front:
-        # The lab's mark and name lead back to the first page, which is the list of
-        # projects: the bar names only the places that aren't a project's.
-        current = FRONT_PLACES.get(current, current)
-        places = ""
-        if site.outside:
-            places += to("outside", f"{site.prefix}/outside", OUTSIDE)
-        if site.study:
-            places += to("study", f"{site.prefix}/study", "The study")
-        places += "".join(to("", address, text) for text, address in site.links)
+        # The lab's mark and name lead back to the first page, and that is all the bar
+        # has: someone new has one way to go. The places that aren't a project's (public
+        # datasets, the study) are linked from the first page, for the few who look for them.
+        places = "".join(to("", address, text) for text, address in site.links)
         return (
-            f'<header class=bar><a class=brand href="{site.prefix}/" title="All projects">'
+            f'<header class=bar><a class=brand href="{site.prefix}/" title="The first page">'
             f"{MARK}<span>{LAB}</span></a><span class=product>{FRONT}</span>"
             f"<nav>{places}</nav></header>"
         )
