@@ -133,10 +133,13 @@ MAKING, MADE, STOPPED, FAILED, CUT_OFF, BY_HAND = (
     "by hand",
 )
 TURN_CALLS = re.compile(r"^turn calls to make: (\d+) of (\d+)")  # the prototype's own line
-# Its line for a call that failed. Its calls are made several at a time, and two that fail
-# at once can print into each other's lines (FAILED turnFAILED turn ...), so a line is
-# searched for every one it holds, wherever it starts.
-A_FAILED_CALL = re.compile(r"FAILED (parts|claims|turn|areas)(?=\s|FAILED |$)")
+# What it prints first for a call that failed. Its calls are made several at a time, and the
+# ones that fail at once print into each other's lines: `print` writes its arguments one by
+# one, so another call's words can land anywhere between them (FAILED turnFAILED turn,
+# FAILED turnaaaaaaaa 3 ...). These words are one argument and are always written whole, so
+# a line is searched for every time it holds them, whatever comes before or after. In a
+# traceback the prototype's own source line holds them too, after a quote: that isn't one.
+A_FAILED_CALL = re.compile(r'(?<!")FAILED (parts|claims|turn|areas)')
 # The calls whose answers the others are made from: about a file's parts, a session's claims.
 FIRST = ("parts", "claims")
 # What Claude Code says when a login's usage, or its spending limit, has run out.
@@ -368,7 +371,7 @@ def is_answer(name: str) -> bool:
 
 def failed_calls(line: str) -> list[str]:
     """The calls a line of the prototype's output says failed, each by its kind (parts,
-    claims, turn, areas): none for any other line."""
+    claims, turn, areas), however many printed into the line: none for any other line."""
     return A_FAILED_CALL.findall(line)
 
 

@@ -1120,13 +1120,16 @@ def test_a_call_is_counted_once_however_the_looks_fall(settings, tmp_path, monke
 
 
 def test_a_map_that_fails_says_why_and_what_failed(settings, tmp_path, claude):
-    # The prototype makes its calls several at a time, and two that fail at once print into
-    # each other's lines: both are counted, whichever line each ended up on.
+    # The prototype makes its calls several at a time, and the ones that fail at once print
+    # into each other's lines: each is counted, whichever line it ended up on and whatever
+    # of another's words came right after it.
     says = [
         "FAILED turn aaaaaaaa 3 a ValueError substring not found",
         "FAILED parts aaaaaaaa F1 x",
         "FAILED turnFAILED claims aaaaaaaa 5 b ValueError substring not found",
         " aaaaaaaa KeyError 'claims'",
+        "FAILED turn aaaaaaaaFAILED turnaaaaaaaa 2 a ValueError substring not found",
+        " 7 b ValueError substring not found",
     ]
     limit = json.dumps({"is_error": True, "result": "You've hit your session limit · resets 3pm"})
     project = Project(tmp_path, settings, says=says, raw=limit, fails="KeyError: 'result'")
@@ -1135,12 +1138,17 @@ def test_a_map_that_fails_says_why_and_what_failed(settings, tmp_path, claude):
     slug = _made(client, project, maps)
 
     made = maps.made(slug)
-    assert (made.state, made.failed, made.ready) == (FAILED, 4, False)
-    # Two of the four were calls the other answers are made from: about parts, and claims.
+    assert (made.state, made.failed, made.ready) == (FAILED, 6, False)
+    # Two of the six were calls the other answers are made from: about parts, and claims.
     assert json.loads((maps.folder / slug / RECORD).read_text())["failed_first"] == 2
     assert failed_calls(says[2]) == ["turn", "claims"] and failed_calls(says[3]) == []
+    assert failed_calls(says[4]) == ["turn", "turn"] and failed_calls(says[5]) == []
     assert failed_calls("FAILED turn FAILED areas x") == ["turn", "areas"]
-    for line in ("turn calls to make: 4 of 8", "it FAILED turning", "FAILED turns", "FAILED", ""):
+    # Another call's words can come right after, with no space: its session, or its error.
+    assert failed_calls("FAILED partsF1 FAILED turnsubstring not found") == ["parts", "turn"]
+    # Its own source line, as a traceback shows it, isn't a call that failed.
+    source = '    print("FAILED turn", prefix, n, tag, type(e).__name__, str(e)[:160])'
+    for line in ("turn calls to make: 4 of 8", source, "FAILED", "FAILED to turn", ""):
         assert failed_calls(line) == [], line
     assert made.why == (
         "The prototype stopped with an error: KeyError: 'result'. Claude Code said the login"
@@ -1149,7 +1157,7 @@ def test_a_map_that_fails_says_why_and_what_failed(settings, tmp_path, claude):
     )
     page = _text(client.get(f"/maps/{slug}"))
     assert ">Failed</span>" in page and "KeyError: 'result'" in page
-    assert "4 calls to the judge failed the last time" in page
+    assert "6 calls to the judge failed the last time" in page
     assert "Open the scorecard" not in page
     assert client.get(f"/maps/{slug}/scorecard").status_code == 404
     assert client.get(f"/maps/{slug}/files/{KEY_OF_THE_MAPS}/data.js").status_code == 404
