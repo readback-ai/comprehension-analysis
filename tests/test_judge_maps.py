@@ -46,6 +46,7 @@ from comprehension_analysis.judge_ui.oversight import (
     MapJob,
     Maps,
     Wanted,
+    failed_calls,
     fingerprint,
     is_answer,
     key_of,
@@ -1119,7 +1120,14 @@ def test_a_call_is_counted_once_however_the_looks_fall(settings, tmp_path, monke
 
 
 def test_a_map_that_fails_says_why_and_what_failed(settings, tmp_path, claude):
-    says = ["FAILED turn aaaaaaaa 3 a ValueError substring not found", "FAILED parts aaaaaaaa F1 x"]
+    # The prototype makes its calls several at a time, and two that fail at once print into
+    # each other's lines: both are counted, whichever line each ended up on.
+    says = [
+        "FAILED turn aaaaaaaa 3 a ValueError substring not found",
+        "FAILED parts aaaaaaaa F1 x",
+        "FAILED turnFAILED claims aaaaaaaa 5 b ValueError substring not found",
+        " aaaaaaaa KeyError 'claims'",
+    ]
     limit = json.dumps({"is_error": True, "result": "You've hit your session limit · resets 3pm"})
     project = Project(tmp_path, settings, says=says, raw=limit, fails="KeyError: 'result'")
     client, maps, _ = _pages(project)
@@ -1127,7 +1135,13 @@ def test_a_map_that_fails_says_why_and_what_failed(settings, tmp_path, claude):
     slug = _made(client, project, maps)
 
     made = maps.made(slug)
-    assert (made.state, made.failed, made.ready) == (FAILED, 2, False)
+    assert (made.state, made.failed, made.ready) == (FAILED, 4, False)
+    # Two of the four were calls the other answers are made from: about parts, and claims.
+    assert json.loads((maps.folder / slug / RECORD).read_text())["failed_first"] == 2
+    assert failed_calls(says[2]) == ["turn", "claims"] and failed_calls(says[3]) == []
+    assert failed_calls("FAILED turn FAILED areas x") == ["turn", "areas"]
+    for line in ("turn calls to make: 4 of 8", "it FAILED turning", "FAILED turns", "FAILED", ""):
+        assert failed_calls(line) == [], line
     assert made.why == (
         "The prototype stopped with an error: KeyError: 'result'. Claude Code said the login"
         " had reached a usage limit, so calls failed. Its message says when the limit resets:"
@@ -1135,7 +1149,7 @@ def test_a_map_that_fails_says_why_and_what_failed(settings, tmp_path, claude):
     )
     page = _text(client.get(f"/maps/{slug}"))
     assert ">Failed</span>" in page and "KeyError: 'result'" in page
-    assert "2 calls to the judge failed the last time" in page
+    assert "4 calls to the judge failed the last time" in page
     assert "Open the scorecard" not in page
     assert client.get(f"/maps/{slug}/scorecard").status_code == 404
     assert client.get(f"/maps/{slug}/files/{KEY_OF_THE_MAPS}/data.js").status_code == 404

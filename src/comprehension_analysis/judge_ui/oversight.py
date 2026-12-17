@@ -134,7 +134,10 @@ MAKING, MADE, STOPPED, FAILED, CUT_OFF, BY_HAND = (
     "by hand",
 )
 TURN_CALLS = re.compile(r"^turn calls to make: (\d+) of (\d+)")  # the prototype's own line
-A_FAILED_CALL = re.compile(r"^FAILED (parts|claims|turn|areas)\b")  # and its line for a call
+# Its line for a call that failed. Its calls are made several at a time, and two that fail
+# at once can print into each other's lines (FAILED turnFAILED turn ...), so a line is
+# searched for every one it holds, wherever it starts.
+A_FAILED_CALL = re.compile(r"FAILED (parts|claims|turn|areas)(?=\s|FAILED |$)")
 # The calls whose answers the others are made from: about a file's parts, a session's claims.
 FIRST = ("parts", "claims")
 # What Claude Code says when a login's usage, or its spending limit, has run out.
@@ -362,6 +365,12 @@ def is_answer(name: str) -> bool:
         or ".parts." in name
         or (".turn." in name)
     )
+
+
+def failed_calls(line: str) -> list[str]:
+    """The calls a line of the prototype's output says failed, each by its kind (parts,
+    claims, turn, areas): none for any other line."""
+    return A_FAILED_CALL.findall(line)
 
 
 def is_later(name: str) -> bool:
@@ -1220,9 +1229,9 @@ class Maps:
                         job.lines.append(line)
                     kept.write(line + "\n")
                     kept.flush()
-                    if failed := A_FAILED_CALL.match(line):
-                        job.failed += 1
-                        job.failed_first += failed.group(1) in FIRST
+                    if failed := failed_calls(line):
+                        job.failed += len(failed)
+                        job.failed_first += sum(kind in FIRST for kind in failed)
                     elif calls := TURN_CALLS.match(line):
                         job.turn_calls = (int(calls.group(1)), int(calls.group(2)))
         except (OSError, ValueError):
