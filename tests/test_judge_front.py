@@ -721,11 +721,19 @@ def test_the_sample_project_is_written_once_and_the_same_everywhere(newcomer, tm
     assert sample.folder == newcomer.data_dir / "sample-project" / "v1" and sample.has_git
     assert (sample.name, sample.branch) == ("tidebot", "main")
     # Three commits by a made-up author, the same on every machine whatever its git is set to.
-    log = _git(sample.repo, "log", "--format=%h %an <%ae> %ad", "--date=iso-strict").splitlines()
+    # The times are read as seconds: how git writes a date out differs between its versions
+    # (2.56 ends one in UTC with Z, where 2.43 has +00:00).
+    log = [
+        (commit, author, f"{datetime.fromtimestamp(int(seconds), UTC):%Y-%m-%d %H:%M} UTC")
+        for commit, author, seconds in (
+            line.split("|")
+            for line in _git(sample.repo, "log", "--format=%h|%an <%ae>|%at").splitlines()
+        )
+    ]
     assert log == [
-        "25b4882 Ada Demo <ada@example.com> 2026-03-04T09:00:00+00:00",
-        "5a8f60b Ada Demo <ada@example.com> 2026-03-03T15:00:00+00:00",
-        "750cc59 Ada Demo <ada@example.com> 2026-03-01T12:00:00+00:00",
+        ("25b4882", "Ada Demo <ada@example.com>", "2026-03-04 09:00 UTC"),
+        ("5a8f60b", "Ada Demo <ada@example.com>", "2026-03-03 15:00 UTC"),
+        ("750cc59", "Ada Demo <ada@example.com>", "2026-03-01 12:00 UTC"),
     ]
     assert not _git(sample.repo, "status", "--porcelain")
     # Two sessions, in a projects folder of the sample's own, named as Claude Code names one.
