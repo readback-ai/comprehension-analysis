@@ -18,17 +18,29 @@ sessions ran in a checkout or a working tree of it goes with it, and so does one
 where its path says whose it was. What ran in no repository is listed together as scratch.
 Which repository a folder is in is read from git's own files there. No command is run.
 
+Logs uploaded to the pages are kept in a projects folder of the pages' own, in the data
+folder (`uploads`), laid out as Claude Code's is: a folder for where the sessions ran, a file
+a session. They are sorted like the rest. A session that ran in a repository this machine has
+joins that project, by the same rules as a folder that is gone; the others are a project of
+their own, with no code here to lay them over until someone says where it is (`place`).
+
 This is for the app on your own machine. A hosted app has no such folder, and isn't given one.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
+import os
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import BinaryIO
 
 from comprehension_analysis.judge_ui.own import MOST_BYTES, TOO_LARGE, OwnError
 
@@ -50,6 +62,13 @@ KEY = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")  # a project, in a page's address
 JOINS = "-_. "  # what joins a project's name to the rest of a folder's, as in app-fix
 SHORTEST_NAME = 3  # a shorter name isn't looked for in a path that is gone
 ORIGIN = re.compile(r'^\[\s*remote\s+"origin"\s*\]$', re.I)
+# What the folder of an uploaded log is named with, ahead of where its session ran. Claude Code
+# writes a dash for a dot, so no folder of its own starts like this.
+UPLOADED = "uploaded."
+UPLOADS = "uploads"  # in the data folder: where the logs uploaded to the pages are kept
+A_LOG = "[0-9a-f]*-*.jsonl"  # a session's log, as the oversight map's prototype looks for one
+PLACES = "places.json"  # in the uploads folder: where the code of an upload's project is
+TAIL_BYTES = 64 * 1024  # how much of a log's end is read for when its session was last written
 
 
 class LocalError(OwnError):
@@ -211,6 +230,8 @@ class Member:
     tree: str  # which of the project's folders that is, as a page says it; empty: the first
     count: int  # how many sessions it has
     changed: datetime  # when its newest was last written
+    uploaded: bool = False  # whether its logs were uploaded to the pages
+    placed: bool = False  # whether someone said where its code is (`LocalLogs.place`)
 
 
 @dataclass(frozen=True)
@@ -223,10 +244,18 @@ class Group:
     path: str  # where it is, with the home folder as ~; empty for scratch
     checkout: str  # a folder of it on this machine to read its code from, in full, or empty
     members: tuple[Member, ...]  # the one worked in latest first
+    # Whether it is uploaded sessions alone, of a project whose code isn't on this machine:
+    # there is nothing to lay them over until someone says where it is.
+    uploaded: bool = False
 
     @property
     def scratch(self) -> bool:
         return self.key == SCRATCH
+
+    @property
+    def placed(self) -> tuple[str, ...]:
+        """Its folders of uploaded sessions that are here because someone said so."""
+        return tuple(member.folder for member in self.members if member.placed)
 
     @property
     def count(self) -> int:
@@ -318,31 +347,40 @@ def _head(path: Path) -> tuple[str, str]:
 
 def _about(path: Path) -> tuple[str, str, str]:
     """The same, and the branch the session started on."""
+    try:
+        with path.open("rb") as file:
+            return _about_of(file)
+    except OSError:
+        return "", "", ""
+
+
+def _about_of(file: BinaryIO) -> tuple[str, str, str]:
+    """Where a log's session ran, how the human's first typed words start, and the branch it
+    started on, from the first lines of the log as `file` holds it."""
     cwd = starts = branch = ""
     left = HEAD_BYTES
     try:
-        with path.open("rb") as file:
-            # A line at a time, and no further than it takes: a project's page asks this of
-            # every session it lists.
-            while left > 0 and not (cwd and starts):
-                line = file.readline(left)
-                if not line:
-                    break
-                left -= len(line)
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue  # the last line read can be cut short
-                if not isinstance(record, dict):
-                    continue
-                if not cwd and isinstance(record.get("cwd"), str):
-                    cwd = record["cwd"]
-                    told = record.get("gitBranch")
-                    branch = told if isinstance(told, str) and told != "HEAD" else ""
-                if not starts:
-                    starts = _typed(record)
+        # A line at a time, and no further than it takes: a project's page asks this of
+        # every session it lists.
+        while left > 0 and not (cwd and starts):
+            line = file.readline(left)
+            if not line:
+                break
+            left -= len(line)
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue  # the last line read can be cut short
+            if not isinstance(record, dict):
+                continue
+            if not cwd and isinstance(record.get("cwd"), str):
+                cwd = record["cwd"]
+                told = record.get("gitBranch")
+                branch = told if isinstance(told, str) and told != "HEAD" else ""
+            if not starts:
+                starts = _typed(record)
     except OSError:
-        return cwd, starts, branch
+        pass
     return cwd, starts, branch
 
 
@@ -366,17 +404,29 @@ def _typed(record: dict) -> str:
     return words if len(words) <= STARTS else words[:STARTS].rstrip() + "…"
 
 
-class LocalLogs:
-    """The Claude Code logs under a projects folder: by default this machine's own."""
+@dataclass(frozen=True)
+class Kept:
+    """What became of a log uploaded to the pages."""
 
-    def __init__(self, root: Path | None = None, home: Path | None = None) -> None:
+    key: str  # what a project's page names it by: its folder, a slash, its file
+    already: bool = False  # whether it was one of this machine's own already: nothing was kept
+
+
+class LocalLogs:
+    """The Claude Code logs under a projects folder: by default this machine's own. With
+    `uploads`, the logs uploaded to the pages too, from the folder they are kept in."""
+
+    def __init__(
+        self, root: Path | None = None, home: Path | None = None, uploads: Path | None = None
+    ) -> None:
         self.home = home or Path.home()
         self.root = root or self.home / ".claude" / "projects"
+        self.uploads = uploads
 
     @property
     def here(self) -> bool:
         """Whether there is such a folder to look in."""
-        return self.root.is_dir()
+        return self.root.is_dir() or (self.uploads is not None and self.uploads.is_dir())
 
     @property
     def where(self) -> str:
@@ -387,15 +437,22 @@ class LocalLogs:
         home = str(self.home)
         return "~" + path[len(home) :] if path == home or path.startswith(home + "/") else path
 
-    def _inside(self, path: Path) -> bool:
+    def _inside(self, path: Path, root: Path | None = None) -> bool:
         """Whether a folder or a log of the projects folder is really in it. A link that
         leads out of it isn't: what it points at is not listed, and none of it is read."""
         if not path.is_symlink():
             return True
         try:
-            return path.resolve().is_relative_to(self.root.resolve())
+            return path.resolve().is_relative_to((root or self.root).resolve())
         except OSError:
             return False
+
+    def _at(self, folder: str) -> Path:
+        """Where a folder of sessions is: among the uploads when it is named as one of
+        theirs, in the projects folder otherwise."""
+        if self.uploads is not None and folder.startswith(UPLOADED):
+            return self.uploads / folder
+        return self.root / folder
 
     def _logs(self, folder: Path) -> list[tuple[float, int, Path]]:
         """A project's session logs, the newest first: when written, how large, where."""
@@ -411,20 +468,31 @@ class LocalLogs:
                 about = entry.stat()
             except OSError:
                 continue
-            if entry.is_file() and about.st_size and self._inside(entry):
+            if entry.is_file() and about.st_size and self._inside(entry, folder.parent):
                 found.append((about.st_mtime, about.st_size, entry))
         return sorted(found, key=lambda item: item[0], reverse=True)
 
-    def _folders(self) -> list[Path]:
-        """The folders of the projects folder that are a project's own."""
-        try:
-            return [
+    def _folders(self, uploads: bool = False) -> list[Path]:
+        """The folders of the projects folder that are a project's own. With `uploads`, the
+        folders of uploaded logs too: those are told apart by their names alone, so a folder
+        named like one of them counts only where the uploads are kept."""
+        found = []
+        for root, theirs in ((self.root, False), (self.uploads, True)):
+            if root is None or (theirs and not uploads):
+                continue
+            try:
+                entries = list(root.iterdir())
+            except OSError:
+                continue
+            found += [
                 folder
-                for folder in self.root.iterdir()
-                if folder.is_dir() and FOLDER_NAME.match(folder.name) and self._inside(folder)
+                for folder in entries
+                if folder.is_dir()
+                and FOLDER_NAME.match(folder.name)
+                and folder.name.startswith(UPLOADED) == theirs
+                and self._inside(folder, root)
             ]
-        except OSError:
-            return []
+        return found
 
     def _listed(self, folder: Path, logs: list[tuple[float, int, Path]], shown: int) -> Project:
         """A project as the page lists it: named for where its sessions ran, with its newest
@@ -510,15 +578,18 @@ class LocalLogs:
     def groups(self) -> list[Group]:
         """Every project with sessions here, the one worked in latest first, and after them
         what ran in no repository. Each folder's newest log says where its sessions ran;
-        git's files there say which repository that is."""
+        git's files there say which repository that is. An uploaded log's folder is sorted
+        by where someone said its code is, when someone has."""
+        said = self._placed()
         folders = []
-        for folder in self._folders():
+        for folder in self._folders(uploads=True):
             logs = self._logs(folder)
             if not logs:
                 continue
             ran = next((cwd for cwd in (_head(path)[0] for _, _, path in logs[:3]) if cwd), "")
             written = datetime.fromtimestamp(logs[0][0], UTC)
-            folders.append((written, folder.name, len(logs), ran))
+            up = folder.name.startswith(UPLOADED)
+            folders.append((written, folder.name, len(logs), ran, up, said.get(folder.name, "")))
         folders.sort(key=lambda found: (found[0], found[1]), reverse=True)
 
         # By what makes a repository the same one: each folder git keeps it in on this
@@ -530,15 +601,15 @@ class LocalLogs:
         tops: dict[str, list[tuple[Path, str]]] = {}
         seen: set[Path] = set()
         left = []  # the folders no repository was found for, with whether they are there
-        for written, name, count, ran in folders:
-            base, _, tree = ran.partition(WORKTREES)
-            at = Path(ran) if ran else None
+        for written, name, count, ran, up, where in folders:
+            base, _, tree = (where or ran).partition(WORKTREES)
+            at = Path(where or ran) if where or ran else None
             if at is not None and not at.is_dir() and tree and Path(base).is_dir():
                 at = Path(base)  # the app's own working tree, cleared away: its project's
             there = at is not None and at.is_dir()
             found = checkout_of(at, self.home) if at is not None and there else None
             if found is None:
-                left.append((written, name, count, ran, there))
+                left.append((written, name, count, ran, there, up))
                 continue
             if found.common not in origins:
                 origins[found.common] = found.origin
@@ -547,7 +618,11 @@ class LocalLogs:
             if all(found.common != other.common for other in kept):
                 kept.append(found)
             label = f"working tree {tree}" if tree and str(at) == base else _tree(found, at)
-            members.setdefault(same, []).append(Member(name, ran, label, count, written))
+            if up:
+                label = "uploaded"
+            members.setdefault(same, []).append(
+                Member(name, ran, label, count, written, up, bool(where))
+            )
             if found.top is not None and found.top not in seen:
                 seen.add(found.top)
                 tops.setdefault(same, []).append((found.top, _tree(found, found.top)))
@@ -563,16 +638,20 @@ class LocalLogs:
             ]
             for same, kept in repos.items()
         }
-        scratch = []
-        for written, name, count, ran, there in left:
+        scratch, loose = [], []
+        for written, name, count, ran, there, up in left:
             same, label = ("", "") if there or not ran else _whose(ran, places, names)
-            if same:
+            if same and up:
+                members[same].append(Member(name, ran, "uploaded", count, written, True))
+            elif same:
                 tree = ran.partition(WORKTREES)[2]
                 if tree:
                     label = f"working tree {tree}"
                 elif label is None:  # by its name alone
                     label = f"{self._short(ran)}, which is gone"
                 members[same].append(Member(name, ran, label, count, written))
+            elif up:  # of a project whose code isn't here: one of its own, until it is
+                loose.append(Member(name, ran, "", count, written, True))
             else:
                 scratch.append(Member(name, ran, self._short(ran) or name, count, written))
 
@@ -593,6 +672,11 @@ class LocalLogs:
                     tuple(listed),
                 )
             )
+        for member in loose:
+            ran = member.ran.partition(WORKTREES)[0]
+            name = (Path(ran).name if ran else "") or "Uploaded sessions"
+            key = _key(name, member.folder)
+            groups.append(Group(key, name, "", "", (member,), uploaded=True))
         groups.sort(key=lambda group: (group.changed, group.key), reverse=True)
         if scratch:
             groups.append(Group(SCRATCH, "Scratch", "", "", tuple(scratch)))
@@ -606,10 +690,12 @@ class LocalLogs:
 
     def sessions(self, group: Group, most: int = MOST_LISTED) -> list[Found]:
         """A project's sessions from all of its folders, the newest first, up to `most`."""
-        logs = []
+        logs, seen = [], set()
         for member in group.members:
-            for written, size, path in self._logs(self.root / member.folder):
-                logs.append((written, size, path, member))
+            for written, size, path in self._logs(self._at(member.folder)):
+                if path.name not in seen:  # a session uploaded twice, from two places, is one
+                    seen.add(path.name)
+                    logs.append((written, size, path, member))
         logs.sort(key=lambda log: (log[0], log[2].name), reverse=True)
         listed = []
         for written, size, path, member in logs[:most]:
@@ -644,9 +730,9 @@ class LocalLogs:
         folder, _, file = str(key).partition("/")
         if not FOLDER_NAME.match(folder) or not LOG_NAME.match(file):
             raise LocalError("that isn't one of the logs listed")
-        path = self.root / folder / file
+        path = self._at(folder) / file
         try:
-            inside = path.resolve().is_relative_to(self.root.resolve())
+            inside = path.resolve().is_relative_to(self._at(folder).parent.resolve())
             if not inside or not path.is_file():
                 raise LocalError("that log isn't there any more")
             if path.stat().st_size > MOST_BYTES:
@@ -662,3 +748,155 @@ class LocalLogs:
             return path.name, path.read_bytes()
         except OSError as error:
             raise LocalError("that log couldn't be read") from error
+
+    # Logs uploaded to the pages
+
+    def spot(self, name: str, data: bytes) -> Kept:
+        """Where an uploaded log belongs: the session of this machine's own it is already,
+        or the place among the uploads it would be kept at, in a folder named for where its
+        session ran, as Claude Code names one. `name` is what the file was called. Nothing
+        is written."""
+        if self.uploads is None:
+            raise LocalError("uploaded logs aren't kept here")
+        file = self._file_name(name, data, hashlib.sha256(data).hexdigest())
+        for folder in self._folders():
+            if (folder / file).is_file():
+                return Kept(f"{folder.name}/{file}", already=True)
+        ran = _about_of(io.BytesIO(data))[0]
+        folder = UPLOADED + (re.sub(r"[^A-Za-z0-9]", "-", ran)[:180] if ran else "sessions")
+        return Kept(f"{folder}/{file}")
+
+    def keep(self, name: str, data: bytes) -> Kept:
+        """Keep an uploaded log where `spot` says: from there it is listed, read and laid
+        over code like any other. A session this machine's own projects folder has already
+        is left where it is, and nothing is kept. Whether the log is one a page can read is
+        for whoever calls this to have checked (own.py converts it)."""
+        spot = self.spot(name, data)
+        if spot.already:
+            return spot
+        path = self.uploads / spot.key
+        scratch = path.with_name(f".{path.name}.writing")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # A log goes on being written: of two copies of a session, the longer is kept.
+            if not path.is_file() or path.stat().st_size < len(data):
+                scratch.write_bytes(data)
+                written = _last_written(data)
+                if written is not None:
+                    os.utime(scratch, (written, written))
+                scratch.replace(path)
+        except OSError as error:
+            raise LocalError("the uploaded log couldn't be kept") from error
+        finally:
+            with contextlib.suppress(OSError):
+                scratch.unlink()
+        return spot
+
+    def _file_name(self, name: str, data: bytes, digest: str) -> str:
+        """What an uploaded log's file is called here: for its session's own ID, as Claude
+        Code names one, which the file's name says or failing that the log's last line that
+        has one. A log with neither goes by its content."""
+        last = re.split(r"[\\/]", str(name or ""))[-1].lower()
+        if LOG_NAME.match(last) and fnmatchcase(last, A_LOG):
+            return last
+        for line in reversed(data[-TAIL_BYTES:].splitlines()):
+            try:
+                told = json.loads(line).get("sessionId")
+            except (ValueError, AttributeError):
+                continue
+            named = f"{told}.jsonl".lower() if isinstance(told, str) else ""
+            if LOG_NAME.match(named) and fnmatchcase(named, A_LOG):
+                return named
+        return f"{digest[:8]}-{digest[8:24]}.jsonl"
+
+    def _placed(self) -> dict[str, str]:
+        """Where the code is of each folder of uploads someone has said it of."""
+        if self.uploads is None:
+            return {}
+        try:
+            record = json.loads((self.uploads / PLACES).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(record, dict):
+            return {}
+        return {str(k): v for k, v in record.items() if isinstance(v, str) and v}
+
+    def place(self, folders: Sequence[str], where: str = "") -> None:
+        """Say where the code is that some folders of uploads are about: a folder on this
+        machine that is in a git repository. From then on their sessions are that project's.
+        With no `where`, that is taken back."""
+        if self.uploads is None:
+            raise LocalError("uploaded logs aren't kept here")
+        at = ""
+        if where.strip():
+            typed = where.strip()
+            if typed == "~" or typed.startswith("~/"):
+                typed = str(self.home) + typed[1:]
+            path = Path(typed)
+            if not path.is_absolute():
+                raise LocalError("give the folder's full path, from / or from ~")
+            if not path.is_dir():
+                raise LocalError(f"{self._short(str(path))} isn't a folder on this machine")
+            if checkout_of(path, self.home) is None:
+                raise LocalError(f"{self._short(str(path))} isn't in a git repository")
+            at = str(path)
+        said = self._placed()
+        for folder in folders:
+            if not (folder.startswith(UPLOADED) and FOLDER_NAME.match(folder)):
+                raise LocalError("that isn't a folder of uploaded sessions")
+            if at:
+                said[folder] = at
+            else:
+                said.pop(folder, None)
+        try:
+            self._write_placed(said)
+        except OSError as error:
+            raise LocalError("where the code is couldn't be kept") from error
+
+    def forget(self, folders: Sequence[str]) -> int:
+        """Remove folders of uploaded sessions from the uploads: every log in them, and what
+        was said of where their code is. The files they were uploaded from are somewhere
+        else, and aren't touched. Returns how many sessions that was."""
+        if self.uploads is None:
+            raise LocalError("uploaded logs aren't kept here")
+        for folder in folders:
+            if not (folder.startswith(UPLOADED) and FOLDER_NAME.match(folder)):
+                raise LocalError("that isn't a folder of uploaded sessions")
+        gone = 0
+        try:
+            for folder in folders:
+                at = self.uploads / folder
+                if at.is_symlink() or not at.is_dir():
+                    continue
+                for _, _, path in self._logs(at):
+                    path.unlink()
+                    gone += 1
+                with contextlib.suppress(OSError):  # something else is in it: left as it is
+                    at.rmdir()
+            said = self._placed()
+            if any(folder in said for folder in folders):
+                self._write_placed({k: v for k, v in said.items() if k not in folders})
+        except OSError as error:
+            raise LocalError("the uploaded sessions couldn't be removed") from error
+        return gone
+
+    def _write_placed(self, said: dict[str, str]) -> None:
+        self.uploads.mkdir(parents=True, exist_ok=True)
+        scratch = self.uploads / (PLACES + ".writing")
+        scratch.write_text(json.dumps(said, indent=1), encoding="utf-8")
+        scratch.replace(self.uploads / PLACES)
+
+
+def _last_written(data: bytes) -> float | None:
+    """When a log's session was last written, as its last line with a time says; None when
+    none does, or the time is yet to come."""
+    for line in reversed(data[-TAIL_BYTES:].splitlines()):
+        try:
+            told = json.loads(line).get("timestamp")
+            moment = datetime.fromisoformat(told.replace("Z", "+00:00"))
+        except (ValueError, AttributeError, TypeError):
+            continue
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        return moment.timestamp() if moment <= datetime.now(UTC) else None
+    return None

@@ -67,13 +67,12 @@ from pathlib import Path
 from comprehension_analysis import judge_claude_code
 from comprehension_analysis.config import Settings
 from comprehension_analysis.judge_claude_code import Login
-from comprehension_analysis.judge_ui.local import FOLDER_NAME
+from comprehension_analysis.judge_ui.local import A_LOG, FOLDER_NAME, UPLOADED
 
 FOLDER = "oversight-maps"  # in the data folder
 RECORD = "judge-pages.json"  # what the pages keep of a map, in the map's own folder
 SAID = "judge-pages.log"  # what the prototype printed, each time the pages ran it
 LINKS = "sessions"  # in a map's folder: links to the folders whose sessions it reads
-A_LOG = "[0-9a-f]*-*.jsonl"  # a session's log, as the prototype's own pattern has it
 SCRIPT = Path(__file__).resolve().parents[3] / "explore" / "project_map.py"
 CHILD = "comprehension_analysis.judge_ui.oversight_child"
 PARENT = "JUDGE_PAGES_PID"  # tells the program which process to stop with
@@ -476,6 +475,7 @@ class Maps:
         *,
         script: Path | None = None,
         projects: Path | None = None,
+        uploads: Path | None = None,
         home: Path | None = None,
         environ: Mapping[str, str] | None = None,
         limit_usd: float | None = None,
@@ -489,6 +489,9 @@ class Maps:
         self.script = script or SCRIPT
         self.home = home or Path.home()
         self.projects = projects or self.home / ".claude" / "projects"
+        # Where the logs uploaded to the pages are kept, laid out like the projects folder
+        # (local.py): a project's map reads its uploaded sessions from there.
+        self.uploads = uploads
         self.environ = os.environ if environ is None else environ
         self.limit_usd = limit_usd  # where a map stops by itself; None: nowhere
         self.python = python or sys.executable
@@ -697,19 +700,24 @@ class Maps:
         if not wanted.folders:
             pattern = self.pattern(name, wanted.sessions)
             return pattern, sorted(glob.glob(pattern))
-        root = Path(wanted.sessions or self.projects)
         logs = []
         for folder in wanted.folders:
             if FOLDER_NAME.match(folder):
-                logs += glob.glob(f"{glob.escape(str(root / folder))}/{A_LOG}")
+                logs += glob.glob(f"{glob.escape(str(self._at(wanted, folder)))}/{A_LOG}")
         return "", sorted(logs)
+
+    def _at(self, wanted: Wanted, folder: str) -> Path:
+        """Where a folder of sessions a map reads is: among the uploads when it is named
+        as one of theirs, in the projects folder otherwise."""
+        if self.uploads is not None and folder.startswith(UPLOADED) and not wanted.sessions:
+            return self.uploads / folder
+        return Path(wanted.sessions or self.projects) / folder
 
     def _link(self, folder: Path, wanted: Wanted) -> str:
         """Link the folders a map reads into the map's own folder, and return the pattern
         that takes in their logs and no others. The prototype is given one pattern, and the
         folders of a project have no name in common."""
         links = folder / LINKS
-        root = Path(wanted.sessions or self.projects)
         try:
             links.mkdir(exist_ok=True)
             for entry in list(links.iterdir()):  # the last time's
@@ -718,7 +726,7 @@ class Maps:
                 entry.unlink()
             for place, name in enumerate(wanted.folders, 1):
                 if FOLDER_NAME.match(name):
-                    (links / f"{place:03d}-{name}"[:200]).symlink_to(root / name, True)
+                    (links / f"{place:03d}-{name}"[:200]).symlink_to(self._at(wanted, name), True)
         except OSError as error:
             raise MapError(f"the project's sessions couldn't be linked: {error}") from error
         return f"{glob.escape(str(links))}/*/{A_LOG}"

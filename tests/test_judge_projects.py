@@ -1,12 +1,14 @@
 """A project at a time (docs/judge-ui.md): the folders Claude Code keeps sessions in, put
-together by the git repository their sessions ran in. The machine here is made up: its
-folders, its repositories (as the files git keeps, written by hand: no command is run) and
-its sessions."""
+together by the git repository their sessions ran in, and the logs uploaded to the pages
+sorted in with them. The machine here is made up: its folders, its repositories (as the files
+git keeps, written by hand: no command is run) and its sessions."""
 
 import json
 import os
+import re
 import shutil
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,7 @@ from test_judge_own import LOG
 
 from comprehension_analysis.judge_ui.local import (
     SCRATCH,
+    LocalError,
     LocalLogs,
     checkout_of,
 )
@@ -29,11 +32,12 @@ class Machine:
         self.home = tmp_path / "home"
         self.root = self.home / ".claude" / "projects"
         self.root.mkdir(parents=True)
+        self.uploads = tmp_path / "uploads"  # where the pages keep what is uploaded to them
         self.count = 0
 
     @property
     def logs(self) -> LocalLogs:
-        return LocalLogs(self.root, self.home)
+        return LocalLogs(self.root, self.home, self.uploads)
 
     def repo(self, path: str, origin: str = "", bare: bool = False) -> Path:
         """A git repository at `path` under the home folder, as git's files say it."""
@@ -322,3 +326,178 @@ def test_the_files_git_itself_writes_are_read_as_the_ones_made_up_here(tmp_path)
         "web",
         "",
     ]
+
+
+# Logs uploaded to the pages
+
+
+def _a_log(ran: str, session: str, words: str = "Do the thing", more: int = 0) -> bytes:
+    """A Claude Code log of a session that ran in `ran`, somewhere else: as uploaded. `more`
+    lines are written after it, as a session that went on would have."""
+    records = [json.loads(line) for line in LOG.decode().splitlines()]
+    for record in records:
+        if "sessionId" in record:
+            record["sessionId"], record["cwd"], record["gitBranch"] = session, ran, "main"
+            record["timestamp"] = "2026-03-04T09:30:00.000Z"
+        if not ran:
+            record.pop("cwd", None)
+    records[3]["message"]["content"] = words
+    records += [records[-1]] * more
+    return ("\n".join(json.dumps(record) for record in records) + "\n").encode()
+
+
+def test_uploaded_sessions_are_sorted_into_projects_like_the_machines_own(tmp_path):
+    machine = Machine(tmp_path)
+    seedbank = machine.repo("code/seedbank", SEEDBANK)
+    own = machine.session(seedbank, "Plant the first row")
+    machine.session(machine.repo("code/kiln-log"), "Log the firing")
+    logs = machine.logs
+    ids = [f"{n}eeeeeee-aaaa-4bbb-8ccc-00000000000{n}" for n in range(1, 7)]
+
+    # One that ran in a folder this machine has is that repository's. So is one that ran
+    # somewhere else in a folder of its name, as a folder that is gone would be.
+    here = logs.keep(f"{ids[0]}.jsonl", _a_log(str(seedbank), ids[0], "Weed the first row"))
+    named = logs.keep("from a teammate.jsonl", _a_log("/Users/ana/src/seedbank", ids[1], "Sow"))
+    # One of a project this machine doesn't have is a project of its own, and so is one that
+    # doesn't say where it ran.
+    away = logs.keep("x.jsonl", _a_log("/Users/ana/work/harbor-buoy", ids[2], "Moor the buoy"))
+    nowhere = logs.keep("y.txt", _a_log("", ids[3], "No folder at all"))
+
+    # Each is kept among the uploads in a folder named for where it ran, as Claude Code names
+    # one, in a file named for its session: by the file's name, or else by the log itself.
+    folder = "uploaded." + "".join(c if c.isalnum() else "-" for c in str(seedbank))
+    assert (here.key, here.already) == (f"{folder}/{ids[0]}.jsonl", False)
+    assert named.key == f"uploaded.-Users-ana-src-seedbank/{ids[1]}.jsonl"
+    assert away.key == f"uploaded.-Users-ana-work-harbor-buoy/{ids[2]}.jsonl"
+    assert nowhere.key == f"uploaded.sessions/{ids[3]}.jsonl"
+    assert all((machine.uploads / kept.key).is_file() for kept in (here, named, away, nowhere))
+    assert not list(machine.root.glob("uploaded*")) and len(list(machine.root.iterdir())) == 2
+    # It is listed by when its session was last written, not by when it was uploaded.
+    written = datetime.fromtimestamp((machine.uploads / away.key).stat().st_mtime, UTC)
+    assert f"{written:%Y-%m-%d %H:%M}" == "2026-03-04 09:30"
+
+    groups = {group.name: group for group in logs.groups()}
+
+    assert sorted(groups) == ["Uploaded sessions", "harbor-buoy", "kiln-log", "seedbank"]
+    project = groups["seedbank"]
+    assert (project.count, project.uploaded, project.checkout) == (3, False, str(seedbank))
+    assert sorted(member.tree for member in project.members) == ["", "uploaded", "uploaded"]
+    assert [member.uploaded for member in project.members].count(True) == 2 and not project.placed
+    buoy, loose = groups["harbor-buoy"], groups["Uploaded sessions"]
+    assert (buoy.uploaded, buoy.checkout, buoy.path, buoy.count) == (True, "", "", 1)
+    assert buoy.key.startswith("harbor-buoy-") and loose.key.startswith("uploaded-sessions-")
+    assert (loose.uploaded, loose.scratch, loose.count) == (True, False, 1)
+    assert logs.group(buoy.key) == buoy
+    # Its sessions are listed with the rest, each to read by its key, and say they were uploaded.
+    sessions = logs.sessions(project)
+    starts = [found.starts for found in sessions]
+    assert starts == ["Sow", "Weed the first row", "Plant the first row"]
+    assert [found.tree for found in sessions] == ["uploaded", "uploaded", ""]
+    sown = _a_log("/Users/ana/src/seedbank", ids[1], "Sow")
+    assert logs.read(named.key) == (f"{ids[1]}.jsonl", sown)
+    assert logs.check(own).parent.parent == machine.root
+
+    # A session this machine has already is left where it is: nothing is kept.
+    again = logs.spot(own.split("/")[1], _a_log(str(seedbank), "whatever", "Plant the first row"))
+    assert (again.key, again.already) == (own, True)
+    assert logs.keep(own.split("/")[1], b"anything") == again
+    # Uploaded again, a session is one session: the longer copy of its log is the one kept.
+    longer = _a_log("/Users/ana/work/harbor-buoy", ids[2], "Moor the buoy", more=3)
+    assert logs.keep("x.jsonl", longer).key == away.key
+    assert (machine.uploads / away.key).read_bytes() == longer
+    logs.keep("x.jsonl", _a_log("/Users/ana/work/harbor-buoy", ids[2], "Moor the buoy"))
+    assert (machine.uploads / away.key).read_bytes() == longer
+    assert logs.group(buoy.key).count == 1
+    # A log that names no session goes by what it holds, in a name a map can read.
+    bare = b'{"type": "user", "cwd": "/somewhere/else", "message": {"content": "hello"}}\n'
+    kept = logs.keep("notes.txt", bare)
+    assert re.fullmatch(r"uploaded\.-somewhere-else/[0-9a-f]{8}-[0-9a-f]{16}\.jsonl", kept.key)
+    # Nothing is left behind while one is written, and only the uploads' folder is written to.
+    assert not [path for path in machine.uploads.rglob("*") if path.name.startswith(".")]
+
+    # A session uploaded from two places it ran in is one session of its project.
+    twice = _a_log("/Users/bo/code/seedbank", ids[1], "Sow")
+    assert logs.keep("again.jsonl", twice).key == f"uploaded.-Users-bo-code-seedbank/{ids[1]}.jsonl"
+    project = logs.group(project.key)
+    assert (project.count, len(logs.sessions(project))) == (4, 3)
+    # A folder of the machine's own that is named like an upload's isn't taken for one: what
+    # a page asks for by such a name is looked for among the uploads and nowhere else.
+    before = [(group.name, group.count, group.folders) for group in logs.groups()]
+    odd = machine.root / "uploaded.-Users-ana-work-harbor-buoy"
+    odd.mkdir()
+    (odd / f"{ids[4]}.jsonl").write_bytes(_a_log(str(seedbank), ids[4], "Not an upload"))
+    assert [(group.name, group.count, group.folders) for group in logs.groups()] == before
+    assert "Not an upload" not in [s.starts for g in logs.groups() for s in logs.sessions(g)]
+    with pytest.raises(LocalError, match="isn't there any more"):
+        logs.read(f"{odd.name}/{ids[4]}.jsonl")
+
+    # Without somewhere to keep them, none is taken.
+    with pytest.raises(LocalError, match="aren't kept here"):
+        LocalLogs(machine.root, machine.home).keep("x.jsonl", longer)
+
+
+def test_someone_says_where_the_code_of_uploaded_sessions_is(tmp_path):
+    machine = Machine(tmp_path)
+    home = machine.home
+    machine.session(machine.repo("code/seedbank", SEEDBANK))
+    buoy = machine.repo("code/buoy", "git@github.com:harborlight/harbor-buoy.git")  # no session
+    (home / "notes").mkdir()
+    logs = machine.logs
+    session = "7eeeeeee-aaaa-4bbb-8ccc-000000000007"
+    kept = logs.keep("x.jsonl", _a_log("/Users/ana/work/harbor-buoy", session, "Moor the buoy"))
+    folder = kept.key.split("/")[0]
+    (loose,) = [group for group in logs.groups() if group.uploaded]
+
+    # Said, its sessions are that repository's from then on, wherever they ran.
+    logs.place(loose.folders, "~/code/buoy")
+
+    project = next(group for group in logs.groups() if group.name == "harbor-buoy")
+    assert (project.uploaded, project.checkout, project.path) == (False, str(buoy), "~/code/buoy")
+    assert (project.count, project.placed) == (1, (folder,))
+    assert [(member.tree, member.placed) for member in project.members] == [("uploaded", True)]
+    assert project.key != loose.key and logs.group(loose.key) is None
+    assert json.loads((machine.uploads / "places.json").read_text()) == {folder: str(buoy)}
+    # A folder inside the repository says the same, and a full path is taken as it is.
+    (buoy / "src").mkdir()
+    logs.place([folder], str(buoy / "src"))
+    assert next(g for g in logs.groups() if g.name == "harbor-buoy").checkout == str(buoy)
+    # Taken back, they are a project of their own again.
+    logs.place([folder])
+    assert [group.key for group in logs.groups() if group.uploaded] == [loose.key]
+    assert json.loads((machine.uploads / "places.json").read_text()) == {}
+
+    # What isn't a folder of a repository on this machine is refused, and so is saying it of
+    # anything but uploaded sessions. Nothing is changed by either.
+    for where, why in (
+        ("code/buoy", "give the folder's full path"),
+        ("~/code/nothing-here", "isn't a folder on this machine"),
+        ("~/notes", "isn't in a git repository"),
+        (str(home), "isn't in a git repository"),
+    ):
+        with pytest.raises(LocalError, match=why):
+            logs.place([folder], where)
+    seedbank = next(group for group in logs.groups() if group.name == "seedbank")
+    for other in (seedbank.folders[0], "uploaded./x", "../uploaded.x"):
+        with pytest.raises(LocalError, match="isn't a folder of uploaded sessions"):
+            logs.place([other], "~/code/buoy")
+    assert [group.key for group in logs.groups() if group.uploaded] == [loose.key]
+    # A file that says something else of where the code is says nothing.
+    (machine.uploads / "places.json").write_text('["not", "a", "record"]')
+    assert [group.key for group in logs.groups() if group.uploaded] == [loose.key]
+
+    # Removed, an upload's folder is gone with every log in it, and with what was said of
+    # where its code is. Nothing of the machine's own is removed that way.
+    logs.place([folder], "~/code/buoy")
+    other = logs.keep(
+        "y.jsonl", _a_log("/Users/ana/work/harbor-buoy", session[::-1][:8] + session[8:])
+    )
+    assert next(g for g in logs.groups() if g.name == "harbor-buoy").count == 2
+    with pytest.raises(LocalError, match="isn't a folder of uploaded sessions"):
+        logs.forget([folder, seedbank.folders[0]])
+    assert (machine.uploads / kept.key).is_file()
+    assert logs.forget([folder]) == 2
+    assert not (machine.uploads / folder).exists() and not (machine.uploads / other.key).exists()
+    assert [group.name for group in logs.groups()] == ["seedbank"]
+    assert json.loads((machine.uploads / "places.json").read_text()) == {}
+    assert logs.forget([folder]) == 0  # and again: there is nothing left of it
+    assert len(list(machine.root.rglob("*.jsonl"))) == 1

@@ -380,6 +380,297 @@ button.link:hover { text-decoration-color: currentColor; }
 }
 """
 
+# The pages as your own machine has them (front.py) have a look of their own over the judge
+# pages': Readback Labs', as its website has it. The paper is a cool grey, what can be acted
+# on sits on white, and the one blue is the website's: here it means "do this", and in the
+# oversight map it means "a person looked". The question a page asks and the record of a
+# session are in the reading serif; everything that is operated is in the sans. Both name the
+# website's faces first and fall back to the system's: no font is fetched, so opening a page
+# asks nothing of another machine. The pages an app hosts keep the look above.
+FRONT_STYLE = """
+body.front { --page: #f4f6f9; --paper: #fff; --ink: #111c2e; --muted: #46526a; --faint: #6b7890;
+  --line: #d6dce6; --rule: #c3ccda; --hush: #edf0f5; --shade: #edf0f5; --blue: #1f47b8;
+  --blue-deep: #183a99; --blue-tint: #e8eefb; --blue-edge: #9db8f2; --caution: #b26a00;
+  --you: #2a78d6; --ai: #eda100; --nobody: #b5b3aa;
+  --serif: "Newsreader", "Iowan Old Style", Charter, "Bitstream Charter", Cambria, Georgia,
+    serif;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font: 16px/1.55 var(--sans); color: var(--ink); background: var(--page);
+  color-scheme: light; }
+body.front :focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+body.front ::selection { background: #cfdcfa; }
+
+/* The bar: the lab's mark and name, which lead home, and the few places that are no
+   project's. */
+body.front header.bar { background: var(--paper); border-bottom: 1px solid var(--line);
+  min-height: 62px; padding: 0 clamp(16px, 4vw, 44px); gap: 14px; }
+body.front header.bar .brand { display: inline-flex; align-items: center; gap: 10px;
+  color: var(--ink); font: 600 22px/1 var(--serif); letter-spacing: -0.01em; padding: 0;
+  box-shadow: none; }
+body.front header.bar .brand .mark { color: var(--blue); flex: none; }
+body.front header.bar .product { color: var(--muted); font-size: 14.5px; padding-left: 14px;
+  border-left: 1px solid var(--line); white-space: nowrap; }
+body.front header.bar nav { gap: 6px; }
+body.front header.bar nav a { color: var(--ink); font-size: 15px; font-weight: 500;
+  padding: 8px 10px; border-radius: 6px; }
+body.front header.bar nav a:hover { color: var(--blue); background: none; }
+body.front header.bar nav a[aria-current] { color: var(--blue); background: none; }
+
+/* A page of the pages' own. */
+body.front main.judge { max-width: 1060px; padding: 40px clamp(16px, 4vw, 44px) 96px; }
+body.front main.judge > h1 { font: 600 34px/1.12 var(--serif); letter-spacing: -0.018em;
+  margin: 0 0 12px; text-wrap: balance; }
+body.front main.judge h2 { font: 600 23px/1.25 var(--serif); letter-spacing: -0.01em;
+  margin: 48px 0 10px; padding-top: 22px; }
+body.front main.judge h3 { font: 600 19px/1.3 var(--serif); }
+body.front main.judge p { max-width: 68ch; }
+body.front main.judge a { text-decoration-color: var(--blue-edge); }
+body.front main.judge a:hover { color: var(--blue); text-decoration-color: currentColor; }
+body.front .note { color: var(--muted); font-size: 14.5px; }
+body.front .lede { font-size: 18px; line-height: 1.5; color: var(--muted); }
+body.front .crumb { font-size: 14.5px; }
+
+/* What is pressed. One blue button a page; the rest are quiet. */
+body.front button.go, body.front a.go, body.front main.judge a.go { background: var(--blue);
+  border: 1px solid var(--blue); border-radius: 6px; color: #fff; font: 600 16px/1.2 var(--sans);
+  padding: 11px 20px; }
+body.front button.go:hover, body.front a.go:hover, body.front main.judge a.go:hover {
+  background: var(--blue-deep); border-color: var(--blue-deep); color: #fff; }
+body.front button.go[disabled] { background: var(--rule); border-color: var(--rule); }
+body.front button.go.big { font-size: 17px; padding: 14px 30px; border-radius: 8px; }
+body.front button.plain, body.front a.plain, body.front main.judge a.plain {
+  border: 1px solid var(--rule); border-radius: 6px; padding: 9px 16px; font-size: 15px;
+  font-weight: 500; }
+body.front button.plain:hover, body.front a.plain:hover, body.front main.judge a.plain:hover {
+  border-color: var(--blue); color: var(--blue); }
+body.front button.link { text-decoration-color: var(--blue-edge); }
+body.front button.link:hover { color: var(--blue); }
+body.front select, body.front input[type=text], body.front input[type=number],
+body.front input[type=search], body.front textarea { border: 1px solid var(--rule);
+  border-radius: 6px; padding: 9px 12px; background: var(--paper); color: var(--ink);
+  font: inherit; }
+body.front input[type=checkbox], body.front input[type=radio] { accent-color: var(--blue);
+  width: 17px; height: 17px; }
+
+/* Notices, tables and the rest of what the judge's pages are made of. */
+body.front .card:not(.warn, .bad) { border-color: var(--line); border-radius: 10px; }
+body.front .card.warn { background: #fff5e0; }
+body.front main.judge th { font-size: 13.5px; color: var(--faint); font-weight: 500;
+  border-bottom-color: var(--rule); }
+body.front main.judge td { font-size: 15px; }
+body.front main.judge table.projects tr:hover td { background: var(--paper); }
+body.front tr:has(td input:checked) td { background: var(--blue-tint); }
+body.front label.pick:hover { background: var(--hush); }
+body.front label.pick:has(input:checked) { background: var(--blue-tint); }
+body.front td label.pick:hover, body.front td label.pick:has(input:checked) { background: none; }
+body.front details.key { background: var(--paper); }
+body.front pre.log { background: var(--paper); }
+body.front .figures { border-color: var(--line); }
+body.front .tag { color: var(--blue); background: var(--blue-tint); border: 0; font-size: 12.5px;
+  font-weight: 600; padding: 2px 10px; vertical-align: 2px; }
+body.front .scroll { overflow-x: auto; }
+
+/* The model to ask: the two of them side by side, one picked. */
+.seg { display: inline-flex; gap: 3px; padding: 3px; border-radius: 8px; background: var(--hush);
+  border: 1px solid var(--line); }
+.seg label { position: relative; padding: 7px 18px; border-radius: 6px; cursor: pointer;
+  font-weight: 500; color: var(--muted); }
+.seg input { position: absolute; opacity: 0; inset: 0; margin: 0; width: auto; height: auto;
+  cursor: pointer; }
+.seg label:has(input:checked) { background: var(--paper); color: var(--ink);
+  box-shadow: 0 0 0 1px var(--rule), 0 1px 2px rgba(17, 28, 46, 0.08); }
+.seg label:has(input:focus-visible) { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+/* The first page: the question, the one large button, and the projects. */
+body.front main.home { max-width: 880px; padding-top: 56px; }
+body.front main.home > h1 { font-size: clamp(34px, 5.4vw, 52px); line-height: 1.06;
+  letter-spacing: -0.022em; max-width: 15em; margin-bottom: 18px; }
+body.front main.home > .lede { font-size: 19px; max-width: 37em; }
+.lv { white-space: nowrap; color: var(--ink); }
+.lv::before { content: ""; display: inline-block; width: 0.62em; height: 0.62em;
+  border-radius: 2px; margin-right: 0.36em; background: var(--nobody); }
+.lv.you::before { background: var(--you); }
+.lv.ai::before { background: var(--ai); }
+.drop { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 26px; margin: 32px 0 46px;
+  padding: 26px 28px; background: var(--paper); border: 1.5px dashed var(--blue-edge);
+  border-radius: 12px; }
+.drop.over { border-style: solid; border-color: var(--blue); background: var(--blue-tint); }
+.drop .upload { position: relative; display: inline-flex; align-items: center; gap: 10px;
+  padding: 16px 30px; border-radius: 8px; background: var(--blue); color: #fff;
+  font: 600 18px/1.2 var(--sans); cursor: pointer; }
+.drop .upload:hover { background: var(--blue-deep); }
+.drop .upload:focus-within { outline: 2px solid var(--blue); outline-offset: 3px; }
+.drop .upload input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0;
+  opacity: 0; cursor: pointer; }
+.drop.busy .upload { background: var(--rule); pointer-events: none; }
+body.front main.judge .drop .how { flex: 1 1 270px; margin: 0; color: var(--muted);
+  font-size: 15px; line-height: 1.45; }
+.drop .how b { display: block; color: var(--ink); font-size: 16.5px; font-weight: 600;
+  margin-bottom: 2px; }
+.drop .sent { flex-basis: 100%; list-style: none; margin: 4px 0 0; padding: 14px 0 0;
+  border-top: 1px solid var(--line); font-size: 15px; }
+.drop .sent li { padding: 3px 0 3px 22px; position: relative; overflow-wrap: anywhere; }
+.drop .sent li::before { content: "\\2026"; position: absolute; left: 0; color: var(--faint);
+  font-weight: 700; }
+.drop .sent li.ok::before { content: "\\2713"; color: #1f6b3a; }
+.drop .sent li.bad::before { content: "\\2717"; color: #8c2f2f; }
+.shelf-head { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  flex-wrap: wrap; }
+body.front main.judge .shelf-head h2 { font: 600 15px/1.3 var(--sans); letter-spacing: 0;
+  color: var(--muted); margin: 0; padding: 0; border: 0; }
+body.front form.filter { margin: 0; }
+body.front form.filter input[type=search] { width: min(260px, 100%); padding: 7px 12px;
+  font-size: 15px; }
+.shelf { list-style: none; margin: 12px 0 0; padding: 0; background: var(--paper);
+  border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.shelf li + li { border-top: 1px solid var(--line); }
+body.front main.judge .shelf a.row { display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto 18px; align-items: center; gap: 4px 20px;
+  padding: 17px 20px; color: inherit; text-decoration: none; }
+body.front main.judge .shelf a.row:hover { background: #f9fafc; color: inherit; }
+.shelf .name b { font-size: 17.5px; font-weight: 600; overflow-wrap: anywhere; }
+.shelf .name small { display: block; font-size: 14px; color: var(--muted); }
+.shelf .meta { color: var(--muted); font-size: 15px; text-align: right; }
+.shelf .has { font-size: 13px; font-weight: 600; padding: 3px 11px; border-radius: 999px;
+  white-space: nowrap; background: var(--blue-tint); color: var(--blue); }
+.shelf .has.running { background: #fff1d6; color: #8a5300; }
+.shelf .has.part { background: var(--hush); color: var(--muted); }
+.shelf .go-to { color: #aab6cc; grid-column: 4; }
+.shelf a.row:hover .go-to { color: var(--blue); }
+.shelf a.row:hover .name b { color: var(--blue); }
+body.front main.judge p.more { margin: 22px 0 0; color: var(--muted); }
+
+/* A project's strip: where it is, its pages side by side, and what its map is. */
+body.front .projbar { padding: 0 clamp(16px, 4vw, 44px); min-height: 52px; gap: 0 12px;
+  font-size: 15px; border-bottom-color: var(--line); flex-wrap: nowrap; }
+body.front .projbar .up { color: var(--muted); flex: none; }
+body.front .projbar .up:hover { color: var(--blue); text-decoration: none; }
+body.front .projbar .sep { color: #aab6cc; flex: none; }
+body.front .projbar > b { display: block; align-self: center; min-width: 3ch; max-width: 26ch;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 600 19px/1.4 var(--serif); letter-spacing: -0.01em; }
+body.front .projbar .tag { flex: none; }
+body.front .projbar nav { margin-left: 18px; gap: 4px; flex: none; }
+body.front .projbar nav a { min-height: 52px; padding: 0 12px; color: var(--muted);
+  font-weight: 500; }
+body.front .projbar nav a:hover { color: var(--blue); background: none; }
+body.front .projbar nav a[aria-current] { color: var(--ink); font-weight: 600;
+  box-shadow: inset 0 -3px 0 var(--blue); }
+body.front .projbar nav .count { font-size: 12.5px; color: var(--faint); }
+body.front .projbar .made { display: block; align-self: center; margin-left: auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted);
+  font-size: 14px; }
+body.front .projbar .says { display: block; align-self: center; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; color: var(--caution); font-size: 14px; }
+.projbar .made + details.again, .projbar .says + details.again { margin-left: 0; }
+body.front details.again { flex: none; }
+body.front details.again > summary { padding: 7px 14px; border-radius: 6px; font-weight: 500;
+  border-color: var(--rule); background: var(--paper); }
+body.front details.again > summary:hover, body.front details.again[open] > summary {
+  border-color: var(--blue); color: var(--blue); }
+body.front details.again .pop { width: min(380px, calc(100vw - 28px)); padding: 18px 20px 14px;
+  border-color: var(--line); border-radius: 12px; box-shadow: 0 14px 34px rgba(17, 28, 46, 0.16); }
+body.front details.again form.analyze { gap: 12px; margin: 0; }
+.pop .links { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 12px 0 0; padding-top: 12px;
+  border-top: 1px solid var(--line); font-size: 14.5px; }
+.pop .links a { color: inherit; text-decoration-color: var(--blue-edge);
+  text-underline-offset: 2px; }
+.pop .links a:hover { color: var(--blue); }
+.pop .also { display: block; margin-top: 4px; cursor: pointer; }
+.pop .note { margin: 6px 0 0; }
+/* The map in its frame is the prototype's own page, which is dark where the system is. The
+   pages around it aren't, so it is asked for as they are. */
+body.front iframe.map { background: #fff; color-scheme: light; }
+
+/* A project with no map yet: the question, the model, the button. */
+body.front main.judge.start { max-width: 700px; padding-top: 64px; }
+body.front main.judge.start > h1 { font-size: clamp(30px, 4.4vw, 40px); margin-bottom: 14px; }
+body.front main.judge.start .lede { font-size: 18px; }
+body.front form.analyze { display: flex; flex-wrap: wrap; align-items: center; gap: 22px 28px;
+  margin: 30px 0 14px; }
+.ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; flex-basis: 100%; }
+.ask > b { font-weight: 600; }
+.ask .note { flex-basis: 100%; }
+body.front details.said { margin-top: 22px; font-size: 15px; }
+body.front details.said > summary { color: var(--muted); }
+body.front details.said > summary:hover { color: var(--blue); }
+details.said .also { display: block; margin: 12px 0 0; cursor: pointer; }
+form.place { margin: 26px 0 12px; }
+form.place label { display: block; font-weight: 600; margin-bottom: 8px; }
+form.place .line { display: flex; flex-wrap: wrap; gap: 10px; }
+body.front form.place input[type=text] { flex: 1 1 280px; font-family: var(--mono);
+  font-size: 15px; }
+
+/* A project's sessions, and the bar that is there once one is ticked. */
+body.front main.judge.list { max-width: 980px; padding-top: 34px; }
+.logs-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+body.front main.judge .logs-head h1 { font: 600 26px/1.2 var(--serif); margin: 0; }
+label.tick { display: inline-flex; align-items: center; cursor: pointer; }
+label.tick.all { font-size: 14.5px; color: var(--muted); }
+form.sessions { counter-reset: ticked; }
+.logs { list-style: none; margin: 14px 0 0; padding: 0; background: var(--paper);
+  border: 1px solid var(--line); border-radius: 12px; }
+.logs li { display: grid; grid-template-columns: auto 172px minmax(0, 1fr) auto;
+  align-items: baseline; gap: 4px 16px; padding: 14px 18px; }
+.logs li + li { border-top: 1px solid var(--line); }
+.logs li:has(input:checked) { background: var(--blue-tint); }
+.logs input:checked { counter-increment: ticked; }
+.logs .tick { align-self: center; }
+body.front .logs .when { color: var(--ink); font-size: 15px; font-variant-numeric: tabular-nums; }
+.logs .where { display: block; color: var(--muted); font-size: 13.5px; overflow-wrap: anywhere; }
+.logs .starts { font: 16px/1.45 var(--serif); overflow-wrap: anywhere; }
+.logs .starts.none { font: 14.5px/1.45 var(--sans); color: var(--faint); }
+.logs .act { display: flex; gap: 14px; white-space: nowrap; font-size: 15px; }
+.logs .act .called { color: var(--muted); }
+.actbar { position: sticky; bottom: 14px; z-index: 3; display: flex; flex-wrap: wrap;
+  align-items: center; gap: 10px 18px; margin: 18px 0 0; padding: 14px 18px;
+  background: var(--ink); color: #fff; border-radius: 12px;
+  box-shadow: 0 12px 30px rgba(17, 28, 46, 0.28); }
+@supports selector(:has(a)) {
+  form.sessions:not(:has(.logs input:checked)) .actbar { display: none; } }
+.actbar .n { font-weight: 600; }
+.actbar .n::before { content: counter(ticked) " "; }
+.actbar .seg { background: rgba(255, 255, 255, 0.12); border-color: transparent; }
+.actbar .seg label { color: #d5dce8; }
+.actbar .seg label:has(input:checked) { color: var(--ink); box-shadow: none; }
+body.front .actbar button.go { background: #fff; border-color: #fff; color: var(--ink); }
+body.front .actbar button.go:hover { background: var(--blue-tint); border-color: var(--blue-tint);
+  color: var(--ink); }
+body.front .actbar button.link { color: #d5dce8; font-size: 14.5px; }
+body.front .actbar button.link:hover { color: #fff; }
+.actbar .about { flex-basis: 100%; color: #aab6cc; font-size: 13.5px; }
+
+@media (max-width: 820px) {
+  body.front header.bar { min-height: 56px; padding: 6px 16px; }
+  body.front header.bar .product { display: none; }
+  body.front header.bar nav a { padding: 6px 8px; }
+  body.front main.judge { padding: 28px 16px 72px; }
+  body.front main.home { padding-top: 34px; }
+  .drop { padding: 20px; margin: 26px 0 36px; }
+  .drop .upload { width: 100%; justify-content: center; box-sizing: border-box; }
+  body.front main.judge .shelf a.row { grid-template-columns: minmax(0, 1fr) auto 18px;
+    padding: 15px 16px; gap: 2px 12px; }
+  .shelf .name { grid-column: 1 / 3; }
+  .shelf .meta { grid-column: 1; grid-row: 2; text-align: left; font-size: 14px; }
+  .shelf .has { grid-column: 2; grid-row: 2; }
+  .shelf .go-to { grid-column: 3; grid-row: 1 / 3; }
+  body.front .projbar { padding: 6px 16px 0; flex-wrap: wrap; }
+  body.front .projbar > b { max-width: calc(100vw - 250px); }
+  body.front .projbar .tag { display: none; }
+  body.front .projbar nav { margin-left: -6px; flex: 1 1 100%; gap: 0; }
+  body.front .projbar nav a { min-height: 42px; padding: 0 6px; font-size: 13.5px; }
+  body.front .projbar nav .count { display: none; }
+  body.front .projbar .made, body.front .projbar .says { display: none; }
+  body.front details.again { top: 7px; right: 16px; }
+  body.front main.judge.start { padding-top: 34px; }
+  .logs li { grid-template-columns: auto minmax(0, 1fr) auto; padding: 13px 14px; }
+  .logs .starts { grid-column: 2 / 4; grid-row: 2; }
+  .logs .act { grid-column: 3; grid-row: 1; }
+  .actbar { bottom: 8px; }
+}
+"""
+
 # The key to the labels is open until it is shut, and then stays shut: in this browser, as
 # far as it will keep that.
 KEY_SCRIPT = """
@@ -414,9 +705,10 @@ class Site:
     links: tuple[tuple[str, str], ...] = ()
     new_sessions: bool = False
     maps: bool = False  # whether the oversight map can be made and read here
-    # The pages as your own machine has them (front.py): they open on the three ways to
-    # start, and the study's own runs have a page among the others. Without it they are the
-    # study's pages, as an app that hosts them shows them: the runs first.
+    # The pages as your own machine has them (front.py): they open on the upload button and
+    # the list of projects, in a look of their own, and the study's runs have a page among
+    # the others. Without it they are the study's pages, as an app that hosts them shows
+    # them: the runs first.
     front: bool = False
     sample: bool = False  # whether the sample project is here to try
     local: bool = False  # whether this machine's own projects are listed
@@ -424,14 +716,18 @@ class Site:
     study: bool = False  # whether something of the study is here, for its page to be linked
 
 
-def document(title: str, body: str, script: str = "", framed: bool = False) -> str:
-    """A whole page. `framed`: the body is the bar and a frame that fills what is under it."""
-    kind = '"judge-pages framed"' if framed else "judge-pages"
+def document(
+    title: str, body: str, script: str = "", framed: bool = False, front: bool = False
+) -> str:
+    """A whole page. `framed`: the body is the bar and a frame that fills what is under it.
+    `front`: it is one of the pages as your own machine has them, in their own look."""
+    kinds = "judge-pages" + (" framed" if framed else "") + (" front" if front else "")
     return (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width, initial-scale=1">'
-        f"<title>{escape(title)}</title><style>{STYLE}{JUDGE_STYLE}</style></head>"
-        f"<body class={kind}>{body}"
+        f"<title>{escape(title)}</title><style>{STYLE}{JUDGE_STYLE}"
+        f"{FRONT_STYLE if front else ''}</style></head>"
+        f'<body class="{kinds}">{body}'
         + (f"<script>{script}</script>" if script else "")
         + "</body></html>"
     )
@@ -440,6 +736,17 @@ def document(title: str, body: str, script: str = "", framed: bool = False) -> s
 HOME = "Judge runs"  # the first page's title, and the name on every page's bar
 FRONT = "Comprehension analysis"  # the same, where the pages open on the list of projects
 MAPS = "Oversight map"  # the page the oversight map is made and read from
+OUTSIDE = "Public datasets"  # the page sessions from outside this machine are loaded on
+LAB = "Readback Labs"  # whose pages these are, as the front's bar says
+# Readback Labs' mark, as its website draws it.
+MARK = (
+    '<svg class="mark" width="26" height="26" viewBox="0 0 28 28" aria-hidden="true">'
+    '<circle cx="14" cy="14" r="12.5" fill="none" stroke="currentColor" stroke-width="2"/>'
+    '<path d="M9.5 14.5h7.5a3 3 0 0 0 0-6h-2.5" fill="none" stroke="currentColor"'
+    ' stroke-width="2" stroke-linecap="round"/><path d="M12.5 11.5l-3 3 3 3" fill="none"'
+    ' stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'
+    "</svg>"
+)
 # Where a page's place among the study's pages is on the front's bar.
 # Where a page of the pages' own belongs on the front's bar: a project's work is under
 # Projects, and a judge's run isn't marked as anywhere (a project's own strip is its way back).
@@ -463,15 +770,18 @@ def bar(site: Site, current: str = "") -> str:
         return f'<a href="{escape(address)}"{here}>{escape(text)}</a>'
 
     if site.front:
+        # The lab's mark and name lead back to the first page, which is the list of
+        # projects: the bar names only the places that aren't a project's.
         current = FRONT_PLACES.get(current, current)
-        places = to("projects", f"{site.prefix}/", "Projects")
+        places = ""
         if site.outside:
-            places += to("outside", f"{site.prefix}/outside", "Outside data")
+            places += to("outside", f"{site.prefix}/outside", OUTSIDE)
         if site.study:
             places += to("study", f"{site.prefix}/study", "The study")
         places += "".join(to("", address, text) for text, address in site.links)
         return (
-            f'<header class=bar><a class=brand href="{site.prefix}/">{FRONT}</a>'
+            f'<header class=bar><a class=brand href="{site.prefix}/" title="All projects">'
+            f"{MARK}<span>{LAB}</span></a><span class=product>{FRONT}</span>"
             f"<nav>{places}</nav></header>"
         )
     places = to("runs", f"{site.prefix}/", "All runs")
@@ -502,7 +812,7 @@ def page(
     on a page that belongs to a project (front.project_bar)."""
     heading = "" if title == HOME or not heading else f"<h1>{escape(title)}</h1>"
     body = f"{bar(site, current)}{strip}<main class=judge>{heading}{content}</main>"
-    return document(title, body, script)
+    return document(title, body, script, front=site.front)
 
 
 def usd(amount: float) -> str:
@@ -1057,7 +1367,7 @@ def session_page(site: Site, view: Mapping) -> str:
         header=header,
         part_url=view["part_url"],
     )
-    return document(view["title"], body, LAZY_SCRIPT)
+    return document(view["title"], body, LAZY_SCRIPT, front=site.front)
 
 
 def run_page(site: Site, run: Mapping, token: str) -> str:
@@ -1415,9 +1725,64 @@ def own_notice(own: Mapping, to_list: str = "#list") -> str:
     return notice
 
 
+def _own_list_front(site: Site, own: Mapping, token: str) -> str:
+    """The same list on the front's page: what a session is and where it is from, one button
+    for the ticked ones, and the rest folded away. What a judge reached through Docent needs
+    (whether a session may be sent) is asked of nobody who doesn't open that fold."""
+    rows = []
+    for entry in own["entries"]:
+        why = f" <span class=note>({escape(entry['why'])})</span>" if entry["why"] else ""
+        rows.append(
+            f"<tr><td><label class=pick><input type=checkbox name=own"
+            f' value="{entry["number"]}"> {escape(entry["name"])}</label>{why}</td>'
+            f"<td>{escape(entry['from'])}</td><td>{escape(entry['month'])}</td>"
+            f"<td class=num>{entry['messages']:,}</td><td>{escape(entry['added'])}</td>"
+            f'<td class=act><a href="{site.prefix}/sessions/own/{entry["number"]}">Read</a></td>'
+            "</tr>"
+        )
+    if not rows:
+        return "<p class=note>None yet.</p>"
+    again = ""
+    if own.get("convert"):
+        again = (
+            "<p><button class=plain name=do value=convert>Convert the listed sessions"
+            " again</button> <span class=note>With the current converter, each from its"
+            " log as it was brought in: for the ones a run can't read.</span></p>"
+        )
+    sent = sum(entry["sending"] == "May be sent" for entry in own["entries"])
+    marked = (
+        "None is marked as one that may be sent to Docent."
+        if not sent
+        else f"{sent:,} of them {'is' if sent == 1 else 'are'} marked as one that may be sent"
+        " to Docent."
+    )
+    return (
+        f'<form method=post action="{site.prefix}/sessions/own#own">{_token(token)}'
+        "<div class=scroll><table class=wide><thead><tr><th>Session</th><th>From</th>"
+        "<th>Started</th><th class=num>Messages</th><th>Brought in</th><th></th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table></div>"
+        "<p><button class=go name=do value=run>Give the ticked ones to a judge</button></p>"
+        "<details class=said><summary>Remove sessions, and what a judge reached through"
+        " Docent needs</summary>"
+        "<p><label class=pick><input type=checkbox name=sure> Remove the ticked ones for"
+        " good: the log and its conversion. A run already made keeps its labels, and"
+        " Docent keeps what it was sent.</label>"
+        "<button class=plain name=do value=remove>Remove from this machine</button></p>"
+        f"{again}<p class=note>{escape(SENDING)}</p><p class=note>{marked}</p>"
+        "<p><label class=pick><input type=checkbox name=mine> The ticked ones are mine to"
+        " send, or public under a license that allows it, and none is a session that"
+        " must stay off Docent.</label>"
+        "<button class=plain name=do value=allow>They may be sent</button>"
+        " <button class=plain name=do value=keep>Keep them on this machine</button></p>"
+        "</details></form>"
+    )
+
+
 def own_list(site: Site, own: Mapping, token: str, front: bool = False) -> str:
-    """The list of sessions brought in, with what can be done to the ticked ones. On the
-    front's page what only a judge reached through Docent needs is folded away."""
+    """The list of sessions brought in, with what can be done to the ticked ones. The
+    front's page has its own, with less on it."""
+    if front:
+        return _own_list_front(site, own, token)
     rows = []
     for entry in own["entries"]:
         why = f" <span class=note>({escape(entry['why'])})</span>" if entry["why"] else ""
@@ -1441,12 +1806,7 @@ def own_list(site: Site, own: Mapping, token: str, front: bool = False) -> str:
         "<button class=plain name=do value=allow>They may be sent</button>"
         " <button class=plain name=do value=keep>Keep them on this machine</button></p>"
     )
-    if front:
-        sending = (
-            "<details><summary>For a judge reached through Docent</summary>"
-            f"<p class=note>{escape(SENDING)}</p>{sending}</details>"
-        )
-    run = "Judge the ticked ones" if front else "Start a run on the ticked ones"
+    run = "Start a run on the ticked ones"
     return (
         f'<form method=post action="{site.prefix}/sessions/own#own">{_token(token)}'
         "<table class=wide><thead><tr><th>Session</th><th>From</th><th>Started</th>"
@@ -1472,16 +1832,12 @@ def own_list(site: Site, own: Mapping, token: str, front: bool = False) -> str:
     )
 
 
-def upload_form(site: Site, own: Mapping, token: str, front: bool = False) -> str:
-    """The form a log is brought in with as a file. On the front's page nothing is said of
-    Docent: a session is marked for it on the list, by whoever means to use it."""
+def upload_form(site: Site, own: Mapping, token: str) -> str:
+    """The form a log is brought in with as a file, on the pages an app hosts. The front's
+    own first page has the button for it (front.py)."""
     send = (
-        "<input type=checkbox name=send hidden>"
-        if front
-        else (
-            "<label class=pick><input type=checkbox name=send> These may be sent to Docent and"
-            " the model provider: they are mine to send.</label>"
-        )
+        "<label class=pick><input type=checkbox name=send> These may be sent to Docent and"
+        " the model provider: they are mine to send.</label>"
     )
     return (
         f'<form id=upload action="{site.prefix}/sessions/upload"'
@@ -2055,7 +2411,7 @@ def map_frame_page(site: Site, view: Mapping) -> str:
         f' title="{escape(words)} of {escape(view["name"])}"></iframe>'
     )
     title = f"{words}: {view['name']}"
-    return document(title, body, MAP_FRAME_SCRIPT, framed=True)
+    return document(title, body, MAP_FRAME_SCRIPT, framed=True, front=site.front)
 
 
 # Docent's catalog, and converting
