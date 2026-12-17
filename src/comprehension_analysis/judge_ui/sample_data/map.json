@@ -1,3 +1,9 @@
 {
- "answers": "rule"
+ "answers": "model",
+ "judge": "Claude Haiku 5.5",
+ "made": "Dec 16, 2026",
+ "model": "claude-haiku-5-5",
+ "through": "Claude Code 2.1.351",
+ "asked": 26,
+ "cost_usd": 0.0178
 }
