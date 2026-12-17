@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,7 @@ from comprehension_analysis.judge_ui.oversight import (
     SERVED,
     STOPPED,
     MapError,
+    MapJob,
     Maps,
     Wanted,
     fingerprint,
@@ -94,6 +96,8 @@ if plan.get("stubborn"):  # a call that doesn't heed being asked to stop
     call = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)"
     (here / "stubborn.pid").write_text(str(subprocess.Popen([sys.executable, "-c", call]).pid))
 (out / "aaaaaaaa.turn.9.a.raw.json").write_text(plan.get("raw", "{}"))
+for name, text in plan.get("replies", {}).items():  # what Claude Code printed for more calls
+    (out / name).write_text(text)
 time.sleep(plan.get("sleep", 0))
 if plan.get("fails"):
     print(plan["fails"], file=sys.stderr)
@@ -743,7 +747,11 @@ def test_answers_are_used_again_only_for_what_they_were_made_from(settings, tmp_
         return maps.of(slug).said[0]
 
     def set_aside() -> set[str]:
-        return {path.name.removesuffix(".earlier") for path in folder.glob("*.earlier")}
+        """The answers set aside. The replies kept beside them go along (the stand-in
+        leaves one), and aren't answers."""
+        names = {path.name.removesuffix(".earlier") for path in folder.glob("*.earlier")}
+        assert names - answers <= {"aaaaaaaa.turn.9.a.raw.json"}
+        return names & answers
 
     # The record keeps a fingerprint of each thing the answers were made from.
     made_from = json.loads((folder / RECORD).read_text())["made_from"]
@@ -904,9 +912,137 @@ def test_a_map_stops_by_itself_when_its_answers_pass_the_limit(settings, tmp_pat
 
     made = maps.made(slug)
     assert made.state == STOPPED and made.cost_usd > 2.0
-    assert made.why.startswith("It was stopped by the pages: its answers had come to $")
+    assert made.why.startswith("It was stopped by the pages: its calls had come to $")
     assert made.why.endswith(" at list price, over the limit of $2.00.")
     assert "over the limit of $2.00." in _text(client.get(f"/maps/{slug}"))
+
+
+def test_a_call_that_was_billed_counts_when_no_answer_could_be_read_from_it(
+    settings, tmp_path, claude
+):
+    def billed(usd: float) -> str:
+        """What Claude Code prints for a call it billed, with a reply the prototype can't read."""
+        return json.dumps({"result": "not in the shape asked for", "total_cost_usd": usd})
+
+    replies = {
+        "aaaaaaaa.turn.7.a.raw.json": billed(1.5),  # billed, and no answer was read from it
+        "aaaaaaaa.parts.F2.raw.json": billed(1.0),
+        "aaaaaaaa.turn.0.a.raw.json": billed(9.0),  # its answer is there, and stands for it
+        "aaaaaaaa.claims.raw.json": "Execution error",  # a call that never reached the model
+        "notes.raw.json": billed(9.0),  # no reply to a question of the judge's
+    }
+    project = Project(tmp_path, settings, answers=2, cost=0.01, replies=replies, sleep=60)
+    client, maps, _ = _pages(project, maps=project.maps(limit_usd=2.0))
+
+    slug = _made(client, project, maps)
+
+    # Two cents of answers, and $2.50 of replies nothing could be read from: over the limit.
+    made = maps.made(slug)
+    assert made.state == STOPPED and made.why == (
+        "It was stopped by the pages: its calls had come to $2.52 at list price, over the"
+        " limit of $2.00."
+    )
+    assert (made.answers, made.cost_usd, made.unread_usd) == (2, 2.52, 2.5)
+    page = _text(client.get(f"/maps/{slug}"))
+    assert "$2.50 of it for replies no answer could be read from" in page
+    # Made again with nothing new billed, it isn't stopped for what the earlier time cost:
+    # those replies are as they were. The folder's figure still holds them.
+    project.plan(answers=2, cost=0.01)
+    assert _made(client, project, maps) == slug
+    made, job = maps.made(slug), maps.of(slug)
+    assert made.state == MADE and (job.spent, job.unread) == (0.0, {})
+    assert (made.cost_usd, made.unread_usd) == (2.52, 2.5)
+    # A reply written again was billed again, and counts for this time. One whose answer
+    # has come since isn't a reply nobody could read any more.
+    answer = {"told": [], "evidence": [], "_meta": {"cost_usd": 0.3}}
+    (maps.folder / slug / "aaaaaaaa.parts.F2.json").write_text(json.dumps(answer))
+    project.plan(answers=2, cost=0.01, replies={"aaaaaaaa.turn.7.a.raw.json": billed(0.25)})
+    assert _made(client, project, maps) == slug
+    made, job = maps.made(slug), maps.of(slug)
+    assert made.state == MADE and job.spent == 0.25 and len(job.unread) == 1
+    assert (made.answers, made.cost_usd, made.unread_usd) == (3, 0.57, 0.25)
+    # A map whose every reply was read says nothing of it.
+    assert "replies no answer could be read from" not in _text(
+        _pages(Project(tmp_path / "other", settings))[0].get("/maps")
+    )
+
+
+def test_a_call_is_counted_once_however_the_looks_fall(settings, tmp_path, monkeypatch):
+    """The looks at a map being made, one by one: the prototype keeps a reply, reads it,
+    keeps the answer and takes the reply away, and for a turn it may ask twice."""
+
+    def reply(usd: float, result: str = "{}") -> str:
+        return json.dumps({"result": result, "total_cost_usd": usd})
+
+    def write(name: str, text: str, at: int) -> Path:
+        """A file as written at second `at`, whatever the clock says."""
+        path = tmp_path / name
+        path.write_text(text)
+        os.utime(path, ns=(at * 10**9, at * 10**9))
+        return path
+
+    def answer(name: str, usd: float) -> None:
+        (tmp_path / name).write_text(json.dumps({"told": [], "_meta": {"cost_usd": usd}}))
+
+    old = write("s.turn.1.a.raw.json", reply(4.0), at=100)  # of an earlier time, unread
+    maps = Maps(settings)
+    job = MapJob(
+        slug="s",
+        folder=tmp_path,
+        record={},
+        before=frozenset(),
+        started=datetime.now(UTC),
+        replies={old.name: old.stat().st_mtime_ns},
+    )
+
+    def spent() -> float:
+        maps._count(job)
+        return round(job.spent, 4)
+
+    assert spent() == 0.0  # the earlier time's reply isn't of this one
+    # A reply is there before its answer: the call is counted from the reply, and then
+    # from the answer alone.
+    turn = write("s.turn.2.a.raw.json", reply(0.5), at=200)
+    assert spent() == 0.5
+    assert spent() == 0.5  # looked at again, it is the same call
+    answer("s.turn.2.a.json", 0.5)
+    assert spent() == 0.5  # both files there for a moment
+    turn.unlink()
+    assert spent() == 0.5
+    # The prototype asks twice for a turn: the reply is written again. When the second
+    # can't be read, both calls were billed and neither left an answer.
+    write("s.turn.3.a.raw.json", reply(0.25), at=300)
+    assert spent() == 0.75
+    twice = write("s.turn.3.a.raw.json", reply(0.5, "prose"), at=301)
+    assert spent() == 1.25
+    # When the second is read, the answer's figure is for both calls.
+    write("s.turn.4.a.raw.json", reply(0.1), at=400)
+    assert spent() == 1.35
+    write("s.turn.4.a.raw.json", reply(0.2), at=401).unlink()
+    answer("s.turn.4.a.json", 0.3)
+    assert spent() == 1.55
+    # A second call that was refused bills nothing, and doesn't take the first away.
+    write("s.turn.5.a.raw.json", reply(0.05), at=500)
+    write("s.turn.5.a.raw.json", "You have hit your limit", at=501)
+    assert spent() == 1.55  # the first was never seen: what was written over can't be known
+    write("s.turn.6.a.raw.json", reply(0.05), at=600)
+    assert spent() == 1.6
+    write("s.turn.6.a.raw.json", "You have hit your limit", at=601)
+    assert spent() == 1.6
+    # A reply caught half written is read again once it is whole, the time being the same.
+    write("s.parts.F1.raw.json", reply(0.4)[:20], at=700)
+    assert spent() == 1.6
+    write("s.parts.F1.raw.json", reply(0.4), at=700)
+    assert spent() == 2.0
+    # The earlier time's reply is written again: asked again, billed again.
+    write(old.name, reply(1.0), at=800)
+    assert spent() == 3.0
+    # And each reply was read once.
+    assert twice.name in {name for name, _ in job.unread}
+    reads = []
+    real = oversight.reply_cost
+    monkeypatch.setattr(oversight, "reply_cost", lambda path: reads.append(path.name) or real(path))
+    assert spent() == 3.0 and reads == []
 
 
 def test_a_map_that_fails_says_why_and_what_failed(settings, tmp_path, claude):
@@ -1164,6 +1300,44 @@ def test_the_pages_keep_to_the_prototypes_own_names():
     assert {f"{name}.html" for name in PAGES} == {name for name in SERVED if name.endswith("html")}
 
 
+def test_the_prototypes_own_failed_calls_are_counted_as_billed(settings, tmp_path, claude):
+    """With the prototype's own file: Claude Code bills a call and prints a reply the
+    prototype can't read. The prototype keeps the reply, says the call failed and goes on."""
+    project = Project(tmp_path, settings)
+
+    def said(result: str, usd: float) -> str:
+        return json.dumps({"result": result, "total_cost_usd": usd, "usage": {}})
+
+    part = {"what": "sums the values and takes their mean", "lines": [[1, 9]], "role": "behaviour"}
+    areas = {"areas": [{"name": "Sums", "about": "x", "parts": ["S1.F1.1"]}]}
+    claude.plan(
+        answers=[
+            {"when": "<human_turn>", "raw": said("I would rather answer in prose.", 0.05)},
+            {
+                "when": "<code>",
+                "raw": said(json.dumps({"kind": "core_logic", "parts": [part]}), 0.01),
+            },
+            {"when": "[A ", "raw": said(json.dumps({"claims": []}), 0.01)},
+        ],
+        **{"else": {"raw": said(json.dumps(areas), 0.01)}},
+    )
+    (project.projects / "-work-Tidebot-tools").rename(project.projects / "-work-other")
+    client, maps, _ = _pages(project, maps=project.maps(script=SCRIPT, cwd=tmp_path))
+
+    slug = _made(client, project, maps)
+
+    # Eight calls on what the human said were billed five cents each and left no answer.
+    # They are in the map's figure, beside the two answers that could be read.
+    made = maps.made(slug)
+    assert made.state == MADE, (made.why, maps.said(slug)[-12:])
+    assert (made.failed, made.answers) == (8, 2)
+    assert (made.cost_usd, made.unread_usd) == (pytest.approx(0.42), pytest.approx(0.40))
+    assert maps.of(slug).spent == pytest.approx(0.42)
+    page = _text(client.get(f"/maps/{slug}"))
+    assert "$0.40 of it for replies no answer could be read from" in page
+    assert "8 calls to the judge failed the last time" in page
+
+
 def test_the_prototype_itself_makes_a_map_the_pages_serve(settings, tmp_path, claude):
     """The whole way with the prototype's own file. Claude Code is the stand-in, answering each
     of the prototype's four questions with a made-up answer in the shape it asks for."""
@@ -1250,5 +1424,9 @@ def test_the_prototype_itself_makes_a_map_the_pages_serve(settings, tmp_path, cl
     assert "turn calls to make: 10 of 10" in maps.said(slug)
     assert (made.answers, maps.of(slug).answers) == (12, 12)
     assert len([asked for asked in claude.asked if "--system-prompt-file" in asked["args"]]) == 23
-    assert len(list((maps.folder / slug).glob("*.json.earlier"))) == 10
+    earlier = [
+        path.name.removesuffix(".earlier") for path in (maps.folder / slug).glob("*.earlier")
+    ]
+    assert sum(is_answer(name) for name in earlier) == 10
+    assert [name for name in earlier if not is_answer(name)] == ["areas.raw.json"]
     assert "why is the mean taken that way?" in client.get(f"{files}/data.js").text

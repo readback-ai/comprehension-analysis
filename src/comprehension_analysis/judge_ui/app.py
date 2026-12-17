@@ -2197,7 +2197,13 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         figures = []
         if made.state != oversight.MAKING and made.started:
             if made.cost_usd is not None:
-                figures.append((pages.usd(made.cost_usd), "at list price, for every answer"))
+                label = "at list price, for every answer"
+                if made.unread_usd:  # calls that were billed and left no answer
+                    label = (
+                        f"at list price: {pages.usd(made.unread_usd)} of it for replies no"
+                        " answer could be read from"
+                    )
+                figures.append((pages.usd(made.cost_usd), label))
             figures.append((f"{made.logs:,}", "sessions read"))
             figures.append((f"{made.answers:,}", "answers kept"))
         fields = None

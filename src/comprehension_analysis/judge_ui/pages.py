@@ -1766,7 +1766,7 @@ def map_check_page(site: Site, view: Mapping, token: str) -> str:
         return page(f"{MAPS}: what it would read", content, site, current=current)
     notes = "".join(f"<p class=note>{escape(note)}</p>" for note in view["notes"])
     limit = (
-        f" It stops by itself if Claude Code's figure for its answers passes {view['limit']}."
+        f" It stops by itself if Claude Code's figure for its calls passes {view['limit']}."
         if view.get("limit")
         else ""
     )

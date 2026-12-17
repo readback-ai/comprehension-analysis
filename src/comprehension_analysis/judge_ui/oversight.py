@@ -19,9 +19,10 @@ What holds here:
 - A map's folder holds the sessions' text and the judge's answers. It is kept in the data
   folder, outside git. Its pages are served to this machine alone, at an address only these
   pages know, and boxed in: a script in them can't reach these pages, or call out anywhere.
-- The program stops when it is told to, when its answers have cost more than the pages'
+- The program stops when it is told to, when its calls have cost more than the pages'
   limit, and when the pages themselves stop (oversight_child.py): it is never left asking a
-  model with nobody there.
+  model with nobody there. A call counts toward the limit when it was billed, whether or not
+  an answer could be read from its reply.
 - An answer is used again only for what it was made from. The prototype keeps each answer
   in a file and doesn't ask again what it has a file for, by the file's name alone: after a
   session has gone on, the name can stand for another file's parts, and the grouping into
@@ -90,6 +91,7 @@ REF = re.compile(r"^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,200}$")  # a commi
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,80}$")
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,100}$")
 LINES = 400  # of what the prototype printed, kept for the page
+REPLY = ".raw.json"  # ends the name of what Claude Code printed for a call, as kept
 CUT_OFF_ANSWER = ".cut-off"  # added to the name of an answer that can't be read
 EARLIER_ANSWER = ".earlier"  # and to one made from other sessions, another snapshot or rules
 # What a map's answers are made from, as its record keeps a fingerprint of each, with how a
@@ -192,7 +194,9 @@ class Made:
     started: str = ""  # ISO times; empty where the pages didn't make it
     finished: str = ""
     answers: int = 0  # the judge's answers in its folder, from every time it was made
-    cost_usd: float | None = None  # Claude Code's figure for them, at list price
+    # Claude Code's figure for them at list price, with what follows.
+    cost_usd: float | None = None
+    unread_usd: float = 0.0  # of it, for replies in the folder no answer could be read from
     failed: int = 0  # calls that failed the last time it was made
     why: str = ""  # why it stopped, where it did
     sample: bool = False  # whether it is of the sample project the pages come with
@@ -251,6 +255,15 @@ class MapJob:
     state: str = MAKING
     why: str = ""
     costs: dict[str, float] = field(default_factory=dict)  # each new answer's cost, by file
+    # What each reply of this time cost that no answer has been read from, by its file and
+    # when it was written: a call that was billed and then failed, or one still being read.
+    unread: dict[tuple[str, int], float] = field(default_factory=dict)
+    # What Claude Code billed for each reply looked at this time, so that one is read once:
+    # by its file, when it was written and its size (one caught half written is read again).
+    billed: dict[tuple[str, int, int], float] = field(default_factory=dict)
+    # The replies that were in the folder already, with when each was written: one that is
+    # still as it was is of an earlier time, and isn't counted for this one.
+    replies: Mapping[str, int] = field(default_factory=dict)
     failed: int = 0  # calls the prototype said failed
     turn_calls: tuple[int, int] | None = None  # how many it had to make for the turns, of all
     process: subprocess.Popen | None = None
@@ -277,9 +290,10 @@ class MapJob:
 
     @property
     def spent(self) -> float:
-        """Claude Code's figure for them, at list price."""
+        """Claude Code's figure at list price for the calls of this time: the answers, and
+        the replies no answer could be read from."""
         with self.lock:
-            return sum(self.costs.values())
+            return sum(self.costs.values()) + sum(self.unread.values())
 
     @property
     def turn_answers(self) -> int:
@@ -342,11 +356,59 @@ def tally(folder: Path) -> tuple[int, float]:
     return len(costs), sum(cost or 0.0 for cost in costs)
 
 
+def _files(folder: Path) -> dict[str, Path]:
+    """The files in a map's folder at one look, by name."""
+    try:
+        return {entry.name: entry for entry in folder.iterdir() if entry.is_file()}
+    except OSError:
+        return {}
+
+
 def _answers(folder: Path) -> list[Path]:
     try:
         return [entry for entry in folder.iterdir() if is_answer(entry.name) and entry.is_file()]
     except OSError:
         return []
+
+
+def answer_of(reply: str) -> str:
+    """The answer the prototype reads from a reply it kept (`X.raw.json`): `X.json`. Empty
+    for a file that isn't a reply to one of the judge's questions."""
+    if not reply.endswith(REPLY):
+        return ""
+    answer = reply.removesuffix(REPLY) + ".json"
+    return answer if is_answer(answer) else ""
+
+
+def _replies(folder: Path) -> dict[str, int]:
+    """The replies in a map's folder, each with when it was written."""
+    found = {}
+    with contextlib.suppress(OSError):
+        for entry in folder.iterdir():
+            if answer_of(entry.name):
+                with contextlib.suppress(OSError):
+                    found[entry.name] = entry.stat().st_mtime_ns
+    return found
+
+
+def reply_cost(path: Path) -> float:
+    """What Claude Code billed for a call, by the reply the prototype kept of it. Nothing
+    where the reply doesn't say: a call that never reached the model."""
+    try:
+        cost = json.loads(path.read_text(encoding="utf-8")).get("total_cost_usd")
+    except (OSError, ValueError, AttributeError):
+        return 0.0
+    return float(cost) if isinstance(cost, int | float) and not isinstance(cost, bool) else 0.0
+
+
+def _unread(files: Mapping[str, Path]) -> list[Path]:
+    """Of the files in a map's folder, the replies that no answer was read from. The
+    prototype keeps what Claude Code printed for a call before it reads it. A reply it can't
+    read (cut short, or not in the shape asked for) leaves no answer: the prototype says the
+    call failed and goes on, and the call was billed all the same."""
+    return [
+        entry for name, entry in files.items() if answer_of(name) and answer_of(name) not in files
+    ]
 
 
 def fingerprint(paths: Iterable[Path]) -> str:
@@ -488,6 +550,7 @@ class Maps:
             finished=str(record.get("finished") or ""),
             answers=int(record.get("answers") or 0),
             cost_usd=float(cost) if isinstance(cost, int | float) else None,
+            unread_usd=float(record.get("unread_usd") or 0.0),
             failed=job.failed if job is not None else int(record.get("failed") or 0),
             why=why,
             sample=bool(record.get("sample")),
@@ -875,6 +938,7 @@ class Maps:
                 before=frozenset(path.name for path in _answers(folder)),
                 started=started,
                 limit_usd=self.limit_usd,
+                replies=_replies(folder),
             )
             if earlier:
                 files = "1 answer was" if earlier == 1 else f"{earlier:,} answers were"
@@ -980,6 +1044,13 @@ class Maps:
             except OSError:
                 with contextlib.suppress(OSError):
                     path.unlink()
+        # The replies kept beside them go along: they are of the earlier calls, and one left
+        # without its answer would count as a call of the map whose reply couldn't be read.
+        with contextlib.suppress(OSError):
+            for entry in list(folder.iterdir()):
+                if answer_of(entry.name) and entry.is_file():
+                    with contextlib.suppress(OSError):
+                        entry.replace(entry.with_name(entry.name + EARLIER_ANSWER))
         return len(earlier)
 
     def stop(self, slug: str, why: str = STOPPED_HERE) -> bool:
@@ -1099,19 +1170,45 @@ class Maps:
             if job.limit_usd is not None and job.spent > job.limit_usd and job.running:
                 self.stop(
                     job.slug,
-                    f"It was stopped by the pages: its answers had come to ${job.spent:,.2f} at"
+                    f"It was stopped by the pages: its calls had come to ${job.spent:,.2f} at"
                     f" list price, over the limit of ${job.limit_usd:,.2f}.",
                 )
 
     def _count(self, job: MapJob) -> None:
-        """Take in the answers that have come back since the last look."""
-        for path in _answers(job.folder):
-            if path.name in job.before or path.name in job.costs:
-                continue
-            cost = cost_of(path)
-            if cost is not None:
-                with job.lock:
-                    job.costs[path.name] = cost
+        """Take in, from one look at the folder, the answers that have come back since the
+        last one and the replies of this time that no answer has been read from. A reply is
+        counted while it has no answer: once its answer is there, the answer's own figure
+        stands for the call, so nothing is counted twice."""
+        files = _files(job.folder)
+        costs: dict[str, float] = {}
+        for name, path in files.items():
+            if is_answer(name) and name not in job.before and name not in job.costs:
+                cost = cost_of(path)
+                if cost is not None:
+                    costs[name] = cost
+        billed: dict[tuple[str, int, int], float] = {}
+        unread: dict[tuple[str, int], float] = {}
+        still = set()  # the replies of this time that have no answer yet
+        for path in _unread(files):
+            with contextlib.suppress(OSError):
+                stat = path.stat()
+                written = stat.st_mtime_ns
+                if job.replies.get(path.name) == written:
+                    continue  # as it was when this time started: of an earlier one
+                still.add(path.name)
+                seen = (path.name, written, stat.st_size)
+                cost = job.billed.get(seen)
+                if cost is None:
+                    cost = billed[seen] = reply_cost(path)
+                if cost:  # one that bills nothing is no call that was paid for
+                    unread[(path.name, written)] = cost
+        with job.lock:
+            job.costs.update(costs)
+            job.billed.update(billed)
+            # A reply written again was billed again: each writing of it is kept, for as
+            # long as no answer has been read from the last.
+            kept = {key: cost for key, cost in job.unread.items() if key[0] in still}
+            job.unread = {**kept, **unread}
 
     def _write(self, job: MapJob, finished: bool = False) -> None:
         """Keep the map's record in its folder."""
@@ -1119,7 +1216,13 @@ class Maps:
         record.update(state=job.state, why=job.why, failed=job.failed)
         if finished:
             answers, cost = tally(job.folder)
-            record.update(finished=_now(), answers=answers, cost_usd=round(cost, 4))
+            unread = sum(reply_cost(path) for path in _unread(_files(job.folder)))
+            record.update(
+                finished=_now(),
+                answers=answers,
+                cost_usd=round(cost + unread, 4),
+                unread_usd=round(unread, 4),
+            )
         path = job.folder / RECORD
         with self._writing, contextlib.suppress(OSError):  # no folder: nothing to keep it in
             scratch = path.with_suffix(".json.part")

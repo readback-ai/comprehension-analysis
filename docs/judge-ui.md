@@ -528,8 +528,11 @@ What holds for a map made here:
   place of the login, and none of the account's connectors or memory.
 - **What it costs.** On a Claude plan it draws on the plan's usage. The prototype's notes
   give about $6 at list price on Haiku for 11 sessions with about 660 human turns. A map
-  stops by itself when Claude Code's figure for its answers passes the pages' limit
-  (`--max-usd`, $50 unless given).
+  stops by itself when Claude Code's figure for its calls passes the pages' limit
+  (`--max-usd`, $50 unless given). A call counts when it was billed, whether or not an
+  answer could be read from its reply: the prototype keeps the reply of a call it couldn't
+  read, says the call failed and goes on, and the pages take Claude Code's figure from that
+  reply. A map's page says how much of its cost was for such replies.
 - **Nothing is asked twice, and an answer is used only for what it was made from.** The
   prototype keeps each answer in the map's folder. Stopping loses none of them, and making
   the map again asks only what has no answer: a map that was stopped goes on from where it
