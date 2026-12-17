@@ -1846,7 +1846,8 @@ def map_page(site: Site, view: Mapping, token: str) -> str:
         calls = "1 call" if view["failed"] == 1 else f"{view['failed']:,} calls"
         notice += message(
             f"{calls} to the judge failed the last time, and what they would have answered is"
-            " missing from the map. Making it again asks only for those.",
+            " missing from the map. Making it again asks for those, and again for what was"
+            " made without them.",
             "warn",
         )
     if view["ready"] and view["state"] not in ("made", "by hand"):

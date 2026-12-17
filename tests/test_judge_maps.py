@@ -720,13 +720,86 @@ def test_answers_cut_off_while_written_are_set_aside_and_asked_again(settings, t
     assert (folder / "aaaaaaaa.parts.F1.json.cut-off").exists()
     assert not (folder / "aaaaaaaa.parts.F1.json").exists()
     assert (folder / "aaaaaaaa.turn.1.a.json.cut-off").read_text() == '{"told": [], "evid'
-    # The one the stand-in writes anew counts as an answer of this time: it wasn't one before.
+    # One of the two was about a file's parts. The answer about a turn that was whole was
+    # made from the parts, and nothing says it was made from these: it is asked again too.
+    assert (folder / "aaaaaaaa.turn.0.a.json.earlier").exists()
+    # What the stand-in writes anew counts as answers of this time: none was one before.
+    job = maps.of(slug)
+    assert job.before == frozenset() and job.answers == 2
+    assert job.said[:2] == [
+        "(the pages: 2 answers were cut off while being written, and set aside to be asked again)",
+        "(the pages: 1 answer was made while a call about the code had failed, without what it"
+        " would have said, and set aside to be asked again)",
+    ]
+    assert "set aside to be asked again" in _text(client.get(f"/maps/{slug}"))
+
+    # A turn's answer alone cut off is set aside alone: the rest were made from all there was.
+    (folder / "aaaaaaaa.turn.1.a.json").write_text("")
+    assert _made(client, project, maps) == slug
     job = maps.of(slug)
     assert job.before == {"aaaaaaaa.turn.0.a.json"} and job.answers == 1
+    assert job.said[0].startswith("(the pages: 1 answer was cut off") and len(job.said) > 1
+    assert "made while a call about the code had failed" not in "\n".join(job.said)
+
+
+def test_what_was_made_without_a_failed_calls_answer_is_asked_again(settings, tmp_path, claude):
+    """The prototype goes on when a call about a file's parts fails, and keeps what it then
+    makes of the turns and the areas. Made again, that call is asked again: what was made
+    without its answer is too."""
+    says = ["FAILED parts aaaaaaaa F1 ValueError substring not found"]
+    project = Project(tmp_path, settings, answers=3, says=says)
+    client, maps, _ = _pages(project)
+    wanted = Wanted(repo=str(project.repo), ref="main")
+    slug = _made(client, project, maps)
+    folder = maps.folder / slug
+    (folder / "areas.json").write_text('{"areas": [], "_meta": {"cost_usd": 0.01}}')
+    (folder / "areas.raw.json").write_text('{"total_cost_usd": 0.01}')
+    (folder / "aaaaaaaa.claims.json").write_text('{"claims": [], "_meta": {"cost_usd": 0.01}}')
+    made = maps.made(slug)
+    assert (made.state, made.failed) == (MADE, 1)
+    assert json.loads((folder / RECORD).read_text())["failed_first"] == 1
+    # The page that says what a map would read says so before anything is started.
+    found = maps.look(wanted, SIGNED_IN)
+    assert (found.answers, found.changed, found.later) == (5, (), 4)
+    check = _text(client.post("/maps/check", data=project.form()))
+    assert "But 4 of them were made while a call about the code had failed" in check
+
+    project.plan(answers=3)  # this time every call goes through
+    assert _made(client, project, maps) == slug
+
+    job = maps.of(slug)
     assert job.said[0] == (
-        "(the pages: 2 answers were cut off while being written, and set aside to be asked again)"
+        "(the pages: 4 answers were made while a call about the code had failed, without what"
+        " it would have said, and set aside to be asked again)"
     )
-    assert "set aside to be asked again" in _text(client.get(f"/maps/{slug}"))
+    aside = sorted(path.name for path in folder.glob("*.earlier"))
+    assert aside == [
+        "aaaaaaaa.turn.0.a.json.earlier",
+        "aaaaaaaa.turn.1.a.json.earlier",
+        "aaaaaaaa.turn.2.a.json.earlier",
+        "aaaaaaaa.turn.9.a.raw.json.earlier",  # the reply kept beside a turn's answer goes along
+        "areas.json.earlier",
+        "areas.raw.json.earlier",
+    ]
+    # What was answered about the code itself is kept: only what was made from it is redone.
+    assert (folder / "aaaaaaaa.claims.json").exists() and job.before == {"aaaaaaaa.claims.json"}
+    assert (job.answers, job.failed_first) == (3, 0)
+    # Made once more with nothing failed, everything is kept.
+    assert maps.look(wanted, SIGNED_IN).later == 0
+    assert _made(client, project, maps) == slug
+    assert maps.of(slug).answers == 0 and len(list(folder.glob("*.earlier"))) == 6
+
+    # A call about a turn that failed is asked again by itself: nothing was made from it.
+    project.plan(answers=3, says=["FAILED turn aaaaaaaa 7 a KeyError 'told'"])
+    assert _made(client, project, maps) == slug
+    assert (maps.made(slug).failed, maps.of(slug).failed_first) == (1, 0)
+    assert maps.look(wanted, SIGNED_IN).later == 0
+    # A map from before the pages kept which calls failed says only that some did: then
+    # what was made from the others is asked again, since one of those may have.
+    record = json.loads((folder / RECORD).read_text())
+    del record["failed_first"]
+    (folder / RECORD).write_text(json.dumps(record))
+    assert maps.look(wanted, SIGNED_IN).later == 3
 
 
 def test_answers_are_used_again_only_for_what_they_were_made_from(settings, tmp_path, claude):
@@ -1336,6 +1409,62 @@ def test_the_prototypes_own_failed_calls_are_counted_as_billed(settings, tmp_pat
     page = _text(client.get(f"/maps/{slug}"))
     assert "$0.40 of it for replies no answer could be read from" in page
     assert "8 calls to the judge failed the last time" in page
+
+
+def test_with_the_prototypes_own_file_a_call_that_failed_is_made_good(settings, tmp_path, claude):
+    """With the prototype's own file. The call about the one code file comes back as prose:
+    the prototype says it failed, goes on, and groups what parts it has into areas, which is
+    none. Made again, the call is answered. The grouping made without its parts is asked
+    again with them: used as it was, the part would be in no area."""
+    project = Project(tmp_path, settings)
+
+    def said(answer: dict | str) -> str:
+        result = answer if isinstance(answer, str) else json.dumps(answer)
+        return json.dumps({"result": result, "total_cost_usd": 0.01, "usage": {}})
+
+    part = {"what": "sums the values and takes their mean", "lines": [[1, 9]], "role": "behaviour"}
+    saw = {"id": "S1.F1.1", "kind": "questioned", "basis": "own_reading", "why": "asked why"}
+    rest = [
+        {"when": "<human_turn>", "raw": said({"told": ["S1.F1.1"], "evidence": [saw]})},
+        {"when": "[A ", "raw": said({"claims": []})},
+        # The areas, by the parts the question lists: with none listed, none are grouped.
+        {
+            "when": "S1.F1.1 | ",
+            "raw": said({"areas": [{"name": "Sums", "about": "x", "parts": ["S1.F1.1"]}]}),
+        },
+    ]
+    nothing = {"raw": said({"areas": []})}
+    prose = {"when": "<code>", "raw": said("I would rather answer in prose.")}
+    claude.plan(answers=[prose, *rest], **{"else": nothing})
+    (project.projects / "-work-Tidebot-tools").rename(project.projects / "-work-other")
+    client, maps, _ = _pages(project, maps=project.maps(script=SCRIPT, cwd=tmp_path))
+
+    slug = _made(client, project, maps)
+
+    made = maps.made(slug)
+    assert made.state == MADE, (made.why, maps.said(slug)[-12:])
+    assert (made.failed, made.answers) == (1, 1) and maps.of(slug).failed_first == 1
+    assert "FAILED parts aaaaaaaa F1 ValueError substring not found" in maps.said(slug)
+    assert "  areas: [('Not grouped', 0)]" in maps.said(slug)
+    files = f"/maps/{slug}/files/{KEY_OF_THE_MAPS}"
+    assert "sums the values and takes their mean" not in client.get(f"{files}/data.js").text
+
+    answered = {"when": "<code>", "raw": said({"kind": "core_logic", "parts": [part]})}
+    claude.plan(answers=[answered, *rest], **{"else": nothing})
+    assert _made(client, project, maps) == slug
+
+    made = maps.made(slug)
+    assert made.state == MADE, (made.why, maps.said(slug)[-12:])
+    assert (made.failed, maps.of(slug).failed_first) == (0, 0)
+    assert maps.said(slug)[0] == (
+        "(the pages: 1 answer was made while a call about the code had failed, without what it"
+        " would have said, and set aside to be asked again)"
+    )
+    # The part is in its area, and what the human did about it is counted.
+    assert "  areas: [('Sums', 1), ('Not grouped', 0)]" in maps.said(slug)
+    assert "  turns with a credit: 3 | turns with an own-reading credit: 3" in maps.said(slug)
+    assert "sums the values and takes their mean" in client.get(f"{files}/data.js").text
+    assert (maps.folder / slug / "areas.json.earlier").exists()
 
 
 def test_the_prototype_itself_makes_a_map_the_pages_serve(settings, tmp_path, claude):

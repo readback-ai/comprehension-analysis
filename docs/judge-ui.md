@@ -540,6 +540,12 @@ What holds for a map made here:
   written is set aside and asked again: by itself the prototype would fail on that file
   each time. Another judge's map is another folder.
 
+  What a turn did, and the grouping into areas, are made from the answers about the code (a
+  file's parts, a session's claims). The prototype goes on when one of those calls fails,
+  and keeps what it then makes without it. So where such a call failed the last time, what
+  was made without its answer is set aside too, and asked again with it: used as it was,
+  the parts the call now names would stay marked as looked at by nobody.
+
   The prototype goes by an answer's file name alone. After a session has gone on, a name
   can stand for another file's parts, and the grouping into areas for other parts. So the
   map's record keeps a fingerprint of what its answers were made from: the session logs,

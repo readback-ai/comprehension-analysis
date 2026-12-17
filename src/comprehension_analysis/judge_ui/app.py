@@ -2045,6 +2045,12 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                     f" The {has} kept, and only what wasn't answered is asked: the sessions,"
                     " the snapshot and the prototype are what they were when those were made."
                 )
+            if found.later:
+                made = "1 of them was" if found.later == 1 else f"{found.later:,} of them were"
+                here += (
+                    f" But {made} made while a call about the code had failed, without what"
+                    " it would have said: set aside, and asked again with it."
+                )
             notes.append(here)
         return {
             "checks": checks,

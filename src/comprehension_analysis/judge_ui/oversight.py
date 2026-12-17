@@ -23,6 +23,12 @@ What holds here:
   limit, and when the pages themselves stop (oversight_child.py): it is never left asking a
   model with nobody there. A call counts toward the limit when it was billed, whether or not
   an answer could be read from its reply.
+- An answer about a turn, and the grouping into areas, are made from the answers about the
+  code (a file's parts, a session's claims). The prototype goes on when one of those calls
+  fails, and keeps what it then makes without it. Made again, the call is asked again, but
+  what was made without its answer would be used as it is: the parts it now names would
+  stay marked as looked at by nobody, whatever the human did. So where such a call failed
+  the last time, those later answers are set aside and asked again.
 - An answer is used again only for what it was made from. The prototype keeps each answer
   in a file and doesn't ask again what it has a file for, by the file's name alone: after a
   session has gone on, the name can stand for another file's parts, and the grouping into
@@ -53,7 +59,7 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -126,6 +132,8 @@ MAKING, MADE, STOPPED, FAILED, CUT_OFF, BY_HAND = (
 )
 TURN_CALLS = re.compile(r"^turn calls to make: (\d+) of (\d+)")  # the prototype's own line
 A_FAILED_CALL = re.compile(r"^FAILED (parts|claims|turn|areas)\b")  # and its line for a call
+# The calls whose answers the others are made from: about a file's parts, a session's claims.
+FIRST = ("parts", "claims")
 # What Claude Code says when a login's usage, or its spending limit, has run out.
 USAGE_LIMIT = re.compile(r"(?i)\bhit your\b.*\blimit\b|\b(?:usage|spend(?:ing)?) limit\b")
 
@@ -225,6 +233,9 @@ class Look:
     answers: int = 0  # the answers in the map's folder now
     # Why those can't be used again: what has changed since they were made. Empty: they can.
     changed: tuple[str, ...] = ()
+    # Of them, how many were made without the answer of a call that failed (about a file's
+    # parts, or a session's claims), and are asked again with it. None where all are kept.
+    later: int = 0
     problems: tuple[str, ...] = ()
 
     @property
@@ -265,6 +276,7 @@ class MapJob:
     # still as it was is of an earlier time, and isn't counted for this one.
     replies: Mapping[str, int] = field(default_factory=dict)
     failed: int = 0  # calls the prototype said failed
+    failed_first: int = 0  # of them, the ones the other answers are made from (FIRST)
     turn_calls: tuple[int, int] | None = None  # how many it had to make for the turns, of all
     process: subprocess.Popen | None = None
     closed: bool = False  # whether the program has ended and its record is written
@@ -338,6 +350,12 @@ def is_answer(name: str) -> bool:
         or ".parts." in name
         or (".turn." in name)
     )
+
+
+def is_later(name: str) -> bool:
+    """Whether an answer is one made from other answers: what a turn did about the parts and
+    the claims, or the grouping of the parts into areas."""
+    return is_answer(name) and (name == "areas.json" or ".turn." in name)
 
 
 def cost_of(path: Path) -> float | None:
@@ -713,12 +731,18 @@ class Maps:
             found = replace(found, made=self.made(slug))
         if commit:
             made_from = self._made_from(git, wanted.ref, pattern, name, codex=not no_codex)
-            answers = len(_answers(self.folder / slug))
+            kept = _answers(self.folder / slug)
+            answers = len(kept)
+            changed = self._changed(self.folder / slug, made_from) if answers else ()
+            later = 0
+            if not changed and self._first_failed(self.folder / slug, kept):
+                later = sum(is_later(path.name) for path in kept)
             found = replace(
                 found,
                 made_from=tuple(made_from.items()),
                 answers=answers,
-                changed=self._changed(self.folder / slug, made_from) if answers else (),
+                changed=changed,
+                later=later,
             )
         return replace(
             found,
@@ -875,6 +899,24 @@ class Maps:
             return (NOT_KEPT,)
         return tuple(why for key, why in MADE_FROM.items() if was.get(key) != made_from.get(key))
 
+    @staticmethod
+    def _first_failed(folder: Path, answers: Sequence[Path]) -> bool:
+        """Whether an answer the others are made from is missing from a map's folder: a call
+        about a file's parts or a session's claims failed the last time it was made, as its
+        record says, or its answer is there and can't be read (cut off while it was
+        written). A record from before the pages kept which calls failed says only that some
+        did: then it is taken that one of these may have."""
+        if any(not is_later(path.name) and cost_of(path) is None for path in answers):
+            return True
+        try:
+            record = json.loads((folder / RECORD).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(record, dict):
+            return False
+        first = record.get("failed_first")
+        return bool(first if isinstance(first, int) else record.get("failed"))
+
     def _folders(self, pattern: str) -> list[Folder]:
         """The folders whose logs the pattern takes in, with how many and how large."""
         found: dict[str, list[int]] = {}
@@ -930,7 +972,10 @@ class Maps:
                     "the answers in the map's folder were made from other input, and couldn't"
                     " be set aside"
                 )
+            # Looked at here, before anything is renamed: the look may be a moment old.
+            again = not look.changed and self._first_failed(folder, _answers(folder))
             cut_off = self._set_aside(folder)
+            later = self._set_aside(folder, later=True) if again else 0
             job = MapJob(
                 slug=look.slug,
                 folder=folder,
@@ -951,6 +996,12 @@ class Maps:
                 job.lines.append(
                     f"(the pages: {files} cut off while being written, and set aside to be"
                     " asked again)"
+                )
+            if later:
+                files = "1 answer was" if later == 1 else f"{later:,} answers were"
+                job.lines.append(
+                    f"(the pages: {files} made while a call about the code had failed, without"
+                    " what it would have said, and set aside to be asked again)"
                 )
             self._write(job)
             command = [
@@ -1022,22 +1073,24 @@ class Maps:
         return folder
 
     @staticmethod
-    def _set_aside(folder: Path, everything: bool = False) -> int:
+    def _set_aside(folder: Path, everything: bool = False, later: bool = False) -> int:
         """Rename the answers in a map's folder that can't be read, and say how many. An
         answer is cut off when the program is stopped, or the machine is, while it is being
         written. The prototype doesn't ask again what it has a file for, and would fail on
         that file each time it is run: set aside, the question is asked again.
 
         With `everything`, every answer is set aside: they were made from other sessions,
-        another snapshot or other rules, and the prototype would use them as they are. One
-        that can't be renamed is removed: an answer left in place would be used."""
-        if not everything:
+        another snapshot or other rules, and the prototype would use them as they are. With
+        `later`, the ones made from other answers are (`is_later`): one of those others was
+        missing when they were made. One that can't be renamed is removed: an answer left in
+        place would be used."""
+        if not everything and not later:
             cut_off = [path for path in _answers(folder) if cost_of(path) is None]
             for path in cut_off:
                 with contextlib.suppress(OSError):
                     path.replace(path.with_name(path.name + CUT_OFF_ANSWER))
             return len(cut_off)
-        earlier = _answers(folder)
+        earlier = [path for path in _answers(folder) if everything or is_later(path.name)]
         for path in earlier:
             try:
                 path.replace(path.with_name(path.name + EARLIER_ANSWER))
@@ -1048,7 +1101,8 @@ class Maps:
         # without its answer would count as a call of the map whose reply couldn't be read.
         with contextlib.suppress(OSError):
             for entry in list(folder.iterdir()):
-                if answer_of(entry.name) and entry.is_file():
+                answer = answer_of(entry.name)
+                if answer and (everything or is_later(answer)) and entry.is_file():
                     with contextlib.suppress(OSError):
                         entry.replace(entry.with_name(entry.name + EARLIER_ANSWER))
         return len(earlier)
@@ -1114,8 +1168,9 @@ class Maps:
                         job.lines.append(line)
                     kept.write(line + "\n")
                     kept.flush()
-                    if A_FAILED_CALL.match(line):
+                    if failed := A_FAILED_CALL.match(line):
                         job.failed += 1
+                        job.failed_first += failed.group(1) in FIRST
                     elif calls := TURN_CALLS.match(line):
                         job.turn_calls = (int(calls.group(1)), int(calls.group(2)))
         except (OSError, ValueError):
@@ -1213,7 +1268,9 @@ class Maps:
     def _write(self, job: MapJob, finished: bool = False) -> None:
         """Keep the map's record in its folder."""
         record = job.record
-        record.update(state=job.state, why=job.why, failed=job.failed)
+        record.update(
+            state=job.state, why=job.why, failed=job.failed, failed_first=job.failed_first
+        )
         if finished:
             answers, cost = tally(job.folder)
             unread = sum(reply_cost(path) for path in _unread(_files(job.folder)))
