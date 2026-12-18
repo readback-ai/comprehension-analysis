@@ -36,7 +36,8 @@ body.judge-pages :focus-visible { outline: 2px solid var(--caution); outline-off
 header.bar { display: flex; align-items: center; gap: 20px; padding: 0 28px; min-height: 50px;
   background: var(--bar); border-bottom: 0; }
 header.bar .brand { color: #fff; font-weight: 650; font-size: 15px; text-decoration: none;
-  letter-spacing: 0.01em; padding: 2px 0; box-shadow: inset 0 -3px 0 var(--judge); }
+  letter-spacing: 0.01em; padding: 2px 0; box-shadow: inset 0 -3px 0 var(--judge);
+  white-space: nowrap; }
 header.bar nav { display: flex; flex-wrap: wrap; gap: 2px; margin-left: auto; }
 header.bar nav a { color: #c5ccd8; font-size: 14px; text-decoration: none; padding: 6px 12px;
   border-radius: 6px; }
@@ -93,6 +94,8 @@ body.judge-pages > header:not(.bar) a { color: inherit; text-decoration-color: #
 .state.finished { background: #e3f3e8; color: #1f6a3a; }
 .state.cut-short, .state.interrupted, .state.part-read { background: #fff1d6;
   color: #8a5300; }
+.state.failed { background: #fdecea; color: #a12a22; }
+.state.by-hand { background: #eceff3; color: #3d434c; }
 @media (prefers-reduced-motion: no-preference) {
   .state.running::before { animation: going 1.4s ease-in-out infinite; }
   @keyframes going { 50% { opacity: 0.25; } } }
@@ -105,6 +108,7 @@ body.judge-pages > header:not(.bar) a { color: inherit; text-decoration-color: #
   font-variant-numeric: tabular-nums; }
 .figure:first-child b { font-size: 32px; letter-spacing: -0.01em; }
 .figure span { font-size: 12.5px; color: var(--muted); }
+main.judge .figures + h2 { border-top: 0; padding-top: 0; margin-top: 30px; }
 
 /* Forms. */
 form .field { margin: 20px 0; }
@@ -227,8 +231,145 @@ header .marks { font-size: 12px; color: var(--muted); margin-top: 4px; }
 header .marks a { margin-right: 6px; }
 .msg:target { box-shadow: 0 0 0 2px var(--mark); }
 
+/* An oversight map's own pages, in a frame under the bar: the prototype's look is its own,
+   and the strip above it is the way back. */
+body.judge-pages.framed { height: 100vh; display: flex; flex-direction: column; }
+.mapbar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 18px; padding: 7px 28px;
+  border-bottom: 1px solid var(--line); background: var(--paper); font-size: 14px; }
+.mapbar a { color: inherit; text-decoration: none; }
+.mapbar > a:first-child:hover { text-decoration: underline; }
+.mapbar nav { display: flex; gap: 2px; }
+.mapbar nav a { padding: 4px 11px; border-radius: 6px; }
+.mapbar nav a:hover { background: var(--hush); }
+.mapbar nav a[aria-current] { background: #eceff3; font-weight: 600; }
+.mapbar .out { margin-left: auto; color: var(--muted); font-size: 13px; }
+.mapbar .out:hover { color: var(--ink); }
+iframe.map { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
+form .field input[type=text] { width: min(560px, 100%); box-sizing: border-box; }
+form .field .note { margin: 6px 0 0; }
+
+/* A project's pages: the strip under the bar with its name and its pages side by side, the
+   map first; the line that says whose answers a map holds; and the one form a project is
+   analyzed with. */
+.projbar { display: flex; align-items: stretch; flex-wrap: wrap; gap: 0 12px; padding: 0 28px;
+  min-height: 44px; border-bottom: 1px solid var(--line); background: var(--paper);
+  font-size: 14px; position: relative; z-index: 2; }
+.projbar > a, .projbar > b, .projbar > span { display: flex; align-items: center; }
+.projbar a { color: inherit; text-decoration: none; }
+.projbar .up { color: var(--muted); }
+.projbar .up:hover { color: var(--ink); text-decoration: underline; }
+.projbar .sep { color: var(--muted); margin: 0 -5px; }
+.projbar > b { font-size: 15px; font-weight: 650; }
+.projbar .tag { margin: 0; align-self: center; }
+.projbar nav { display: flex; align-items: stretch; gap: 2px; margin-left: 14px; }
+.projbar nav a { display: flex; align-items: center; gap: 6px; padding: 0 12px; min-height: 44px;
+  color: #3d434c; white-space: nowrap; }
+.projbar nav a:hover { color: var(--ink); background: var(--hush); }
+.projbar nav a[aria-current] { color: var(--ink); font-weight: 650;
+  box-shadow: inset 0 -3px 0 var(--judge); }
+.projbar nav .count { font-size: 12px; font-weight: 400; color: var(--muted);
+  font-variant-numeric: tabular-nums; }
+details.again { margin-left: auto; align-self: center; position: relative; }
+details.again > summary { list-style: none; cursor: pointer; padding: 4px 12px;
+  border: 1px solid var(--rule); border-radius: 7px; }
+details.again > summary::-webkit-details-marker { display: none; }
+details.again > summary:hover, details.again[open] > summary { border-color: var(--ink); }
+details.again .pop { position: absolute; right: 0; top: calc(100% + 8px);
+  width: min(340px, calc(100vw - 28px)); box-sizing: border-box; background: var(--paper);
+  border: 1px solid var(--rule); border-radius: 10px; padding: 16px 18px 12px;
+  box-shadow: 0 10px 28px rgba(20, 24, 32, 0.16); }
+details.again .pop .note { margin: 10px 0 0; }
+form.analyze { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px;
+  margin: 22px 0 10px; }
+details.again form.analyze { margin: 0; }
+form.analyze label { font-weight: 400; display: inline-flex; align-items: center; gap: 8px; }
+form.analyze label.also { gap: 0; cursor: pointer; }
+.mapline { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 18px; padding: 5px 28px;
+  font-size: 13px; color: var(--muted); background: var(--hush);
+  border-bottom: 1px solid var(--line); }
+.mapline a { color: inherit; text-decoration-color: #aab1bd; text-underline-offset: 2px; }
+.mapline a:hover { color: var(--ink); }
+.mapline .by { color: var(--ink); }
+.mapline .says { color: var(--judge-ink); }
+.mapline .out { margin-left: auto; }
+main.judge.start { max-width: 720px; padding-top: 56px; }
+main.judge.start > h1 { font-size: 32px; margin-bottom: 14px; }
+main.judge.start .lede { font-size: 16.5px; }
+details.said { margin-top: 20px; font-size: 14px; }
+details.said > summary { color: var(--muted); }
+details.said > summary:hover { color: var(--ink); }
+details.said > p { margin: 8px 0; }
+
+/* The front: the list of projects, a project's sessions, and where a page came from. */
+.crumb { font-size: 13.5px; color: var(--muted); margin: 0 0 6px; }
+main.judge .crumb a { text-decoration: none; }
+main.judge .crumb a:hover { text-decoration: underline; }
+.choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px;
+  margin: 24px 0 10px; }
+.choice { display: flex; flex-direction: column; border: 1px solid var(--rule);
+  border-radius: 10px; padding: 18px 20px 20px; background: var(--paper); }
+main.judge .choice h2 { font: 600 21px/1.25 var(--serif); margin: 0 0 8px; padding: 0;
+  border: 0; }
+main.judge .choice p { margin: 0 0 12px; }
+main.judge .choice p.does { flex: 1; }
+main.judge .choice p:last-child { margin-bottom: 0; }
+main.judge p.needs { margin: 16px 0 0; max-width: 88ch; color: #3d434c; font-size: 14px; }
+.needs .ok::before, .needs .missing::before { font-weight: 700; margin-right: 6px; }
+.needs .ok::before { content: "\\2713"; color: #2d6a3e; }
+.needs .missing::before { content: "\\2717"; color: var(--alert); }
+form.filter { margin: 14px 0 4px; }
+form.filter input[type=search] { width: min(420px, 100%); box-sizing: border-box;
+  border: 1px solid var(--rule); border-radius: 7px; padding: 8px 12px;
+  background: var(--paper); }
+main.judge table.projects td:first-child a { font-weight: 600; font-size: 15px;
+  text-decoration: none; }
+main.judge table.projects td:first-child a:hover { text-decoration: underline; }
+main.judge table.projects tr:hover td { background: var(--hush); }
+table.logs td:first-child { white-space: nowrap; }
+table.logs td.act { text-align: right; white-space: nowrap; }
+table.logs td.starts { width: 46%; }
+table.logs td.where { min-width: 130px; }
+p.calls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+p.calls label { font-weight: 400; display: inline-flex; align-items: center; gap: 8px; }
+button.link { font: inherit; color: inherit; background: none; border: 0; padding: 0;
+  cursor: pointer; text-decoration: underline; text-decoration-color: #aab1bd;
+  text-decoration-thickness: 1px; text-underline-offset: 2px; }
+button.link:hover { text-decoration-color: currentColor; }
+.source { margin: 0 0 8px; }
+.source + .source { margin-top: 34px; }
+.tag { display: inline-block; font-size: 12.5px; font-weight: 600; color: var(--judge-ink);
+  background: var(--judge-tint); border: 1px solid #ecd98a; border-radius: 999px;
+  padding: 1px 10px; vertical-align: 2px; margin-left: 8px; }
+.mapbar .tag { margin-left: 0; vertical-align: 0; }
+
 @media (max-width: 820px) {
-  header.bar { padding: 6px 14px; gap: 10px; }
+  .choices { grid-template-columns: minmax(0, 1fr); }
+  header.bar { padding: 6px 14px; gap: 4px 10px; flex-wrap: wrap; }
+  header.bar nav { flex-wrap: nowrap; }
+  header.bar nav a { padding: 5px 9px; }
+  /* A project's sessions, a block each: when, the way to read it, and under them where it
+     ran and how it starts. */
+  table.logs, table.logs tbody { display: block; }
+  table.logs thead tr { display: block; }
+  table.logs thead th:not(:first-child) { display: none; }
+  table.logs thead th { border: 0; }
+  table.logs tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+  main.judge table.logs td { border: 0; padding: 0; }
+  main.judge table.logs td.where, main.judge table.logs td.starts { grid-column: 1 / -1;
+    width: auto; min-width: 0; }
+  table.logs td.where:empty { display: none; }
+  table.logs td.act { grid-row: 1; grid-column: 2; }
+  table.logs td.act .note { display: none; }
+  .scroll { overflow-x: auto; }
+  .projbar { padding: 4px 14px 0; gap: 0 10px; }
+  .projbar > a, .projbar > b, .projbar > span { min-height: 34px; }
+  .projbar nav { margin-left: 0; width: 100%; overflow-x: auto; }
+  .projbar nav a { min-height: 38px; padding: 0 10px; }
+  details.again { position: absolute; right: 14px; top: 5px; }
+  .mapline { padding: 5px 14px; }
+  main.judge.start { padding-top: 30px; }
+  main.judge.start > h1 { font-size: 26px; }
   main.judge { padding: 22px 16px 72px; }
   main.judge > h1 { font-size: 25px; }
   main.judge th, main.judge td { padding-right: 12px; }
@@ -236,6 +377,388 @@ header .marks a { margin-right: 6px; }
   .quote .who { text-align: left; }
   details.reasons { margin-left: 0; }
   .figures { gap: 10px 26px; }
+}
+"""
+
+# The pages as your own machine has them (front.py) have a look of their own over the judge
+# pages': Readback Labs', as its website has it. The paper is a cool grey, what can be acted
+# on sits on white, and the one blue is the website's: here it means "do this", and in the
+# oversight map it means "a person looked". The question a page asks and the record of a
+# session are in the reading serif; everything that is operated is in the sans. Both name the
+# website's faces first and fall back to the system's: no font is fetched, so opening a page
+# asks nothing of another machine. The pages an app hosts keep the look above.
+FRONT_STYLE = """
+body.front { --page: #f4f6f9; --paper: #fff; --ink: #111c2e; --muted: #46526a; --faint: #6b7890;
+  --line: #d6dce6; --rule: #c3ccda; --hush: #edf0f5; --shade: #edf0f5; --blue: #1f47b8;
+  --blue-deep: #183a99; --blue-tint: #e8eefb; --blue-edge: #9db8f2; --caution: #b26a00;
+  --you: #2a78d6; --ai: #eda100; --nobody: #b5b3aa;
+  --serif: "Newsreader", "Iowan Old Style", Charter, "Bitstream Charter", Cambria, Georgia,
+    serif;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font: 16px/1.55 var(--sans); color: var(--ink); background: var(--page);
+  color-scheme: light; }
+body.front :focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+body.front ::selection { background: #cfdcfa; }
+
+/* The bar: the lab's mark and name, which lead home, and the few places that are no
+   project's. */
+body.front header.bar { background: var(--paper); border-bottom: 1px solid var(--line);
+  min-height: 62px; padding: 0 clamp(16px, 4vw, 44px); gap: 14px; }
+body.front header.bar .brand { display: inline-flex; align-items: center; gap: 10px;
+  color: var(--ink); font: 600 22px/1 var(--serif); letter-spacing: -0.01em; padding: 0;
+  box-shadow: none; }
+body.front header.bar .brand .mark { color: var(--blue); flex: none; }
+body.front header.bar .product { color: var(--muted); font-size: 14.5px; padding-left: 14px;
+  border-left: 1px solid var(--line); white-space: nowrap; }
+body.front header.bar nav { gap: 6px; }
+body.front header.bar nav a { color: var(--ink); font-size: 15px; font-weight: 500;
+  padding: 8px 10px; border-radius: 6px; }
+body.front header.bar nav a:hover { color: var(--blue); background: none; }
+body.front header.bar nav a[aria-current] { color: var(--blue); background: none; }
+
+/* A page of the pages' own. */
+body.front main.judge { max-width: 1060px; padding: 40px clamp(16px, 4vw, 44px) 96px; }
+body.front main.judge > h1 { font: 600 34px/1.12 var(--serif); letter-spacing: -0.018em;
+  margin: 0 0 12px; text-wrap: balance; }
+body.front main.judge h2 { font: 600 23px/1.25 var(--serif); letter-spacing: -0.01em;
+  margin: 48px 0 10px; padding-top: 22px; }
+body.front main.judge h3 { font: 600 19px/1.3 var(--serif); }
+body.front main.judge p { max-width: 68ch; }
+body.front main.judge a { text-decoration-color: var(--blue-edge); }
+body.front main.judge a:hover { color: var(--blue); text-decoration-color: currentColor; }
+body.front .note { color: var(--muted); font-size: 14.5px; }
+body.front .lede { font-size: 18px; line-height: 1.5; color: var(--muted); }
+body.front .crumb { font-size: 14.5px; }
+
+/* What is pressed. One blue button a page; the rest are quiet. */
+body.front button.go, body.front a.go, body.front main.judge a.go { background: var(--blue);
+  border: 1px solid var(--blue); border-radius: 6px; color: #fff; font: 600 16px/1.2 var(--sans);
+  padding: 11px 20px; }
+body.front button.go:hover, body.front a.go:hover, body.front main.judge a.go:hover {
+  background: var(--blue-deep); border-color: var(--blue-deep); color: #fff; }
+body.front button.go[disabled] { background: var(--rule); border-color: var(--rule); }
+body.front button.go.big { font-size: 17px; padding: 14px 30px; border-radius: 8px; }
+body.front button.plain, body.front a.plain, body.front main.judge a.plain {
+  border: 1px solid var(--rule); border-radius: 6px; padding: 9px 16px; font-size: 15px;
+  font-weight: 500; }
+body.front button.plain:hover, body.front a.plain:hover, body.front main.judge a.plain:hover {
+  border-color: var(--blue); color: var(--blue); }
+body.front button.link { text-decoration-color: var(--blue-edge); }
+body.front button.link:hover { color: var(--blue); }
+body.front select, body.front input[type=text], body.front input[type=number],
+body.front input[type=search], body.front textarea { border: 1px solid var(--rule);
+  border-radius: 6px; padding: 9px 12px; background: var(--paper); color: var(--ink);
+  font: inherit; }
+body.front input[type=checkbox], body.front input[type=radio] { accent-color: var(--blue);
+  width: 17px; height: 17px; }
+
+/* Notices, tables and the rest of what the judge's pages are made of. */
+body.front .card:not(.warn, .bad) { border-color: var(--line); border-radius: 10px; }
+body.front .card.warn { background: #fff5e0; }
+body.front main.judge th { font-size: 13.5px; color: var(--faint); font-weight: 500;
+  border-bottom-color: var(--rule); }
+body.front main.judge td { font-size: 15px; }
+body.front main.judge table.projects tr:hover td { background: var(--paper); }
+body.front tr:has(td input:checked) td { background: var(--blue-tint); }
+body.front label.pick:hover { background: var(--hush); }
+body.front label.pick:has(input:checked) { background: var(--blue-tint); }
+body.front td label.pick:hover, body.front td label.pick:has(input:checked) { background: none; }
+body.front details.key { background: var(--paper); }
+body.front pre.log { background: var(--paper); }
+body.front .figures { border-color: var(--line); }
+body.front .tag { color: var(--blue); background: var(--blue-tint); border: 0; font-size: 12.5px;
+  font-weight: 600; padding: 2px 10px; vertical-align: 2px; }
+body.front .scroll { overflow-x: auto; }
+
+/* The model to ask: the two of them side by side, one picked. */
+.seg { display: inline-flex; gap: 3px; padding: 3px; border-radius: 8px; background: var(--hush);
+  border: 1px solid var(--line); }
+.seg label { position: relative; padding: 7px 18px; border-radius: 6px; cursor: pointer;
+  font-weight: 500; color: var(--muted); }
+.seg input { position: absolute; opacity: 0; inset: 0; margin: 0; width: auto; height: auto;
+  cursor: pointer; }
+.seg label:has(input:checked) { background: var(--paper); color: var(--ink);
+  box-shadow: 0 0 0 1px var(--rule), 0 1px 2px rgba(17, 28, 46, 0.08); }
+.seg label:has(input:focus-visible) { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+/* The first page: the question, the three steps, and the one large button. */
+body.front main.home { max-width: 940px; padding-top: 56px; }
+body.front main.home > h1 { font-size: clamp(34px, 5.4vw, 52px); line-height: 1.06;
+  letter-spacing: -0.022em; max-width: 15em; margin-bottom: 18px; }
+body.front main.home > .lede { font-size: 19px; max-width: 36em; }
+/* The steps. On the first page each says what it is. On the pages of a step they are a
+   strip, with the one a page is at in ink and the ones behind it ticked. */
+ol.steps { list-style: none; counter-reset: step; display: flex; flex-wrap: wrap; gap: 6px 28px;
+  margin: 0 0 30px; padding: 0; font-size: 14.5px; color: var(--faint); }
+ol.steps li { counter-increment: step; display: flex; align-items: center; gap: 9px; }
+ol.steps li::before { content: counter(step); flex: none; width: 24px; height: 24px;
+  border-radius: 50%; border: 1.5px solid var(--rule); box-sizing: border-box; display: grid;
+  place-items: center; font-size: 13px; font-weight: 600; }
+ol.steps b { font-weight: 500; }
+ol.steps li[aria-current] { color: var(--ink); }
+ol.steps li[aria-current] b { font-weight: 600; }
+ol.steps li[aria-current]::before { background: var(--blue); border-color: var(--blue);
+  color: #fff; }
+ol.steps li.done::before { content: "\\2713"; border-color: var(--blue); color: var(--blue); }
+ol.steps.told { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0;
+  margin: 36px 0 30px; background: var(--paper); border: 1px solid var(--line);
+  border-radius: 12px; color: var(--muted); font-size: 15px; line-height: 1.5; }
+ol.steps.told li { display: block; padding: 22px 24px 24px; }
+ol.steps.told li + li { border-left: 1px solid var(--line); }
+ol.steps.told li::before { width: 30px; height: 30px; font-size: 15px; border-color: var(--blue);
+  color: var(--blue); margin-bottom: 12px; }
+ol.steps.told b { display: block; color: var(--ink); font-size: 17.5px; font-weight: 600;
+  margin-bottom: 4px; }
+body.front main.judge p.begin { display: flex; flex-wrap: wrap; gap: 12px 14px; margin: 0 0 12px;
+  max-width: none; }
+body.front main.judge a.go.big, body.front main.judge a.plain.big { display: inline-flex;
+  align-items: center; gap: 10px; font-size: 18px; font-weight: 600; padding: 16px 30px;
+  border-radius: 8px; }
+body.front main.judge .shelf-title { font: 600 15px/1.3 var(--sans); letter-spacing: 0;
+  color: var(--muted); margin: 44px 0 0; padding: 0; border: 0; }
+
+/* The first step: the projects to choose from, each with its newest sessions. */
+body.front main.judge.choose { max-width: 900px; }
+body.front main.judge.choose > .lede { max-width: 40em; margin-bottom: 26px; }
+body.front main.choose form.filter { display: flex; gap: 8px; margin: 0 0 14px; }
+body.front main.choose form.filter input[type=search] { width: min(320px, 100%); }
+.picks { list-style: none; margin: 0; padding: 0; background: var(--paper);
+  border: 1px solid var(--line); border-radius: 12px; }
+.picks > li { padding: 18px 20px 16px; }
+.picks > li + li { border-top: 1px solid var(--line); }
+.picks .which { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.picks .name { flex: 1 1 200px; min-width: 0; }
+.picks .name b { font-size: 18.5px; font-weight: 600; overflow-wrap: anywhere; }
+.picks .name small { display: block; font-size: 14px; color: var(--muted); }
+.picks .meta { color: var(--muted); font-size: 15px; white-space: nowrap; }
+.picks .has { font-size: 13px; font-weight: 600; padding: 3px 11px; border-radius: 999px;
+  white-space: nowrap; background: var(--blue-tint); color: var(--blue); }
+.picks .has.running { background: #fff1d6; color: #8a5300; }
+.picks .has.part { background: var(--hush); color: var(--muted); }
+body.front main.judge .picks a.go { padding: 9px 22px; }
+.picks .files { list-style: none; margin: 12px 0 0; padding: 0; }
+.picks .files li { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 2px 16px;
+  align-items: baseline; padding: 5px 0; border-top: 1px dashed var(--line); }
+.picks .files li:first-child { border-top: 0; }
+body.front .picks .files .when { color: var(--muted); font-size: 14px;
+  font-variant-numeric: tabular-nums; }
+.picks .files .starts { font: 15.5px/1.45 var(--serif); overflow-wrap: anywhere; }
+.picks .files .starts.none { font: 14.5px/1.45 var(--sans); color: var(--faint); }
+.picks .files li.rest { display: block; color: var(--faint); font-size: 14px; }
+.picks > li.apart { background: #fafbfd; border-radius: 0 0 11px 11px; }
+.picks > li.apart:only-child { border-radius: 11px; }
+.picks > li.apart .name b { color: var(--muted); }
+body.front main.judge .picks p.nomap { margin: 8px 0 0; color: var(--muted); font-size: 15px;
+  line-height: 1.5; max-width: 66ch; }
+body.front main.judge .picks a.plain { padding: 9px 22px; }
+body.front main.choose h2 { font: 600 21px/1.25 var(--serif); margin: 44px 0 0; padding: 0;
+  border: 0; }
+body.front main.choose .drop { margin: 14px 0 0; }
+/* Choosing a project is what this page is for: the way in for a file is the quieter one. */
+main.choose .drop .upload { background: var(--paper); color: var(--blue);
+  box-shadow: inset 0 0 0 1.5px var(--blue); font-size: 16.5px; padding: 13px 24px; }
+main.choose .drop .upload:hover { background: var(--blue-tint); }
+main.choose .drop.busy .upload { box-shadow: inset 0 0 0 1.5px var(--rule); color: var(--faint);
+  background: var(--paper); }
+.lv { white-space: nowrap; color: var(--ink); }
+.lv::before { content: ""; display: inline-block; width: 0.62em; height: 0.62em;
+  border-radius: 2px; margin-right: 0.36em; background: var(--nobody); }
+.lv.you::before { background: var(--you); }
+.lv.ai::before { background: var(--ai); }
+.drop { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 26px; margin: 32px 0 46px;
+  padding: 26px 28px; background: var(--paper); border: 1.5px dashed var(--blue-edge);
+  border-radius: 12px; }
+.drop.over { border-style: solid; border-color: var(--blue); background: var(--blue-tint); }
+.drop .upload { position: relative; display: inline-flex; align-items: center; gap: 10px;
+  padding: 16px 30px; border-radius: 8px; background: var(--blue); color: #fff;
+  font: 600 18px/1.2 var(--sans); cursor: pointer; }
+.drop .upload:hover { background: var(--blue-deep); }
+.drop .upload:focus-within { outline: 2px solid var(--blue); outline-offset: 3px; }
+.drop .upload input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0;
+  opacity: 0; cursor: pointer; }
+.drop.busy .upload { background: var(--rule); pointer-events: none; }
+body.front main.judge .drop .how { flex: 1 1 270px; margin: 0; color: var(--muted);
+  font-size: 15px; line-height: 1.45; }
+.drop .how b { display: block; color: var(--ink); font-size: 16.5px; font-weight: 600;
+  margin-bottom: 2px; }
+.drop .sent { flex-basis: 100%; list-style: none; margin: 4px 0 0; padding: 14px 0 0;
+  border-top: 1px solid var(--line); font-size: 15px; }
+.drop .sent li { padding: 3px 0 3px 22px; position: relative; overflow-wrap: anywhere; }
+.drop .sent li::before { content: "\\2026"; position: absolute; left: 0; color: var(--faint);
+  font-weight: 700; }
+.drop .sent li.ok::before { content: "\\2713"; color: #1f6b3a; }
+.drop .sent li.bad::before { content: "\\2717"; color: #8c2f2f; }
+body.front form.filter { margin: 0; }
+body.front form.filter input[type=search] { width: min(260px, 100%); padding: 7px 12px;
+  font-size: 15px; }
+.shelf { list-style: none; margin: 12px 0 0; padding: 0; background: var(--paper);
+  border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.shelf li + li { border-top: 1px solid var(--line); }
+body.front main.judge .shelf a.row { display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto 18px; align-items: center; gap: 4px 20px;
+  padding: 17px 20px; color: inherit; text-decoration: none; }
+body.front main.judge .shelf a.row:hover { background: #f9fafc; color: inherit; }
+.shelf .name b { font-size: 17.5px; font-weight: 600; overflow-wrap: anywhere; }
+.shelf .name small { display: block; font-size: 14px; color: var(--muted); }
+.shelf .meta { color: var(--muted); font-size: 15px; text-align: right; }
+.shelf .has { font-size: 13px; font-weight: 600; padding: 3px 11px; border-radius: 999px;
+  white-space: nowrap; background: var(--blue-tint); color: var(--blue); }
+.shelf .has.running { background: #fff1d6; color: #8a5300; }
+.shelf .has.part { background: var(--hush); color: var(--muted); }
+.shelf .go-to { color: #aab6cc; grid-column: 4; }
+.shelf a.row:hover .go-to { color: var(--blue); }
+.shelf a.row:hover .name b { color: var(--blue); }
+body.front main.judge p.more { margin: 22px 0 0; color: var(--muted); }
+
+/* A project's strip: where it is, its pages side by side, and what its map is. */
+body.front .projbar { padding: 0 clamp(16px, 4vw, 44px); min-height: 52px; gap: 0 12px;
+  font-size: 15px; border-bottom-color: var(--line); flex-wrap: nowrap; }
+body.front .projbar .up { color: var(--muted); flex: none; }
+body.front .projbar .up:hover { color: var(--blue); text-decoration: none; }
+body.front .projbar .sep { color: #aab6cc; flex: none; }
+body.front .projbar > b { display: block; align-self: center; min-width: 3ch; max-width: 26ch;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 600 19px/1.4 var(--serif); letter-spacing: -0.01em; }
+body.front .projbar .tag { flex: none; }
+body.front .projbar nav { margin-left: 18px; gap: 4px; flex: none; }
+body.front .projbar nav a { min-height: 52px; padding: 0 12px; color: var(--muted);
+  font-weight: 500; }
+body.front .projbar nav a:hover { color: var(--blue); background: none; }
+body.front .projbar nav a[aria-current] { color: var(--ink); font-weight: 600;
+  box-shadow: inset 0 -3px 0 var(--blue); }
+body.front .projbar nav .count { font-size: 12.5px; color: var(--faint); }
+body.front .projbar .made { display: block; align-self: center; margin-left: auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted);
+  font-size: 14px; }
+body.front .projbar .says { display: block; align-self: center; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; color: var(--caution); font-size: 14px; }
+.projbar .made + details.again, .projbar .says + details.again { margin-left: 0; }
+body.front details.again { flex: none; }
+body.front details.again > summary { padding: 7px 14px; border-radius: 6px; font-weight: 500;
+  border-color: var(--rule); background: var(--paper); }
+body.front details.again > summary:hover, body.front details.again[open] > summary {
+  border-color: var(--blue); color: var(--blue); }
+body.front details.again .pop { width: min(380px, calc(100vw - 28px)); padding: 18px 20px 14px;
+  border-color: var(--line); border-radius: 12px; box-shadow: 0 14px 34px rgba(17, 28, 46, 0.16); }
+body.front details.again form.analyze { gap: 12px; margin: 0; }
+.pop .links { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 12px 0 0; padding-top: 12px;
+  border-top: 1px solid var(--line); font-size: 14.5px; }
+.pop .links a { color: inherit; text-decoration-color: var(--blue-edge);
+  text-underline-offset: 2px; }
+.pop .links a:hover { color: var(--blue); }
+.pop .also { display: block; margin-top: 4px; cursor: pointer; }
+.pop .note { margin: 6px 0 0; }
+/* The map in its frame is the prototype's own page, which is dark where the system is. The
+   pages around it aren't, so it is asked for as they are. */
+body.front iframe.map { background: #fff; color-scheme: light; }
+
+/* A project with no map yet: the question, the model, the button. */
+body.front main.judge.start { max-width: 700px; padding-top: 64px; }
+body.front main.judge.start > h1 { font-size: clamp(30px, 4.4vw, 40px); margin-bottom: 14px; }
+body.front main.judge.start .lede { font-size: 18px; }
+body.front form.analyze { display: flex; flex-wrap: wrap; align-items: center; gap: 22px 28px;
+  margin: 30px 0 14px; }
+.ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; flex-basis: 100%; }
+.ask > b { font-weight: 600; }
+.ask .note { flex-basis: 100%; }
+body.front details.said { margin-top: 22px; font-size: 15px; }
+body.front details.said > summary { color: var(--muted); }
+body.front details.said > summary:hover { color: var(--blue); }
+details.said .also { display: block; margin: 12px 0 0; cursor: pointer; }
+.progress { margin: 26px 0 14px; }
+.progress .track { height: 10px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.progress .track i { display: block; height: 100%; width: 0; min-width: 14px;
+  border-radius: 999px; background: var(--blue); transition: width 0.6s ease; }
+.progress .track.waiting i { width: 28%; }
+@media (prefers-reduced-motion: no-preference) {
+  .progress .track.waiting i { animation: waiting 1.6s ease-in-out infinite alternate; }
+  @keyframes waiting { from { margin-left: 0; } to { margin-left: 72%; } } }
+body.front main.judge .progress p { margin: 12px 0 0; font-size: 16px; color: var(--ink); }
+form.known { margin: 26px 0 0; }
+form.known p { margin: 0 0 10px; }
+form.known .picked { display: flex; flex-wrap: wrap; gap: 8px; }
+form.place { margin: 26px 0 12px; }
+form.place label { display: block; font-weight: 600; margin-bottom: 8px; }
+form.place .line { display: flex; flex-wrap: wrap; gap: 10px; }
+body.front form.place input[type=text] { flex: 1 1 280px; font-family: var(--mono);
+  font-size: 15px; }
+
+/* A project's sessions, and the bar that is there once one is ticked. */
+body.front main.judge.list { max-width: 980px; padding-top: 34px; }
+.logs-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+body.front main.judge .logs-head h1 { font: 600 26px/1.2 var(--serif); margin: 0; }
+label.tick { display: inline-flex; align-items: center; cursor: pointer; }
+label.tick.all { font-size: 14.5px; color: var(--muted); }
+form.sessions { counter-reset: ticked; }
+.logs { list-style: none; margin: 14px 0 0; padding: 0; background: var(--paper);
+  border: 1px solid var(--line); border-radius: 12px; }
+.logs li { display: grid; grid-template-columns: auto 172px minmax(0, 1fr) auto;
+  align-items: baseline; gap: 4px 16px; padding: 14px 18px; }
+.logs li + li { border-top: 1px solid var(--line); }
+.logs li:has(input:checked) { background: var(--blue-tint); }
+.logs input:checked { counter-increment: ticked; }
+.logs .tick { align-self: center; }
+body.front .logs .when { color: var(--ink); font-size: 15px; font-variant-numeric: tabular-nums; }
+.logs .where { display: block; color: var(--muted); font-size: 13.5px; overflow-wrap: anywhere; }
+.logs .starts { font: 16px/1.45 var(--serif); overflow-wrap: anywhere; }
+.logs .starts.none { font: 14.5px/1.45 var(--sans); color: var(--faint); }
+.logs .act { display: flex; gap: 14px; white-space: nowrap; font-size: 15px; }
+.logs .act .called { color: var(--muted); }
+.actbar { position: sticky; bottom: 14px; z-index: 3; display: flex; flex-wrap: wrap;
+  align-items: center; gap: 10px 18px; margin: 18px 0 0; padding: 14px 18px;
+  background: var(--ink); color: #fff; border-radius: 12px;
+  box-shadow: 0 12px 30px rgba(17, 28, 46, 0.28); }
+@supports selector(:has(a)) {
+  form.sessions:not(:has(.logs input:checked)) .actbar { display: none; } }
+.actbar .n { font-weight: 600; }
+.actbar .n::before { content: counter(ticked) " "; }
+.actbar .seg { background: rgba(255, 255, 255, 0.12); border-color: transparent; }
+.actbar .seg label { color: #d5dce8; }
+.actbar .seg label:has(input:checked) { color: var(--ink); box-shadow: none; }
+body.front .actbar button.go { background: #fff; border-color: #fff; color: var(--ink); }
+body.front .actbar button.go:hover { background: var(--blue-tint); border-color: var(--blue-tint);
+  color: var(--ink); }
+body.front .actbar button.link { color: #d5dce8; font-size: 14.5px; }
+body.front .actbar button.link:hover { color: #fff; }
+.actbar .about { flex-basis: 100%; color: #aab6cc; font-size: 13.5px; }
+
+@media (max-width: 820px) {
+  body.front header.bar { min-height: 56px; padding: 6px 16px; }
+  body.front header.bar .product { display: none; }
+  body.front header.bar nav a { padding: 6px 8px; }
+  body.front main.judge { padding: 28px 16px 72px; }
+  body.front main.home { padding-top: 34px; }
+  ol.steps.told { grid-template-columns: minmax(0, 1fr); margin-top: 26px; }
+  ol.steps.told li { padding: 16px 18px 18px; }
+  ol.steps.told li + li { border-left: 0; border-top: 1px solid var(--line); }
+  ol.steps.told li::before { float: left; margin: 0 12px 0 0; }
+  ol.steps { gap: 6px 16px; margin-bottom: 22px; }
+  body.front main.judge a.go.big, body.front main.judge a.plain.big { width: 100%;
+    justify-content: center; box-sizing: border-box; }
+  .picks > li { padding: 15px 16px 13px; }
+  .picks .files li { grid-template-columns: minmax(0, 1fr); }
+  .drop { padding: 20px; margin: 26px 0 36px; }
+  .drop .upload { width: 100%; justify-content: center; box-sizing: border-box; }
+  body.front main.judge .shelf a.row { grid-template-columns: minmax(0, 1fr) auto 18px;
+    padding: 15px 16px; gap: 2px 12px; }
+  .shelf .name { grid-column: 1 / 3; }
+  .shelf .meta { grid-column: 1; grid-row: 2; text-align: left; font-size: 14px; }
+  .shelf .has { grid-column: 2; grid-row: 2; }
+  .shelf .go-to { grid-column: 3; grid-row: 1 / 3; }
+  body.front .projbar { padding: 6px 16px 0; flex-wrap: wrap; }
+  body.front .projbar > b { max-width: calc(100vw - 250px); }
+  body.front .projbar .tag { display: none; }
+  body.front .projbar nav { margin-left: -6px; flex: 1 1 100%; gap: 0; }
+  body.front .projbar nav a { min-height: 42px; padding: 0 6px; font-size: 13.5px; }
+  body.front .projbar nav .count { display: none; }
+  body.front .projbar .made, body.front .projbar .says { display: none; }
+  body.front details.again { top: 7px; right: 16px; }
+  body.front main.judge.start { padding-top: 34px; }
+  .logs li { grid-template-columns: auto minmax(0, 1fr) auto; padding: 13px 14px; }
+  .logs .starts { grid-column: 2 / 4; grid-row: 2; }
+  .logs .act { grid-column: 3; grid-row: 1; }
+  .actbar { bottom: 8px; }
 }
 """
 
@@ -272,34 +795,76 @@ class Site:
     prefix: str = ""
     links: tuple[tuple[str, str], ...] = ()
     new_sessions: bool = False
+    maps: bool = False  # whether the oversight map can be made and read here
+    # The pages as your own machine has them (front.py): they open on the upload button and
+    # the list of projects, in a look of their own, and the study's runs have a page among
+    # the others. Without it they are the study's pages, as an app that hosts them shows
+    # them: the runs first.
+    front: bool = False
+    sample: bool = False  # whether the sample project is here to try
+    local: bool = False  # whether this machine's own projects are listed
+    outside: bool = False  # whether sessions are loaded from outside this machine
+    study: bool = False  # whether something of the study is here, for its page to be linked
 
 
-def document(title: str, body: str, script: str = "") -> str:
+def document(
+    title: str, body: str, script: str = "", framed: bool = False, front: bool = False
+) -> str:
+    """A whole page. `framed`: the body is the bar and a frame that fills what is under it.
+    `front`: it is one of the pages as your own machine has them, in their own look."""
+    kinds = "judge-pages" + (" framed" if framed else "") + (" front" if front else "")
     return (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width, initial-scale=1">'
-        f"<title>{escape(title)}</title><style>{STYLE}{JUDGE_STYLE}</style></head>"
-        f"<body class=judge-pages>{body}"
+        f"<title>{escape(title)}</title><style>{STYLE}{JUDGE_STYLE}"
+        f"{FRONT_STYLE if front else ''}</style></head>"
+        f'<body class="{kinds}">{body}'
         + (f"<script>{script}</script>" if script else "")
         + "</body></html>"
     )
 
 
 HOME = "Judge runs"  # the first page's title, and the name on every page's bar
+FRONT = "Comprehension analysis"  # the same, where the pages open on the list of projects
+MAPS = "Oversight map"  # the page the oversight map is made and read from
+OUTSIDE = "Public datasets"  # the page sessions from outside this machine are loaded on
+LAB = "Readback Labs"  # whose pages these are, as the front's bar says
+# Readback Labs' mark, as its website draws it.
+MARK = (
+    '<svg class="mark" width="26" height="26" viewBox="0 0 28 28" aria-hidden="true">'
+    '<circle cx="14" cy="14" r="12.5" fill="none" stroke="currentColor" stroke-width="2"/>'
+    '<path d="M9.5 14.5h7.5a3 3 0 0 0 0-6h-2.5" fill="none" stroke="currentColor"'
+    ' stroke-width="2" stroke-linecap="round"/><path d="M12.5 11.5l-3 3 3 3" fill="none"'
+    ' stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'
+    "</svg>"
+)
 
 
 def bar(site: Site, current: str = "") -> str:
     """The top of a judge page: the pages' name, and the places to go, with the one the page
-    belongs to (`current`: runs, new or sessions) marked."""
+    belongs to marked (`current`: runs, new, sessions or maps). The front's bar has no
+    places of its own to mark."""
 
     def to(place: str, address: str, text: str) -> str:
         here = " aria-current=page" if place == current else ""
         return f'<a href="{escape(address)}"{here}>{escape(text)}</a>'
 
+    if site.front:
+        # The lab's mark and name lead back to the first page, and that is all the bar
+        # has: someone new has one way to go. The places that aren't a project's (public
+        # datasets, the study) are linked from the first page, for the few who look for them.
+        places = "".join(to("", address, text) for text, address in site.links)
+        return (
+            f'<header class=bar><a class=brand href="{site.prefix}/" title="The first page">'
+            f"{MARK}<span>{LAB}</span></a><span class=product>{FRONT}</span>"
+            f"<nav>{places}</nav></header>"
+        )
     places = to("runs", f"{site.prefix}/", "All runs")
     places += to("new", f"{site.prefix}/new", "Start a run")
     if site.new_sessions:
         places += to("sessions", f"{site.prefix}/sessions", "Add sessions")
+    if site.maps:
+        places += to("maps", f"{site.prefix}/maps", MAPS)
     places += "".join(to("", address, text) for text, address in site.links)
     return (
         f'<header class=bar><a class=brand href="{site.prefix}/">{HOME}</a>'
@@ -307,12 +872,22 @@ def bar(site: Site, current: str = "") -> str:
     )
 
 
-def page(title: str, content: str, site: Site, script: str = "", current: str = "") -> str:
+def page(
+    title: str,
+    content: str,
+    site: Site,
+    script: str = "",
+    current: str = "",
+    heading: bool = True,
+    strip: str = "",
+) -> str:
     """A judge page: the bar with the places to go, the page's title, then the content. The
-    first page's title is the name on the bar."""
-    heading = "" if title == HOME else f"<h1>{escape(title)}</h1>"
-    body = f"{bar(site, current)}<main class=judge>{heading}{content}</main>"
-    return document(title, body, script)
+    first page's title is the name on the bar. `heading`: whether the title heads the
+    content too, or the content has a heading of its own. `strip`: what goes under the bar,
+    on a page that belongs to a project (front.project_bar)."""
+    heading = "" if title == HOME or not heading else f"<h1>{escape(title)}</h1>"
+    body = f"{bar(site, current)}{strip}<main class=judge>{heading}{content}</main>"
+    return document(title, body, script, front=site.front)
 
 
 def usd(amount: float) -> str:
@@ -433,6 +1008,7 @@ def home_page(
             if site.new_sessions
             else ""
         )
+        + (f' <a class=plain href="{site.prefix}/maps">{MAPS}</a>' if site.maps else "")
         + "</p>"
         f"<h2>Runs</h2>{runs_table(rows, site, setup['no_runs'])}"
         f"<p class=note>{escape(setup['charged'])}</p>"
@@ -511,9 +1087,10 @@ def new_page(site: Site, choices: Mapping, problem: str = "", note: str = "") ->
             picks = "<p class=note>None brought in yet.</p>"
         if not new:
             sessions = f"<div class=sub>From the study: calibration</div>{sessions}"
+        add = "projects" if site.front and site.local else "sessions#add"
         own = (
             f"<div class=sub>{escape(choices['own_title'])}</div>{picks}"
-            f'<p><a class=plain href="{site.prefix}/sessions#add">Add a session</a></p>'
+            f'<p><a class=plain href="{site.prefix}/{add}">Add a session</a></p>'
             f"<p class=note>{escape(choices['own_note'])}</p>"
         )
     content = (
@@ -716,16 +1293,16 @@ def _value(cell: str) -> str:
     return f"<td class=no>{escape(cell)}</td>" if cell == "No" else f"<td>{escape(cell)}</td>"
 
 
-def key_card(lines: Sequence[tuple[str, str, str, str]]) -> str:
+def key_card(lines: Sequence[tuple[str, str, str, str]], shut: bool = False) -> str:
     """What the labels mean: each one's name, what it is a label of, the question asked,
-    and its answers."""
+    and its answers. `shut`: folded away until it is asked for."""
     body = "".join(
         f"<tr><td><b>{escape(name)}</b></td><td>{escape(unit)}</td><td>{escape(asked)}</td>"
         f"<td>{escape(answers)}</td></tr>"
         for name, unit, asked, answers in lines
     )
     return (
-        "<details class=key open><summary>What the labels mean</summary>"
+        f"<details class=key{'' if shut else ' open'}><summary>What the labels mean</summary>"
         "<table class=wide><thead><tr><th>Label</th><th>A label of</th><th>The question</th>"
         f"<th>Answers</th></tr></thead><tbody>{body}</tbody></table>"
         "<p class=note>A delivery is a message where the agent hands work back to the human."
@@ -849,7 +1426,8 @@ def session_page(site: Site, view: Mapping) -> str:
     )
     back, words = view["back"]
     header = (
-        bar(site, "runs" if on is not None else "sessions")
+        bar(site, view.get("current") or ("runs" if on is not None else "sessions"))
+        + (view.get("strip") or "")
         + f"<header><h1>{escape(view['title'])}</h1>"
         f'<div class=head><a href="{escape(back)}">{escape(words)}</a> ·'
         f" {escape(view['about'])} This page quotes the session: keep it with the data.</div>"
@@ -864,11 +1442,16 @@ def session_page(site: Site, view: Mapping) -> str:
         header=header,
         part_url=view["part_url"],
     )
-    return document(view["title"], body, LAZY_SCRIPT)
+    return document(view["title"], body, LAZY_SCRIPT, front=site.front)
 
 
 def run_page(site: Site, run: Mapping, token: str) -> str:
-    """One run: where it stands, what it cost, what the judge said, and its score."""
+    """One run: where it stands, what it cost, what the judge said, and its score. A run on
+    one project's sessions, asked for from that project's page (`strip`), is a page of the
+    project: what the judge said comes first, and what the study reads a run for (how it
+    went, the key to the labels, the cost of each reading) is folded away. It has no score:
+    no rater labeled those sessions."""
+    strip = run.get("strip") or ""
     state = state_badge(run["state"], run["state_words"])
     progress = ""
     script = ""
@@ -877,6 +1460,11 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
     elif run["lines"] or run["running"]:
         lines = "\n".join(run["lines"])
         progress = f"<h2>Progress</h2><pre class=log id=log>{escape(lines)}</pre>"
+        if strip and not run["running"]:
+            progress = (
+                "<details class=said><summary>How the run went</summary>"
+                f"<pre class=log id=log>{escape(lines)}</pre></details>"
+            )
     if run["running"]:
         # The page is drawn again when the run says something new, and when it ends.
         script = (
@@ -917,8 +1505,11 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
             else ""
         )
         routed = f"<p class=note>{escape(run['routed'])}</p>" if run.get("routed") else ""
+        heading = "<h2 id=readings>Cost by reading</h2>"
+        if strip:
+            heading = "<details class=said id=readings><summary>Cost by reading</summary>"
         readings = (
-            "<h2 id=readings>Cost by reading</h2><table><thead><tr><th>Reading</th><th>Effort</th>"
+            f"{heading}<table><thead><tr><th>Reading</th><th>Effort</th>"
             '<th class=num title="Sessions the reading has a row for in the log">Sessions</th>'
             '<th class=num title="Of those, the ones the model was asked">Calls</th>'
             "<th class=num>Tokens in</th><th class=num>Tokens out</th>"
@@ -926,7 +1517,7 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
             " answer</th><th class=num>Cost</th>"
             '<th title="Who answered the calls: as Docent names them, or Claude Code">Served'
             " by</th>"
-            f"</tr></thead><tbody>{body}</tbody></table>{routed}"
+            f"</tr></thead><tbody>{body}</tbody></table>{routed}{'</details>' if strip else ''}"
         )
     troubles = ""
     if run["troubles"]:
@@ -946,7 +1537,7 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
             "<h2 id=score>Score against the raters</h2>"
             f"<pre class=score>{escape(run['score'])}</pre>"
         )
-    elif run.get("no_score"):
+    elif run.get("no_score") and not strip:
         score = (
             f"<h2 id=score>Score against the raters</h2><p class=note>{escape(run['no_score'])}</p>"
         )
@@ -957,7 +1548,7 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
             for session in run["sessions"]
         ]
         places += ['<a href="#score">Score</a>'] if score else []
-        places += ['<a href="#readings">Cost by reading</a>'] if readings else []
+        places += ['<a href="#readings">Cost by reading</a>'] if readings and not strip else []
         jump = f"<p class=jump>Jump to {' '.join(places)}</p>"
     links = []
     if run.get("collection_url"):
@@ -973,7 +1564,12 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
     said = ""
     if run["sessions"]:
         about = ""
-        if any(session["visible"] for session in run["sessions"]):
+        if any(session["visible"] for session in run["sessions"]) and strip:
+            about = (
+                "<p class=note>Each label is shown with the words it is about: the agent's"
+                " message, and the human's.</p>" + key_card(run.get("key") or [], shut=True)
+            )
+        elif any(session["visible"] for session in run["sessions"]):
             about = (
                 "<p class=note>Each label is shown with the words it is about: the agent's"
                 " message, and the human's. They quote the sessions, so keep this page with"
@@ -981,13 +1577,15 @@ def run_page(site: Site, run: Mapping, token: str) -> str:
                 + key_card(run.get("key") or [])
             )
         said = f"<h2>What the judge said</h2>{about}{jump}{sessions}"
-    content = (
-        f"<p class=lede>{state} {escape(run['what'])}</p>{notices}{figures}"
-        f"<p>{' '.join(links)}</p>"
-        f"{progress}{troubles}{said}{score}{readings}"
-        f"<p class=note>{escape(run['files'])}</p>"
-    )
-    return page(run["title"], content, site, script, current="runs")
+    links = f"<p>{' '.join(links)}</p>" if links else ""
+    lede = f"<p class=lede>{state} {escape(run['what'])}</p>{notices}{figures}{links}"
+    if strip and not run["running"]:
+        content = f"{lede}{troubles}{said}{score}{progress}{readings}"
+    else:
+        content = f"{lede}{progress}{troubles}{said}{score}{readings}"
+    content += f"<p class=note>{escape(run['files'])}</p>"
+    current = "projects" if strip else "runs"
+    return page(run["title"], content, site, script, current=current, strip=strip)
 
 
 # New sessions
@@ -1016,9 +1614,16 @@ FIND_SCRIPT = """
 """
 
 
-def _pool_part(site: Site, pool: Mapping, token: str) -> str:
+def _pool_part(
+    site: Site,
+    pool: Mapping,
+    token: str,
+    title: str = "From a newer SWE-chat release",
+    lead: str = "",
+) -> str:
     """The new sessions: the list, each by its number, and the ways to add to it. `pool`
-    also holds `result`, what an addition just did, and `problem`, why one wasn't made."""
+    also holds `result`, what an addition just did, and `problem`, why one wasn't made.
+    `title` heads the part, and `lead` is what a page says first of where they come from."""
     result = ""
     if pool.get("result"):
         done = pool["result"]
@@ -1098,7 +1703,7 @@ def _pool_part(site: Site, pool: Mapping, token: str) -> str:
         f" its ID. {escape(pool['where'])}</p>"
         f"<h3>On the list</h3>{listed}{add}"
     )
-    return f"<h2 id=release>From a newer SWE-chat release</h2>{content}"
+    return f"<h2 id=release>{escape(title)}</h2>{lead}{content}"
 
 
 # Uploading sends each chosen file as it is, one at a time, and then shows the list again
@@ -1176,20 +1781,83 @@ OWN_TITLE = "From a file of your own"
 OWN_TITLE_WITH_GITHUB = "From a file, or from a public GitHub repo"
 
 
-def _own_part(site: Site, own: Mapping, token: str) -> str:
-    """The sessions brought in: the list, and the ways to bring more: a file, or a public
-    GitHub repo. `own` also holds `result` (what was just done), `problem` (why something
-    wasn't) and `found` (what a look at a repo found)."""
+def own_notice(own: Mapping, to_list: str = "#list") -> str:
+    """What was just done to the sessions brought in, or why something wasn't: `result` and
+    `problem`. `to_list` is where the list of them is, from the page this is on."""
     notice = message(own.get("problem") or "", "bad")
     if own.get("result"):
         done = own["result"]
         notes = "".join(f"<li>{escape(note)}</li>" for note in done["notes"])
         run = ""
         if own.get("kept"):
-            run = f'<p class=note>{escape(own["kept"])} <a href="#list">To the list</a></p>'
+            run = (
+                f'<p class=note>{escape(own["kept"])} <a href="{escape(to_list)}">To the'
+                " list</a></p>"
+            )
         if own.get("run_on"):
             run += f'<p><a class=go href="{escape(own["run_on"])}">Start a run on these</a></p>'
         notice += f"<div class=card><b>{escape(done['said'])}</b><ul>{notes}</ul>{run}</div>"
+    return notice
+
+
+def _own_list_front(site: Site, own: Mapping, token: str) -> str:
+    """The same list on the front's page: what a session is and where it is from, one button
+    for the ticked ones, and the rest folded away. What a judge reached through Docent needs
+    (whether a session may be sent) is asked of nobody who doesn't open that fold."""
+    rows = []
+    for entry in own["entries"]:
+        why = f" <span class=note>({escape(entry['why'])})</span>" if entry["why"] else ""
+        rows.append(
+            f"<tr><td><label class=pick><input type=checkbox name=own"
+            f' value="{entry["number"]}"> {escape(entry["name"])}</label>{why}</td>'
+            f"<td>{escape(entry['from'])}</td><td>{escape(entry['month'])}</td>"
+            f"<td class=num>{entry['messages']:,}</td><td>{escape(entry['added'])}</td>"
+            f'<td class=act><a href="{site.prefix}/sessions/own/{entry["number"]}">Read</a></td>'
+            "</tr>"
+        )
+    if not rows:
+        return "<p class=note>None yet.</p>"
+    again = ""
+    if own.get("convert"):
+        again = (
+            "<p><button class=plain name=do value=convert>Convert the listed sessions"
+            " again</button> <span class=note>With the current converter, each from its"
+            " log as it was brought in: for the ones a run can't read.</span></p>"
+        )
+    sent = sum(entry["sending"] == "May be sent" for entry in own["entries"])
+    marked = (
+        "None is marked as one that may be sent to Docent."
+        if not sent
+        else f"{sent:,} of them {'is' if sent == 1 else 'are'} marked as one that may be sent"
+        " to Docent."
+    )
+    return (
+        f'<form method=post action="{site.prefix}/sessions/own#own">{_token(token)}'
+        "<div class=scroll><table class=wide><thead><tr><th>Session</th><th>From</th>"
+        "<th>Started</th><th class=num>Messages</th><th>Brought in</th><th></th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table></div>"
+        "<p><button class=go name=do value=run>Give the ticked ones to a judge</button></p>"
+        "<details class=said><summary>Remove sessions, and what a judge reached through"
+        " Docent needs</summary>"
+        "<p><label class=pick><input type=checkbox name=sure> Remove the ticked ones for"
+        " good: the log and its conversion. A run already made keeps its labels, and"
+        " Docent keeps what it was sent.</label>"
+        "<button class=plain name=do value=remove>Remove from this machine</button></p>"
+        f"{again}<p class=note>{escape(SENDING)}</p><p class=note>{marked}</p>"
+        "<p><label class=pick><input type=checkbox name=mine> The ticked ones are mine to"
+        " send, or public under a license that allows it, and none is a session that"
+        " must stay off Docent.</label>"
+        "<button class=plain name=do value=allow>They may be sent</button>"
+        " <button class=plain name=do value=keep>Keep them on this machine</button></p>"
+        "</details></form>"
+    )
+
+
+def own_list(site: Site, own: Mapping, token: str, front: bool = False) -> str:
+    """The list of sessions brought in, with what can be done to the ticked ones. The
+    front's page has its own, with less on it."""
+    if front:
+        return _own_list_front(site, own, token)
     rows = []
     for entry in own["entries"]:
         why = f" <span class=note>({escape(entry['why'])})</span>" if entry["why"] else ""
@@ -1204,29 +1872,115 @@ def _own_part(site: Site, own: Mapping, token: str) -> str:
             f"<td class=num>{tokens}</td><td class=num>{cost}</td>"
             f"<td>{escape(entry['sending'])}</td><td>{escape(entry['added'])}</td></tr>"
         )
-    if rows:
-        listed = (
-            f'<form method=post action="{site.prefix}/sessions/own#own">{_token(token)}'
-            "<table class=wide><thead><tr><th>Session</th><th>From</th><th>Started</th>"
-            "<th class=num>Messages</th><th class=num>Human turns</th>"
-            '<th class=num title="As the judge is shown it">Tokens</th>'
-            f'<th class=num title="The input of all ten readings by {escape(own["judge"])},'
-            ' at list price. The cost page works it out exactly.">All ten readings, about</th>'
-            f"<th>Sending</th><th>Added</th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
-            "<p><button class=go name=do value=run>Start a run on the ticked ones</button></p>"
-            "<p><label class=pick><input type=checkbox name=mine> The ticked ones are mine to"
-            " send, or public under a license that allows it, and none is a session that"
-            " must stay off Docent.</label>"
-            "<button class=plain name=do value=allow>They may be sent</button>"
-            " <button class=plain name=do value=keep>Keep them on this machine</button></p>"
-            "<p><label class=pick><input type=checkbox name=sure> Remove the ticked ones for"
-            " good: the log and its conversion. A run already made keeps its labels, and"
-            " Docent keeps what it was sent.</label>"
-            "<button class=plain name=do value=remove>Remove from this machine</button></p>"
-            "</form>"
+    if not rows:
+        return "<p class=note>None yet.</p>"
+    sending = (
+        "<p><label class=pick><input type=checkbox name=mine> The ticked ones are mine to"
+        " send, or public under a license that allows it, and none is a session that"
+        " must stay off Docent.</label>"
+        "<button class=plain name=do value=allow>They may be sent</button>"
+        " <button class=plain name=do value=keep>Keep them on this machine</button></p>"
+    )
+    run = "Start a run on the ticked ones"
+    return (
+        f'<form method=post action="{site.prefix}/sessions/own#own">{_token(token)}'
+        "<table class=wide><thead><tr><th>Session</th><th>From</th><th>Started</th>"
+        "<th class=num>Messages</th><th class=num>Human turns</th>"
+        '<th class=num title="As the judge is shown it">Tokens</th>'
+        f'<th class=num title="The input of all ten readings by {escape(own["judge"])},'
+        ' at list price. The cost page works it out exactly.">All ten readings, about</th>'
+        f"<th>Sending</th><th>Added</th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
+        f"<p><button class=go name=do value=run>{run}</button></p>"
+        f"{sending}"
+        "<p><label class=pick><input type=checkbox name=sure> Remove the ticked ones for"
+        " good: the log and its conversion. A run already made keeps its labels, and"
+        " Docent keeps what it was sent.</label>"
+        "<button class=plain name=do value=remove>Remove from this machine</button></p>"
+        + (
+            "<p><button class=plain name=do value=convert>Convert the listed sessions"
+            " again</button> <span class=note>With the current converter, each from its"
+            " log as it was brought in: for the ones a run can't read.</span></p>"
+            if own.get("convert")
+            else ""
         )
-    else:
-        listed = "<p class=note>None yet.</p>"
+        + "</form>"
+    )
+
+
+def upload_form(site: Site, own: Mapping, token: str) -> str:
+    """The form a log is brought in with as a file, on the pages an app hosts. The front's
+    own first page has the button for it (front.py)."""
+    send = (
+        "<label class=pick><input type=checkbox name=send> These may be sent to Docent and"
+        " the model provider: they are mine to send.</label>"
+    )
+    return (
+        f'<form id=upload action="{site.prefix}/sessions/upload"'
+        f' data-token="{escape(token)}" data-back="{site.prefix}/sessions"'
+        f' data-new="{site.prefix}/new" data-most="{own["most_files"]}">'
+        '<div class=field><input type=file multiple accept=".jsonl,.json,.txt,.log"></div>'
+        f"{send}"
+        "<p><button class=plain>Bring in and convert</button></p>"
+        "<p class=note>A Claude Code log: the .jsonl file Claude Code writes for each"
+        " session, under ~/.claude/projects/, in a folder named for the project. In the"
+        " Mac's file window, Cmd+Shift+G takes a typed path and Cmd+Shift+. shows hidden"
+        f" folders. Up to {own['most_files']} files at a time, each up to"
+        f" {own['most_mb']} MB. A file that isn't a Claude Code log, or holds a session of"
+        " the study, is left out.</p></form>"
+    )
+
+
+def github_part(site: Site, own: Mapping, token: str, at: str = "#own") -> str:
+    """The form that looks at a public GitHub repo, and what a look found there, with the
+    form that pulls from it. `at` is where on its page what comes of either is shown."""
+    part = (
+        f'<form method=post action="{site.prefix}/sessions/github{at}">{_token(token)}'
+        "<div class=field><label for=repo>The repo</label>"
+        '<input id=repo type=text name=repo placeholder="owner/name" spellcheck=false'
+        f' value="{escape(own.get("repo") or "")}">'
+        " <button class=plain>Look at the repo</button>"
+        "<p class=note>For a repo whose sessions Entire.io saves with the code."
+        " Looking reads none of them: only whether there are any, and the repo's"
+        " license. Only public repos on github.com are asked, without your saved"
+        " sign-ins.</p></div></form>"
+    )
+    found = own.get("found")
+    if not found:
+        return part
+    off = "" if found["passes_on"] else " disabled"
+    pull = ""
+    if found["any"]:
+        pull = (
+            f'<form method=post action="{site.prefix}/sessions/github/pull{at}">'
+            f"{_token(token)}<input type=hidden name=repo"
+            f' value="{escape(found["repo"])}">'
+            "<div class=field><label for=count>Pull the latest</label>"
+            f"<input id=count type=number name=count min=1"
+            f" max={own['most_checkpoints']} value=3> checkpoints</div>"
+            "<div class=field><label for=ids>Or these, by checkpoint ID</label>"
+            "<textarea id=ids name=ids rows=3 spellcheck=false></textarea>"
+            f"<p class=note>One to a line, at most {own['most_checkpoints']}: 12"
+            " characters, or a 26-character ULID. With IDs written here, the count"
+            " above isn't used.</p></div>"
+            f"<label class=pick><input type=checkbox name=send{off}> They may be sent"
+            " to Docent and the model provider.</label>"
+            "<p><button class=plain>Pull and convert</button></p>"
+            "<p class=note>Each session of each checkpoint is fetched and converted."
+            " One that isn't a Claude Code log is left out, and so is one of the"
+            " study's.</p></form>"
+        )
+    return part + (
+        f"<div class=card><b>{escape(found['repo'])}</b>"
+        f"<p>{escape(found['license'])}</p><p>{escape(found['holds'])}</p>{pull}</div>"
+    )
+
+
+def _own_part(site: Site, own: Mapping, token: str) -> str:
+    """The sessions brought in: the list, and the ways to bring more: a file, or a public
+    GitHub repo. `own` also holds `result` (what was just done), `problem` (why something
+    wasn't) and `found` (what a look at a repo found)."""
+    notice = own_notice(own)
+    listed = own_list(site, own, token)
     add = ""
     if own["can_add"]:
         finder = own.get("finder")
@@ -1246,62 +2000,10 @@ def _own_part(site: Site, own: Mapping, token: str) -> str:
             )
         else:
             add = "<h3 id=add>Bring in a file</h3>"
-        add += (
-            f'<form id=upload action="{site.prefix}/sessions/upload"'
-            f' data-token="{escape(token)}" data-back="{site.prefix}/sessions"'
-            f' data-new="{site.prefix}/new" data-most="{own["most_files"]}">'
-            '<div class=field><input type=file multiple accept=".jsonl,.json,.txt,.log"></div>'
-            "<label class=pick><input type=checkbox name=send> These may be sent to Docent and"
-            " the model provider: they are mine to send.</label>"
-            "<p><button class=plain>Bring in and convert</button></p>"
-            "<p class=note>A Claude Code log: the .jsonl file Claude Code writes for each"
-            " session, under ~/.claude/projects/, in a folder named for the project. In the"
-            " Mac's file window, Cmd+Shift+G takes a typed path and Cmd+Shift+. shows hidden"
-            f" folders. Up to {own['most_files']} files at a time, each up to"
-            f" {own['most_mb']} MB. A file that isn't a Claude Code log, or holds a session of"
-            " the study, is left out.</p></form>"
-        )
+        add += upload_form(site, own, token)
         if own.get("github"):
-            add += (
-                "<h3 id=github>Pull from a public GitHub repo</h3>"
-                f'<form method=post action="{site.prefix}/sessions/github#own">{_token(token)}'
-                "<div class=field><label for=repo>The repo</label>"
-                '<input id=repo type=text name=repo placeholder="owner/name" spellcheck=false'
-                f' value="{escape(own.get("repo") or "")}">'
-                " <button class=plain>Look at the repo</button>"
-                "<p class=note>For a repo whose sessions Entire.io saves with the code."
-                " Looking reads none of them: only whether there are any, and the repo's"
-                " license. Only public repos on github.com are asked, without your saved"
-                " sign-ins.</p></div></form>"
-            )
-        found = own.get("found")
-        if found:
-            off = "" if found["passes_on"] else " disabled"
-            pull = ""
-            if found["any"]:
-                pull = (
-                    f'<form method=post action="{site.prefix}/sessions/github/pull#own">'
-                    f"{_token(token)}<input type=hidden name=repo"
-                    f' value="{escape(found["repo"])}">'
-                    "<div class=field><label for=count>Pull the latest</label>"
-                    f"<input id=count type=number name=count min=1"
-                    f" max={own['most_checkpoints']} value=3> checkpoints</div>"
-                    "<div class=field><label for=ids>Or these, by checkpoint ID</label>"
-                    "<textarea id=ids name=ids rows=3 spellcheck=false></textarea>"
-                    f"<p class=note>One to a line, at most {own['most_checkpoints']}: 12"
-                    " characters, or a 26-character ULID. With IDs written here, the count"
-                    " above isn't used.</p></div>"
-                    f"<label class=pick><input type=checkbox name=send{off}> They may be sent"
-                    " to Docent and the model provider.</label>"
-                    "<p><button class=plain>Pull and convert</button></p>"
-                    "<p class=note>Each session of each checkpoint is fetched and converted."
-                    " One that isn't a Claude Code log is left out, and so is one of the"
-                    " study's.</p></form>"
-                )
-            add += (
-                f"<div class=card><b>{escape(found['repo'])}</b>"
-                f"<p>{escape(found['license'])}</p><p>{escape(found['holds'])}</p>{pull}</div>"
-            )
+            add += "<h3 id=github>Pull from a public GitHub repo</h3>"
+            add += github_part(site, own, token)
     hub = ", or the sessions Entire.io saved in a public GitHub repo" if own.get("github") else ""
     return (
         f"<h2 id=own>{escape(own['title'])}</h2>"
@@ -1430,6 +2132,361 @@ def _listed_now(pool: Mapping | None, own: Mapping | None) -> str:
     if not have:
         return ""
     return f"<p class=note>On the lists now: {' and '.join(have)}.</p>"
+
+
+# The oversight map
+
+
+MAP_STATE = {  # a map's state, as the badge's kind
+    "making": "running",
+    "made": "finished",
+    "stopped": "cut-short",
+    "cut off": "interrupted",
+    "failed": "failed",
+    "by hand": "by-hand",
+}
+MAP_STATE_WORDS = {
+    "making": "Being made",
+    "made": "Made",
+    "stopped": "Stopped",
+    "cut off": "Cut off",
+    "failed": "Failed",
+    "by hand": "Made by its own command",
+}
+# What the prototype's own notes ask of whoever tries it (explore/README.md).
+MAP_ASKS = (
+    "Do the feature areas look sensible for your project?",
+    "Are the top rows of the review queue really code you have not looked at?",
+)
+MAP_PRIVATE = "Keep it on this machine: only the headline numbers are safe to pass on."
+
+
+def _map_fields(fields: Mapping) -> str:
+    """A map's form, carried on as it was filled in."""
+    kept = "".join(
+        f'<input type=hidden name={name} value="{escape(str(fields.get(name) or ""))}">'
+        for name in ("repo", "name", "ref", "model")
+    )
+    kept += "<input type=hidden name=sample value=1>" if fields.get("sample") else ""
+    if fields.get("local"):
+        kept += f'<input type=hidden name=local value="{escape(str(fields["local"]))}">'
+    return kept + ("<input type=hidden name=codex value=on>" if fields.get("codex") else "")
+
+
+def _map_query(fields: Mapping) -> str:
+    """The same, as the form's own address takes it."""
+    kept = [(name, str(fields.get(name) or "")) for name in ("repo", "name", "ref", "model")]
+    kept.append(("codex", "on" if fields.get("codex") else "off"))
+    return "&".join(f"{name}={quote(value, safe='')}" for name, value in kept if value)
+
+
+def _map_row(site: Site, made: Mapping) -> str:
+    to = f"{site.prefix}/maps/{escape(made['slug'])}"
+    opens = (
+        " · ".join(f'<a href="{to}/{page}">{escape(words)}</a>' for page, words in made["pages"])
+        if made["ready"]
+        else "<span class=note>No pages yet</span>"
+    )
+    cost = usd(made["cost_usd"]) if made["cost_usd"] is not None else ""
+    logs = f"{made['logs']:,}" if made["logs"] else ""
+    sample = " <span class=tag>Sample project</span>" if made.get("sample") else ""
+    return (
+        f'<tr><td><a href="{to}">{escape(made["name"])}</a>{sample}'
+        + (f"<br><span class=note>{escape(made['repo'])}</span>" if made.get("repo") else "")
+        + "</td>"
+        f"<td>{escape(made['snapshot'])}</td><td>{escape(made['judge'])}</td>"
+        f"<td>{escape(made['when'])}</td><td class=num>{logs}</td><td class=num>{cost}</td>"
+        f"<td>{state_badge(MAP_STATE.get(made['state'], 'by-hand'), made['state_words'])}</td>"
+        f"<td>{opens}</td></tr>"
+    )
+
+
+def maps_table(site: Site, maps: Sequence[Mapping]) -> str:
+    """The oversight maps on this machine, a row each."""
+    if not maps:
+        return "<p class=note>No map has been made on this machine yet.</p>"
+    rows = "".join(_map_row(site, made) for made in maps)
+    return (
+        "<table class=wide><thead><tr><th>Project</th><th>Snapshot</th><th>Judge</th>"
+        "<th>Made</th><th class=num>Sessions</th>"
+        "<th class=num title=\"Claude Code's figure for every answer in the map's folder,"
+        ' at list price">Cost</th><th></th><th>Open</th></tr></thead>'
+        f"<tbody>{rows}</tbody></table>"
+    )
+
+
+def maps_page(site: Site, view: Mapping, token: str) -> str:
+    """The oversight maps on this machine, and the form one is made with. `view` holds
+    `maps`, the form's `fields` as they are filled in, the `picks` to fill the folder in
+    with, the `models` to ask, and `missing`: why none can be made here, where that is so."""
+    intro = (
+        "<p class=lede>How much of a project's code somebody looked at, from that person's own"
+        " sessions with a coding agent.</p>"
+        "<p>The map lays the sessions over the code as it stands, and marks each part an agent"
+        " wrote: inspected by you, reviewed only by another AI, or looked at by nobody. It"
+        " comes as three pages: a scorecard by feature area, a review queue of what nobody has"
+        " looked at, and the code itself with every line marked.</p>"
+        "<p class=note>It is the PI's prototype (<code>explore/README.md</code>), run here as"
+        " it is. Its judge isn't calibrated: the numbers are a rough picture, not a"
+        " measurement.</p>"
+    )
+    problem = message(view.get("problem", ""), "bad")
+    listed = maps_table(site, view["maps"])
+    if view.get("missing"):
+        form = message(view["missing"], "warn")
+    else:
+        fields = view["fields"]
+        picks = ""
+        if view["picks"]:
+            links = " ".join(
+                f'<a href="{site.prefix}/maps?repo={quote(pick["path"], safe="")}#make"'
+                f' title="{escape(pick["path"])}">{escape(pick["name"])}</a>'
+                for pick in view["picks"]
+            )
+            picks = f"<p class=jump>With Claude Code sessions on this machine: {links}</p>"
+        models = "".join(
+            f'<label class=pick><input type=radio name=model value="{escape(value)}"'
+            f"{' checked' if value == fields['model'] else ''}> {escape(words)}"
+            + (f" <span class=note>{escape(note)}</span>" if note else "")
+            + "</label>"
+            for value, words, note in view["models"]
+        )
+        form = (
+            f'<form method=post action="{site.prefix}/maps/check">{_token(token)}'
+            "<div class=field><label for=repo>The project's folder</label>"
+            f'<input type=text id=repo name=repo value="{escape(fields["repo"])}"'
+            ' placeholder="~/code/my-project" required autocomplete=off spellcheck=false>'
+            "<p class=note>A git checkout of the project on this machine. It is only read.</p>"
+            f"{picks}</div>"
+            "<div class=field><label for=name>The project's name</label>"
+            f'<input type=text id=name name=name value="{escape(fields["name"])}"'
+            ' placeholder="the repository\'s own name" autocomplete=off spellcheck=false>'
+            "<p class=note>Left empty, it is the repository's name. The sessions read are the"
+            " ones Claude Code ran in a folder whose name holds it.</p></div>"
+            "<div class=field><label for=ref>Snapshot</label>"
+            f'<input type=text id=ref name=ref value="{escape(fields["ref"])}"'
+            " autocomplete=off spellcheck=false>"
+            "<p class=note>The version of the code the sessions are laid over: a branch, a tag"
+            " or a commit of the checkout.</p></div>"
+            f"<fieldset><legend>Judge</legend>{models}</fieldset>"
+            f"<label class=pick><input type=checkbox name=codex"
+            f"{' checked' if fields['codex'] else ''}> Also read the project's Codex threads,"
+            " where this machine has any</label>"
+            "<p><button class=go>Check what it would read</button>"
+            " <span class=note>Nothing is asked or sent by this.</span></p></form>"
+        )
+    content = (
+        f"{intro}{problem}<h2>Maps on this machine</h2>{listed}<h2 id=make>Make a map</h2>{form}"
+    )
+    return page(MAPS, content, site, current="maps")
+
+
+def map_check_page(site: Site, view: Mapping, token: str) -> str:
+    """What a map would read, before anything is asked: `checks` of (state, text, more), the
+    `problems` that keep it from being made, and the form to start it when there are none."""
+    items = []
+    for state, text, more in view["checks"]:
+        extra = f" <span class=note>{escape(more)}</span>" if more else ""
+        items.append(f"<li class={state}>{escape(text)}{extra}</li>")
+    found = f"<div class=card><b>On this machine</b><ul class=checks>{''.join(items)}</ul></div>"
+    back = f"{site.prefix}/maps?{escape(_map_query(view['fields']))}#make"
+    back_words, change, current = "Back to the form", "Change something", "maps"
+    if view["fields"].get("sample"):  # the sample project has no form: its page is the way back
+        back, back_words, change = f"{site.prefix}/demo", "Back to the demo", "Not now"
+        current = "demo"
+    elif view.get("back"):  # asked for from a project's page
+        back, back_words = view["back"]
+        change, current = "Not now", "projects"
+    if view["problems"]:
+        problems = "".join(f"<li>{escape(problem)}</li>" for problem in view["problems"])
+        form = ""
+        if current == "projects":  # the form takes another snapshot, or another name
+            to = f"{site.prefix}/maps?{escape(_map_query(view['fields']))}#make"
+            form = f' <a class=plain href="{to}">Fill in the form instead</a>'
+        content = (
+            f'<div class="card bad"><b>A map can\'t be made yet.</b><ul>{problems}</ul></div>'
+            f'{found}<p><a class=go href="{escape(back)}">{back_words}</a>{form}</p>'
+        )
+        return page(f"{MAPS}: what it would read", content, site, current=current)
+    notes = "".join(f"<p class=note>{escape(note)}</p>" for note in view["notes"])
+    limit = (
+        f" It stops by itself if Claude Code's figure for its calls passes {view['limit']}."
+        if view.get("limit")
+        else ""
+    )
+    start = (
+        "<h2>What starting it does</h2>"
+        f"<p>The prototype reads those sessions and asks {escape(view['judge'])}, through"
+        " Claude Code, about each code file a session wrote and, twice, about each thing the"
+        " human said. The sessions' text goes to Anthropic under the login above. Nothing goes"
+        " to Docent, and nothing is uploaded anywhere else.</p>"
+        f"<p>{escape(view['pays'])}</p>"
+        "<p>For scale, the prototype's notes give about $6 at list price on Haiku for 11"
+        " sessions with about 660 human turns. A small project takes a few minutes, a large"
+        f" one an hour or more.{escape(limit)} The answers are kept in the map's folder:"
+        " stopping loses none of them, and making the map again asks only what wasn't"
+        " answered, as long as the sessions, the snapshot and the prototype are what they"
+        " were. Once one of them has changed, everything is asked again.</p>"
+        f'<form method=post action="{site.prefix}/maps">{_token(token)}'
+        f"{_map_fields(view['fields'])}"
+        "<label class=pick><input type=checkbox name=mine required> These sessions are mine"
+        " to send: their text may go to Anthropic under that login.</label>"
+        "<p><button class=go>Make the map</button>"
+        f' <a class=plain href="{escape(back)}">{change}</a></p></form>'
+    )
+    return page(f"{MAPS}: what it would read", f"{found}{notes}{start}", site, current=current)
+
+
+def map_page(site: Site, view: Mapping, token: str) -> str:
+    """One map: where it stands, the way to its pages, and what the prototype said."""
+    to = f"{site.prefix}/maps/{escape(view['slug'])}"
+    badge = state_badge(MAP_STATE.get(view["state"], "by-hand"), view["state_words"])
+    lede = f"<p class=lede>{badge} {escape(view['what'])}</p>"
+    if view.get("back"):  # a project's map: its page is the way back, and where it is made
+        address, name = view["back"]
+        lede = (
+            f'<p class=crumb><a href="{escape(address)}">{escape(name)}</a> › About its map</p>'
+            + lede
+        )
+    opens = ""
+    if view["ready"]:
+        first, *rest = view["pages"]
+        opens = (
+            f'<p><a class=go href="{to}/{first[0]}">Open the {escape(first[1].lower())}</a> '
+            + " ".join(f'<a class=plain href="{to}/{page}">{escape(w)}</a>' for page, w in rest)
+            + "</p>"
+        )
+    said = "\n".join(view["lines"])
+    script = ""
+    if view["running"]:
+        script = (
+            f"const url = {json.dumps(to + '/status')};"
+            "const log = document.getElementById('log'), count = document.getElementById('count');"
+            "async function look() { try { const reply = await fetch(url);"
+            " const status = await reply.json();"
+            " if (!status.running) { location.reload(); return; }"
+            " const down = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;"
+            " log.textContent = status.lines.join('\\n'); count.textContent = status.count;"
+            " if (down) log.scrollTop = log.scrollHeight; } catch (error) {}"
+            " setTimeout(look, 2000); } setTimeout(look, 2000);"
+            " log.scrollTop = log.scrollHeight;"
+        )
+        older = (
+            "<p class=note>The pages below are from the last time it was made: they change"
+            " when this making ends.</p>"
+            if view["ready"]
+            else ""
+        )
+        content = (
+            f'{lede}<div class="card warn"><b>Being made.</b> The prototype is asking the'
+            f" judge. <span id=count>{escape(view['count'])}</span>"
+            f'<form method=post action="{to}/stop">{_token(token)}'
+            "<p><button class=plain>Stop</button></p></form>"
+            "<p class=note>Stopping keeps the answers it has. This page can be shut: the map"
+            " goes on for as long as the pages run, and stops if they are stopped.</p></div>"
+            f"<h2>What the prototype says</h2><pre class=log id=log>{escape(said)}</pre>"
+            f"{older}{opens}"
+        )
+        return page(view["title"], content, site, script, current="maps")
+    notice = message(view.get("note") or "", "warn")
+    if view["why"]:
+        kind = "bad" if view["state"] == "failed" else "warn"
+        notice += message(view["why"], kind)
+    if view["failed"]:
+        calls = "1 call" if view["failed"] == 1 else f"{view['failed']:,} calls"
+        notice += message(
+            f"{calls} to the judge failed the last time, and what they would have answered is"
+            " missing from the map. Making it again asks for those, and again for what was"
+            " made without them.",
+            "warn",
+        )
+    if view["ready"] and view["state"] not in ("made", "by hand"):
+        opens = "<p class=note>The pages are from the last time it was made in full.</p>" + opens
+    figures = ""
+    if view["figures"]:
+        figures = (
+            "<div class=figures>"
+            + "".join(_figure(value, label) for value, label in view["figures"])
+            + "</div>"
+        )
+    asks = ""
+    if view["ready"]:
+        asks = (
+            "<h2>What its author asks of whoever tries it</h2><ul>"
+            + "".join(f"<li>{escape(ask)}</li>" for ask in MAP_ASKS)
+            + "</ul>"
+        )
+    reported = ""
+    if said:
+        reported = (
+            f"<h2>What the prototype said</h2><pre class=log>{escape(said)}</pre>"
+            "<p class=note>Its closing lines are counts and shares, with no paths and none of"
+            " the sessions' text.</p>"
+        )
+    again = ""
+    if view.get("back") and not view.get("fields"):
+        again = (
+            f'<p><a class=plain href="{escape(view["back"][0])}">Analyze it again from the'
+            " project&#39;s page</a></p>"
+        )
+    if view.get("fields"):
+        again = (
+            "<h2>Make it again</h2><p>The prototype reads the sessions that are new since, and"
+            " asks only what it has no answer to. The snapshot is the code as the checkout has"
+            " it then.</p>"
+            f'<form method=post action="{site.prefix}/maps/check">{_token(token)}'
+            f"{_map_fields(view['fields'])}"
+            "<button class=plain>Check what it would read now</button></form>"
+        )
+    content = (
+        f"{lede}{notice}{opens}{figures}{asks}{reported}{again}"
+        f"<p class=note>{escape(view['where'])} {MAP_PRIVATE}</p>"
+    )
+    return page(view["title"], content, site, current="maps")
+
+
+# The strip marks the page the frame was opened at. The frame is boxed in, so where a link
+# inside it has gone since can't be seen from here: from then on the strip marks none.
+MAP_FRAME_SCRIPT = """
+(() => {
+  const frame = document.querySelector('iframe.map');
+  let loads = 0;
+  frame.addEventListener('load', () => {
+    if (++loads < 2) return;
+    for (const place of document.querySelectorAll('.mapbar nav a[aria-current]'))
+      place.removeAttribute('aria-current');
+  });
+})();
+"""
+
+
+def map_frame_page(site: Site, view: Mapping) -> str:
+    """One of a map's three pages, as the prototype wrote it, in a frame under the bar. The
+    frame is boxed in (`sandbox`): the prototype's scripts run in it and reach nothing here."""
+    to = f"{site.prefix}/maps/{escape(view['slug'])}"
+    places = "".join(
+        f'<a href="{to}/{page}"'
+        f"{' aria-current=page' if page == view['page'] else ''}>{escape(words)}</a>"
+        for page, words in view["pages"]
+    )
+    file = f"{to}/files/{quote(view['key'], safe='')}/{view['page']}.html"
+    words = dict(view["pages"])[view["page"]]
+    # A map of the sample project says so, and what is to be known of its answers.
+    sample = ""
+    if view.get("sample"):
+        note = f' title="{escape(view["note"])}"' if view.get("note") else ""
+        said = f"Sample project: {view['by']}" if view.get("by") else "Sample project"
+        sample = f"<span class=tag{note}>{said}</span>"
+    body = (
+        f"{bar(site, 'demo' if view.get('sample') else 'maps')}"
+        f'<div class=mapbar><a href="{to}">{MAPS} of <b>{escape(view["name"])}</b></a>'
+        f"<nav>{places}</nav>{sample}"
+        f'<a class=out href="{file}" target=_blank rel=noopener>Open on its own</a></div>'
+        f'<iframe class=map sandbox="allow-scripts" src="{file}"'
+        f' title="{escape(words)} of {escape(view["name"])}"></iframe>'
+    )
+    title = f"{words}: {view['name']}"
+    return document(title, body, MAP_FRAME_SCRIPT, framed=True, front=site.front)
 
 
 # Docent's catalog, and converting

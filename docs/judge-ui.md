@@ -1,22 +1,63 @@
 # The judge pages
 
-`run-judge` and `score-judge` in a browser: start a judge run from a form, watch it, and read
-what the judge said for each session, with its score against the raters when the label export
-is on the machine. A run reads the calibration sessions, [new sessions](#new-sessions) from a
-newer SWE-chat release, or sessions you bring in yourself: [a file, or a public GitHub
-repo](#sessions-from-a-file-or-from-github).
+Comprehension analysis in a browser, on your own machine:
 
 ```sh
 uv run judge-ui
 ```
 
-then open <http://127.0.0.1:8010/>. The page runs on your own machine, listens only there, and
-uses the Docent key in your `.env`. It reads and writes the same run folders as the command
-([judge-runner.md](judge-runner.md)): a run made by one shows in the other.
+then open <http://127.0.0.1:8010/>. The pages listen only on this machine. They read a coding
+agent's sessions, as Claude Code keeps them, and show how much of the code a person looked
+at.
+
+They are three steps, and the first page says so to someone who has never seen them: the
+question (how much of your code did a person actually look at?), what each step is, and one
+large button that starts on the first.
+
+1. **Upload sessions.** The button opens a page that lists the sessions Claude Code has
+   saved on this machine, a project at a time, each with how its newest sessions start.
+   **Choose** takes a project ([below](#projects)). A session file from another machine is
+   brought in on the same page ([below](#uploading-sessions)).
+2. **Analyze.** The project's page is one form: a model, already picked, and **Analyze**. A
+   bar shows how far it is.
+3. **Read the map.** The same page becomes the project's **oversight map**: every part of
+   its code, marked as looked at by you, checked only by another AI, or seen by nobody
+   ([below](#the-oversight-map)).
+
+Each page has one thing to press, and says which of the three steps it is. **See a sample
+map first**, beside the button, shows what comes out of the third step before anything of
+your own is used ([The demo](#the-demo)). Once a project has a map, or was uploaded, the
+first page lists it under **Your projects**. The bar has the lab's name, which leads back to
+the first page, and nothing else: what isn't a project's is a line at the foot of the
+page, **For researchers** ([Public datasets](#public-datasets), and the study's own runs).
+
+A second thing can be made of sessions. A **judge run** has a judge model read each session
+ten ways and say where the agent handed work over and what the person did about it
+([below](#what-the-judge-said)): the judge's calls, turn by turn. They are a tab of the
+project's page, beside the map, and can be asked for along with it.
+
+The pages began as the study's: `run-judge` and `score-judge` with a form. That is still
+here, on a page of its own ([Judge runs](#judge-runs)), and none of it is needed for
+anything else.
 
 ## What you need
 
-The first page checks each of these and says how to get what is missing:
+For your own work, and for the demo: nothing to read a session. To have a judge read one,
+or to make a map, Claude Code installed and signed in on this machine: the judge is asked
+through it, under the login it has here. The first step's page says so where it isn't,
+before a project is chosen. It is the `claude` command that is asked: the Claude desktop app has Claude Code in it and doesn't
+put that command in a terminal, so someone who has only used the app
+[installs it](https://code.claude.com/docs/en/setup) and signs in once (`claude`).
+
+**No Docent key and no Hugging Face token.** A session of your own is never sent to Docent,
+and bringing one in asks Hugging Face for nothing
+([below](#what-holds-for-every-one-of-them)).
+
+Public datasets says what each source needs on its own page: a Hugging Face token for
+SWE-chat, nothing for a public GitHub repo.
+
+The study's own runs need more, and the study's page checks each and says how to get what
+is missing:
 
 - `DOCENT_API_KEY` in your `.env` (Docent: Settings, API Keys).
 - The five calibration sessions converted by the current converter. The page has a button
@@ -24,18 +65,221 @@ The first page checks each of these and says how to get what is missing:
 - A prompt version for the judge (`judge-prompts/`).
 - For the calls to be billed to our own key: that key saved in your Docent account under
   Settings, Model Providers. Docent uses the provider key of the account that makes the call.
-  **Check Docent** on the first page shows what Docent's catalog says about the model, and
+  **Check Docent** on the study's page shows what Docent's catalog says about the model, and
   Docent's Usage page shows who paid.
 - Only for scoring, and for reading on the raters' episodes: the label export
   (`uv run export-labels`). It holds every rater's labels, so it is the PI's to make and keep.
-- Only for a judge reached through Claude Code: Claude Code installed and signed in on this
-  machine. The first page says whether it is, and **Check Claude Code** asks it again. Such a
-  judge needs no Docent key.
 
-## Starting a run
+The study's page is linked from the foot of the first page where something of the study is
+on the machine (a Docent key, a calibration session converted, the label export). It is at
+`/study` either way.
 
-**Start a run** asks for the judge and prompt version, which sessions (calibration sessions,
-new sessions, or sessions you brought in: one kind in a run), where the episodes come from,
+## The demo
+
+The pages come with a project of their own, so they can be tried before anything is pointed
+at them: tidebot, a made-up tool that reads a harbour's tide gauge. It has three commits and
+two sessions with a coding agent, in which a person asks for the code, questions one part,
+runs the tests, and lets the rest through. All of it was written for this: no real project,
+person or session is in it (`judge_ui/sample.py`, `judge_ui/sample_data/`).
+
+The first time the demo is opened, the sample is written into the data folder
+(`sample-project/`): the code as a git checkout, and the sessions as Claude Code would have
+kept them, in a projects folder of the sample's own. Nothing is written into your own
+`~/.claude`. From there it is a project like any other, with the page any project has: its
+sessions can be read and given to a judge, and the map can be made of it. It isn't one of
+the machine's own projects, so it isn't in their list: the first page has the way to it
+beside its button, **See a sample map first**, and so has the first step's page.
+
+**It comes with a map already made**, so its page opens on the scorecard at once
+(`sample_data/data.js`). `sample_data/map.json` says who answered in that one, and the
+project's strip says it after it: a model, with its name and the day, or a rule. The rule is
+`tests/sample_judge.py`, and asks no model: a part is a function, a turn that asks why
+questions the part it names, a turn that says the tests were run observed them. **Analyze
+again** makes the map with a model on this machine, as for any project. From then on the
+demo opens that one, and the one that came is a step away, under **Analyze again**.
+
+A test makes the map again by the rule and holds the one that ships to it, so the two can't
+drift apart: the same file where the rule answered, and where a model did, everything that
+doesn't hang on the answers (the snapshot, every file's code, the sessions, the table of
+levels). Where the prototype or the sample changes, the map that ships is made again:
+
+- by a model: open the demo, **Analyze again**, then copy the `data.js` of the map it
+  made (`oversight-maps/<its folder>/` in the data folder) over `sample_data/data.js`, and
+  write who answered into `sample_data/map.json`:
+  `{"answers": "model", "judge": "Claude Haiku 5.5", "made": "Dec 16, 2026"}`;
+- by the rule: `SAMPLE_MAP_WRITE=1 uv run pytest tests/test_judge_front.py -k ships`, which
+  writes both files.
+
+## Projects
+
+**Upload sessions** leads to the first step's page (`/upload`), which asks which project to
+check and lists the projects with Claude Code sessions on this machine, the one worked in
+latest first. A project is shown as its files would be in a folder window, without one
+being opened: its name, how many sessions it has, and its newest three, each with when it
+was written and how the human's first words start. **Choose** is its one button (**Open**,
+where it has a map already). Where a project is on the disk isn't on the list, unless two
+go by one name. A machine with more than twelve projects shows the twelve worked in latest,
+and a box finds the others by name.
+
+Claude Code writes one `.jsonl` file a session under `~/.claude/projects/`, in a hidden
+folder named for the path the session ran in. Looking reads names, dates and a log's first
+lines. Nothing is copied, converted or sent by looking, and choosing a project copies
+nothing either: its sessions are read where they are.
+
+**A project is a git repository.** Claude Code has a folder for every path, so one piece of
+work is spread over many: the checkout, each working tree added to it, a folder below it, a
+second clone. The list has one row for all of them (`judge_ui/local.py`):
+
+- A folder goes with the repository its sessions ran in: a checkout of it, a working tree of
+  it (the desktop app's own, under `.claude/worktrees/`, and one added with `git worktree`),
+  or a folder inside either. Two clones of one remote are the same repository, however each
+  reaches it. Without a remote, a repository is the folder its `.git` is in.
+- A folder that is gone goes with a repository where its path says whose it was: a working
+  tree git still has on record, a folder that was under one that is known, or a folder named
+  for the project (`app-fix`, for `app`). The list of a project's sessions says which
+  folder each ran in, so one that doesn't belong can be seen.
+- What ran in no repository is listed together, last, as **Not in a git project**, with its
+  newest sessions shown like any project's. It has **Read** where the others have
+  **Choose**, and says why: a map lays sessions over a project's code as git has it, so
+  there is none for these until their folder is a git project.
+
+Which repository a folder is in is read from the files git keeps there (`.git`, and a
+working tree's `gitdir` and `commondir`). No command is run to list the projects. A
+repository at the home folder or above it isn't taken: it would take in every folder under
+it.
+
+### Uploading sessions
+
+A session that isn't on this machine comes as its file. Under the list, the first step's
+page has **Sessions from another machine**: **Browse for files** opens the machine's own
+file window, and the page takes what is dropped anywhere on it. It takes Claude Code session
+files: the `.jsonl` logs, up to 20 at a time, each up to 200 MB. They are sent at once, and
+a line for each says what became of it. Nothing else is asked. When they all went to one
+project its page is next. Otherwise the lines stay, each with the way to its project.
+
+A log is sorted by where its own first lines say its session ran, by the rules a folder of
+the machine's own is sorted by:
+
+- A session one of this machine's projects has already is left where it is, and the line
+  says which project that is.
+- One that ran in a folder this machine has, or somewhere else in a folder named for a
+  project that is here, joins that project. Its map reads it from then on, and the list of
+  the project's sessions says it was uploaded. The map lays a session over the code by the
+  ends of the paths the session wrote to, so a session from another machine fits a checkout
+  on this one.
+- Any other is a project of its own, marked **Uploaded**, named for the folder its session
+  ran in. Its sessions can be read and given to a judge. It has no map until the pages know
+  where its code is. Its page asks, and each project on this machine with a checkout is a
+  button there: one press says it is that one. Or **the folder of its git repository on
+  this machine** is typed. From then on its sessions are that repository's. **Take it
+  out**, on the list of that project's sessions, undoes that.
+
+Every log is converted first, as every session brought in is
+([below](#what-holds-for-every-one-of-them)): one that isn't a Claude Code log, or holds a
+session of the study, is left out and nothing of it is kept. What is kept is the log as it
+came, in a projects folder of the pages' own (`uploads/` in the data folder), laid out as
+Claude Code's is: a folder named for where the session ran, a file named for the session.
+Uploaded again, a session is still one session, and the longer copy of its log is the one
+kept. Nothing is written into `~/.claude`, and nothing goes to a model until an analysis is
+asked for.
+
+### A project's page
+
+It has a strip under the bar with the project's name and its pages side by side:
+**Oversight map** and **Sessions**, and once there is a map, its **Review queue** and
+**Code reader** between them.
+
+- With no map yet, the page is the second step, and says so over its heading: one form,
+  the model (Haiku unless Sonnet is picked) and **Analyze**. One press makes the map
+  ([below](#the-oversight-map)), and the page shows how far it is: a bar that fills as the
+  questions about what the human said are answered (they are most of what is asked; before
+  the prototype has said how many there are, the bar only moves), a few words on what it is
+  doing (reading the code and the sessions, then how many questions are answered, then
+  putting the map together), and **Stop**. How many answers there are, what they cost at
+  list price and what the prototype printed are folded under **What it is doing**. When it
+  is made the page is the map. What keeps it from being made is said on the same page:
+  Claude Code not signed in, no code of the kinds the map reads, a map already being made.
+- One line under the button says where the sessions' text goes, and how Claude Code is
+  signed in. The rest is folded under **More options, and what it costs**:
+  **Also the judge's turn-by-turn calls**, a box left empty (ticked, the project's newest 20
+  sessions go to the judge that asks the same model once the map is made: the two aren't
+  asked at once); what a map reads and how it is paid for; and the way to see exactly what
+  it would read before anything is asked.
+- With a map, the page is the map as the prototype wrote it, in a frame that fills the page
+  under the strip. The strip says when it was analyzed and with which model, and whether the
+  project was worked in since. **Analyze again** is a button on the strip: under it are the
+  same form, **About this map** (what it read and cost) and **Open it on its own**.
+
+**Sessions** lists all of the project's sessions from all of its folders, newest first (the
+newest 300, for a project with more), each with when it was last written, the working tree
+and branch it ran in, and how the human's first words start. From there:
+
+- **Read** opens a session as the rater tool shows one.
+- Ticking sessions brings up a bar at the foot of the list: the model, and
+  **Get the judge's calls**, which sends them with one press to a judge reached through
+  Claude Code ([below](#a-judge-reached-through-claude-code)). Up to 20 at a time.
+  **See what it would send and cost first** leads to the page that says so, and sends
+  nothing.
+- A session a judge has read links to **Judge's calls**. The judge's own pages (a run, and
+  a session with the judge's labels under its messages) carry the project's strip, so the
+  map is one step from them.
+
+Reading a session, or giving it to a judge, first copies its log into the pages' own folder
+(`own-sessions/` in the data folder) and converts it there: it is then one of the
+[sessions brought in](#sessions-from-a-file-or-from-github). A session that has gone on
+since is copied again, as it is now.
+
+This is the local app's alone. A hosted app has no such folder and isn't given one. A page
+asks for a project by its key (its name and a mark of which repository it is) and for a log
+by its folder and file name, which must be a session's own log in one of that project's
+folders: no path is taken from the page, and a link out of the projects folder isn't
+followed. Beside the form that makes a map of any folder
+([below](#the-oversight-map)), the one path a page gives is the folder of an uploaded
+project's code, which is only ever read, and only by the map.
+
+### How they look
+
+The pages on your own machine have Readback Labs' look, as its website has it: its mark and
+name on a white bar, with nothing else on it, its paper grey, ink and one blue, a reading serif for the question a
+page asks and for the record of a session, and a sans for everything that is operated
+(`FRONT_STYLE`, in `judge_ui/pages.py`). Both name the website's faces first (Newsreader, IBM
+Plex Sans) and fall back to the system's: no font is fetched, so opening a page asks nothing
+of another machine. The map inside its frame keeps the prototype's own look. The pages an
+app hosts keep the look they had, with the dark bar that tells them from the rater tool.
+
+## Public datasets
+
+**Public datasets** is where sessions other people made public come from. It is linked from
+the foot of the first page (**For researchers**) and is at `/outside`. Each source says
+there what it needs.
+
+- **SWE-chat**: sessions of a newer SWE-chat release than the study's
+  ([New sessions](#new-sessions)), by project or drawn at random. Needs a Hugging Face
+  token: without one the page says so and offers no form.
+- **Sessions Entire.io saved in a public GitHub repo**
+  ([below](#sessions-from-a-file-or-from-github)). Needs nothing. `uv run judge-ui
+  --no-github` leaves it out.
+- **Docent datasets**: not built. Docent hosts collections of agent transcripts, some of
+  them public; what this project reads from Docent today is Transluce's published labels for
+  SWE-chat (`uv run export-transluce`), not sessions. Which collections to offer is still to
+  be decided.
+
+## Judge runs
+
+A run has a judge read sessions. From a project's page it is one press, on its list of
+sessions or along with its map ([above](#projects)). The study's own runs (the calibration
+sessions, through Docent, scored against the raters) start from a form, which has every
+choice a run has. Every run is listed at `/results`.
+
+A run asked for from a project's page is a page of that project: what the judge said comes
+first, and what the study reads a run for (how it went, the key to the labels, the cost of
+each reading) is folded away. It has no score: no rater labeled those sessions.
+
+### Starting a run
+
+**Start a run**, on the study's page, asks for the judge and prompt version, which sessions
+(calibration sessions, new sessions, or sessions you brought in: one kind in a run), where
+the episodes come from,
 which readings (all ten unless changed), and the Docent collection: a new one, or an earlier
 run's. No session is
 ticked to begin with: which ones a run reads, and pays for, is yours to say. The judge is any
@@ -71,17 +315,18 @@ from this machine, under the login it has here
 - **It can read a session kept on this machine.** That is the one kind of run that can
   ([below](#what-holds-for-every-one-of-them)). Opened from the list with such a session
   ticked, the form picks a judge reached through Claude Code and says so.
-- **Sending takes a tick**, each time: that the sessions may be sent to Anthropic under the
-  login Claude Code has here. The cost page says what that login's plan means for them: on a
-  Pro, Max or Ultra plan Anthropic may train on them when the account's privacy setting
-  allows it.
+- **Sending says where it goes.** From the form, and from the cost page, it takes a tick
+  each time: that the sessions may be sent to Anthropic under the login Claude Code has
+  here. A project's own page says the same in a line beside its button, and the press is
+  the yes. The cost page says what that login's plan means for them: on a Pro, Max or Ultra
+  plan Anthropic may train on them when the account's privacy setting allows it.
 - **Its labels are its own.** The request isn't the one Docent builds, so a Claude model
   reached this way is another candidate than the same model reached through Docent.
 
 Where the pages are hosted for others, these judges aren't offered: there is no one's own
 login there to ask under.
 
-## A run's page
+### A run's page
 
 While the run goes, the page shows each step and fills in as the readings come back. It has:
 
@@ -105,7 +350,7 @@ that stopped early goes on from where it was and nothing is paid twice.
 Closing the page doesn't stop a run. Stopping the program (Ctrl-C) does: what was read is
 kept, and the run shows as interrupted.
 
-### A run that didn't read everything
+#### A run that didn't read everything
 
 A run reaches its end even when some of its readings don't come back. A call can fail. And
 on the judge's own episodes a reading builds on another's answer: M1, M6 and the M3 detector
@@ -130,7 +375,7 @@ the readings it lacks. A label that is missing wasn't read: that isn't a No.
 The cost on the page counts the calls that were answered. A provider may charge for a call
 that failed too: its own billing page has that.
 
-### What the judge said
+#### What the judge said
 
 A label means little without what it is a label of, so the page shows the two together. It
 starts with **What the labels mean**: each label's name, what it is a label of (a delivery, an
@@ -179,19 +424,37 @@ a PR or a chat, and don't share a screenshot of it.
 ## New sessions
 
 The calibration sessions are five sessions of the study's release, there to try the judge
-against the raters. The **Add sessions** page is where the judge is given anything else to
-read. First, new sessions: sessions of a newer SWE-chat release that the study's release
-doesn't hold. The release is SWE-chat v2 (October 2026) unless the page is started with
-another (`--new-release COMMIT`).
+against the raters. **Public datasets** has new sessions: sessions of a newer SWE-chat release
+that the study's release doesn't hold. The release is SWE-chat v2 (October 2026) unless the
+page is started with another (`--new-release COMMIT`).
 
-The page keeps a list of them and adds to it in two ways:
+The page keeps a list of them and adds to it in three ways:
 
+- **Browse it by project**: the release says which public GitHub repository each session
+  is of. The list has every repository with a session to take, with how many of its
+  sessions SWE-chat labels Claude Code (the kind these pages convert: the label is noisy,
+  and what is converted is what a log itself turns out to be), the one with the most of
+  those first, and a box that narrows it by name. A project's page lists all of its sessions
+  (the newest 300, for a project with more) by the day each started, with SWE-chat's label
+  for the agent and how many prompts it has. **Read** opens one, and **Judge the ticked
+  sessions** takes up to 20 at a time to the page that says what a run would send and
+  cost: on a machine with no Docent key, a run by the judge reached through Claude Code,
+  and otherwise the form where the judge is picked. Either one downloads and converts the
+  session first, which puts it on the list.
 - **Draw at random**: up to 20 at a time, from the release's sessions that are outside the
   study's release. The seed of each draw is kept with the list, so a draw can be made again.
 - **By ID**: a session ID of the release, or the ID of an Entire.io checkpoint (12
   characters, or a 26-character ULID), which adds each session of that checkpoint.
 
-Either way the session is downloaded with the `HF_TOKEN` in your `.env` and converted, and it
+A project's page shows the repository's name, as the dataset gives it, and nothing else of
+the dataset's: no user and no session ID. Its address goes by the project's number among
+the release's projects, and a form names a session by its place among that project's
+sessions, so no name and no ID is in an address or a form. The study's rule holds for what
+is seen there: no repository, user or session is named in an issue, a pull request or a
+paper. A project's sessions that are the study's aren't listed: the page says how many
+there are.
+
+Each way the session is downloaded with the `HF_TOKEN` in your `.env` and converted, and it
 is left out when:
 
 - it is in the study's release, or the rating queue lists it: a rater may be asked to label
@@ -222,55 +485,50 @@ judge has read it.
 
 ## Sessions from a file or from GitHub
 
-The same page has a second list, for sessions that are in no SWE-chat release:
+Sessions that are in no SWE-chat release get on a list of their own, **Sessions brought
+in**, in three ways:
 
-- **Find a session on this machine**: type a project's name, and the page lists the Claude
-  Code sessions of the projects that go by it, newest first, each with when it was last
-  written, its size and how the human's first words start. Tick the ones to bring in. With
-  nothing typed it shows the projects worked in latest. Claude Code writes one `.jsonl` file
-  a session under `~/.claude/projects/`, in a hidden folder named for the project's path:
-  this is that folder, read for you. Looking reads names, dates and a log's first lines.
-  Nothing is copied, converted or sent until a session is brought in.
-- **Or choose a file yourself**: the same log, picked in the file window. Up to 20 files at a
-  time, each up to 200 MB.
-- **Pull from a public GitHub repo**, when the page is started with `uv run judge-ui
-  --github`: the sessions [Entire.io](https://entire.io) saved in the repo, for a repo that
-  uses it. **Look at the repo** reads none of them: it lists the repo's refs with git and asks
-  GitHub once for the repo's license. Then **Pull and convert** fetches the latest few
-  checkpoints, or the ones you name by ID, at most 20 at a time.
+- from [a project's page](#projects): reading a session there, or giving it to a judge,
+  brings it in;
+- a file from another machine, on the first step's page ([above](#uploading-sessions)):
+  each log is brought in as it is uploaded, and goes to its project;
+- **Public datasets**: the sessions [Entire.io](https://entire.io) saved in a public GitHub
+  repo, for a repo that uses it. **Look at the repo** reads none of them: it lists the
+  repo's refs with git and asks GitHub once for the repo's license. Then **Pull and
+  convert** fetches the latest few checkpoints, or the ones you name by ID, at most 20 at a
+  time.
 
-Pulling from GitHub is off unless the page is started with `--github`. A repo's sessions are
-other people's work, and whose sessions we may collect, and how, is the PI's open decision
-(#31). The switch is there so that using it is a choice someone made, for a repo they have a
-reason to read: their own, or one whose owner agreed.
+A repo's sessions are other people's work, and whose sessions the study may collect, and
+how, is the PI's open decision (#31). What is pulled here is not study data: it is what one
+named repo published, for whoever has a reason to read it. `--no-github` leaves the source
+out.
 
 A page names one by its number on the list: Uploaded session 3, GitHub session 4. The list
-shows where each is from (the file's name, or the repo and the checkpoint), which no other page
-does.
+(`/sessions`, linked from Public datasets and from a session that is no project's) shows
+where each is from (the project and the file's name, or the repo and the checkpoint), which
+no other page does. It has one button for the ticked ones, **Give the ticked ones to a
+judge**. Removing them, converting them again, and what only a judge reached through Docent
+needs are folded under it.
 
-The page opens with the ways to add a session, each a link to its part, and says how many
-sessions are on each list. Bringing one in comes first on the page: the search, then the file,
-then the repo. The list of the ones brought in follows, and the newer release's sessions come
-last. **Start a run** has **Add a session** where its sessions are picked. And once sessions
-are brought in as ones that may be sent, **Start a run on these** opens the form with them
-ticked. One kept on this machine has no such button: no run can read it until it is marked on
-the list.
-
-Finding sessions on this machine is the local app's alone (`judge_ui/local.py`). A hosted app
-has no such folder and isn't given one. The page asks for a log by its project folder and file
-name, which must be a session's own log inside the projects folder: no path is taken from the
-page, and a link out of the folder isn't followed.
+Where the pages are hosted for the study they are the study's pages, the runs first, and
+one page, **Add sessions**, has all of this: a search that finds a session on the machine by
+its project's name, the file, the repo, the list, and the newer release's sessions.
 
 ### What holds for every one of them
 
-**It stays on this machine until you say it may be sent.** A run goes through Docent, which
-keeps a copy of each session it reads, and on to the model's provider. For a judge reached
-through OpenRouter that is OpenRouter and whichever provider it picks for each call: a run's
-page names them under **Cost by reading**, and they can differ from call to call. So a
-session brought in is listed as kept on this machine, and no run can read it, until you tick
-it and choose **They may be sent**, which takes ticking that the sessions are yours to send,
-or public under a license that allows it. **Keep them on this machine** takes that back for
-runs to come.
+**It stays on this machine until a judge is asked to read it.** A judge reached through
+Claude Code reads it as it is: it asks Anthropic from this machine, under the login Claude
+Code has here, and the cost page asks before it does. That is the judge a project's page
+picks.
+
+A run by any other judge goes through Docent, which keeps a copy of each session it reads,
+and on to the model's provider. For a judge reached through OpenRouter that is OpenRouter
+and whichever provider it picks for each call: a run's page names them under **Cost by
+reading**, and they can differ from call to call. So for such a run a session brought in is
+kept on this machine, and can't be read, until you tick it on the list and choose **They may
+be sent** (under **For a judge reached through Docent**), which takes ticking that the
+sessions are yours to send, or public under a license that allows it. **Keep them on this
+machine** takes that back for runs to come.
 
 - The PI's rule for people's own sessions is that raw and converted sessions are never
   uploaded to Docent (#134). Leave those unmarked. They can still be read on the page, and a
@@ -288,9 +546,17 @@ the judge's labels on it here. A log carries the agent's own ID for its session,
 SWE-chat's session IDs are made of, with or without a day in front; a repo's checkpoint also
 gives the hash of the session's content, which is compared with the study's. Every ID in the
 log is checked: one that was resumed carries a few, and a log with more than 64 is left out,
-as it isn't one session's. The check needs the study's table of sessions, read with the
-`HF_TOKEN` in your `.env` the first time: without it nothing is brought in. If the rating
-queue comes to list a session later, it is treated as a queue session from then on.
+as it isn't one session's. If the rating queue comes to list a session later, it is treated
+as a queue session from then on.
+
+The release is checked against where this machine has it: its table of sessions, which the
+converter downloads. **A log of your own asks Hugging Face for nothing.** On a machine that
+never downloaded the study's release there is the rating queue to go by, which is in the
+checkout, and no rater's work to keep apart. What a public repo holds may be a session of
+the release itself, so for a pull the table is fetched first when there is a token to fetch
+it with; without one, or with Hugging Face out of reach, the pull is checked against the
+queue and goes on. (Before, nothing at all was brought in without the token: a project's own
+session couldn't be opened on a machine outside the study.)
 
 **Nothing is redacted, and none of it is study data.** What the file or the repo holds is what
 is kept, and what is sent if you allow it: a log holds whatever passed through the session,
@@ -304,6 +570,10 @@ Also left out: a file that isn't a Claude Code log (another agent's log, or anyt
 session outside the study population, and a log Entire split over several files, which would
 be read short. A subagent's transcript that Entire keeps in a file of its own isn't read
 either: the converter reads the main log.
+
+A session converted by an older converter can't be read by a run, and the list says so
+beside it. **Convert the listed sessions again**, which shows when one needs it, converts each
+from its log as it was brought in, with the current converter.
 
 **Remove from this machine** deletes a session's log and its conversion for good. A run already
 made keeps its labels, and Docent keeps what it was sent.
@@ -344,6 +614,115 @@ These sessions are kept apart from everything else, under `own-sessions/` in the
 each log as it came (`logs/`), its conversion, and the list (`own-sessions.json`). A run's
 `run.json` gives `own-sessions` as their release.
 
+## The oversight map
+
+The **Oversight map** page makes and shows the PI's prototype of that name
+([explore/README.md](../explore/README.md)): how much of a project's code somebody looked at,
+from that person's own sessions with a coding agent. The prototype lays the sessions over one
+snapshot of the code, asks a judge what each thing the human said did about each part an agent
+wrote, and writes three pages: a scorecard by feature area, a review queue of what nobody
+looked at, and the code with every line marked. Its judge isn't calibrated, and its labels are
+its own ([oversight-map-codebook.md](oversight-map-codebook.md)): they are not the study's
+measures, and no run's labels go into it.
+
+By hand that is a command with the checkout and an output folder, then a web server for the
+folder. The pages do both, with the prototype's own file as it is.
+
+**From a project's page it is one press** ([above](#projects)): **Analyze**, with the model
+picked. The code is read from a folder of the project on this machine, the snapshot is the
+main branch as the remote has it (`origin/main`), or failing that as the checkout does, and
+the sessions read are the project's own: the logs of its folders and no others. The
+prototype takes one pattern for its sessions, and a project's folders have no name in
+common, so the pages link them into the map's own folder (`sessions/`) and give it the
+pattern that takes those in. The page then shows how many answers have come back and what
+Claude Code says they cost, with **Stop**, and becomes the map when it is made.
+
+**The careful way is still there**, for whoever wants to see first, and for a folder that
+isn't one of the projects listed:
+
+1. **Fill in the form** (`/maps`, linked from `/results`: **Make a map of any folder**). It
+   takes any folder: a git checkout on this machine, which is only read. The name is the
+   repository's unless you type one, and the sessions read are the ones Claude Code ran in a
+   folder whose name holds it, in either case (`~/.claude/projects`): the prototype's own
+   rule. The snapshot is `origin/main` unless you give another branch, tag or commit. The
+   judge is Haiku unless you pick Sonnet.
+2. **Check what it would read.** A project's page leads here too (**See exactly what it
+   would read**), with that project's folders. The page says what it found: how Claude Code
+   is signed in, the snapshot's commit and how many code files it has, the sessions and the
+   folders they are in, and whether the project's pull requests and Codex threads are read
+   too. No model is asked by this, and nothing is sent. What keeps a map from being made is
+   said here: no such folder, not a checkout, no such snapshot, no sessions, or Claude Code
+   not signed in.
+3. **Make the map.** Tick that the sessions are yours to send, and start it.
+
+What holds for a map made here:
+
+- **Where the sessions go.** Their text goes to Anthropic, through Claude Code, under the
+  login Claude Code has on this machine: what Anthropic keeps of it follows that login, as
+  for [a judge reached through Claude Code](#a-judge-reached-through-claude-code). Nothing
+  goes to Docent, and nothing is uploaded anywhere else. The prototype is started with what
+  such a judge is started with: none of this page's keys, no key that would be billed in
+  place of the login, and none of the account's connectors or memory.
+- **What it costs.** On a Claude plan it draws on the plan's usage. The prototype's notes
+  give about $6 at list price on Haiku for 11 sessions with about 660 human turns. A map
+  stops by itself when Claude Code's figure for its calls passes the pages' limit
+  (`--max-usd`, $50 unless given). A call counts when it was billed, whether or not an
+  answer could be read from its reply: the prototype keeps the reply of a call it couldn't
+  read, says the call failed and goes on, and the pages take Claude Code's figure from that
+  reply. A map's page says how much of its cost was for such replies.
+- **Nothing is asked twice, and an answer is used only for what it was made from.** The
+  prototype keeps each answer in the map's folder. Stopping loses none of them, and making
+  the map again asks only what has no answer: a map that was stopped goes on from where it
+  stopped, and a call that failed is made again. An answer cut off while it was being
+  written is set aside and asked again: by itself the prototype would fail on that file
+  each time. Another judge's map is another folder.
+
+  What a turn did, and the grouping into areas, are made from the answers about the code (a
+  file's parts, a session's claims). The prototype goes on when one of those calls fails,
+  and keeps what it then makes without it. So where such a call failed the last time, what
+  was made without its answer is set aside too, and asked again with it: used as it was,
+  the parts the call now names would stay marked as looked at by nobody.
+
+  The prototype goes by an answer's file name alone. After a session has gone on, a name
+  can stand for another file's parts, and the grouping into areas for other parts. So the
+  map's record keeps a fingerprint of what its answers were made from: the session logs,
+  the Codex threads where they are read, the snapshot's commit, and the prototype's own
+  files with its codebook. When any of it is no longer what it was, the answers are set
+  aside (`.earlier` is added to their names) and everything is asked again. The page that
+  says what a map would read says which it will be, for whoever looks there first. The same
+  holds for a map from before the pages kept this, and for one the prototype's own command
+  wrote: nothing says what their answers were made from.
+- **It stops with the pages.** The prototype runs as a program of its own. Stop, the limit
+  and the end of the pages each stop it together with every call it has going: a map is
+  never left asking a model with nobody there. A call that doesn't stop when asked is killed
+  five seconds later. While a map is being made no other is started, and no judge is asked
+  through Claude Code.
+- **Where it is kept.** Under `oversight-maps/` in the data folder, a folder a map, named
+  for the project and the judge, with a mark of which project it is: two projects of one
+  name don't share a folder, and one project has the same folder from every clone of it. It
+  holds the sessions' text and the judge's answers, so it stays out of git and on this
+  machine: only the headline numbers are safe to pass on. A map the prototype's own command
+  wrote into that folder (`--out`) is listed too.
+- **Its pages are boxed in.** They are the prototype's own, with scripts of their own, and
+  they show the sessions' text. Their address holds a key made anew each time the pages
+  start, so a page of another site can't load them. Each runs as a site of its own
+  (`sandbox`), which can reach nothing of these pages, load nothing but the map's own files
+  and send nothing anywhere. That is also why the strip above a map's page stops marking
+  where you are once a link inside it is followed.
+
+This is for the app on your own machine: `create_app(..., maps=False)` leaves it out, and a
+hosted app isn't given it. It needs the prototype in the checkout (`explore/`) and Claude Code
+signed in. Two layers of the map need more, and are left out without it: the project's pull
+requests (how long each was open, and whether an AI reviewed it) need the `gh` command,
+signed in, and a GitHub remote; Codex threads need `zstd`. By hand the prototype doesn't run
+without `gh`: the page gives it one that says no.
+
+A project's uploaded sessions are read like its own ([above](#uploading-sessions)): the map
+links their folder from where the pages keep it. Not built: a map from the sessions pulled
+from a public GitHub repo, which would need that repo's code on this machine as well; and a
+map to show other people, made from SWE-chat sessions with their details scrambled. Whose
+sessions either may be made from is the PI's to decide (#31, #134).
+
 ## Who sees the judge's labels
 
 A rater who hasn't finished labeling a session mustn't see the judge's labels on it, as they
@@ -380,7 +759,11 @@ signed in and what they have finished.
 `add_judge_routes(app, place, prefix=...)` puts these pages in another app. The app passes a
 place of its own (`judge_ui/place.py`), which says who is at a page and which sessions'
 labels they may see, where the runs are kept, how a run is started, and what one may cost.
-`Place` itself is your own machine, as above. A place's `pool` is its list of new sessions
+`Place` itself is your own machine, as above. Its `front` says whether the pages open on the
+three steps (`judge_ui/front.py`), with a page for each project, for public datasets and for
+the study; `create_app` turns it on. Left off, as a place of another app's
+has it unless it says otherwise, they are the study's pages: the runs first, **Start a run**,
+and **Add sessions**. A place's `pool` is its list of new sessions
 (`judge_ui/pool.py`), or `None` where there are none. Its `own` is its list of sessions
 brought in (`judge_ui/own.py`) and its `github` where repos are asked (`judge_ui/github.py`):
 both `None` unless the app gives them, since a hosted app would first have to say whose each
