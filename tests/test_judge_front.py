@@ -213,7 +213,11 @@ def _rows(page: str) -> list[str]:
 # "for good" for permanently, put things in the passive ("until a model is asked", "given to
 # a judge"), and had three sets of names for the map's three levels ("looked at by you",
 # "inspected by you", "nobody"). The levels are checked by you, checked by AI only, unchecked.
+# The first step chooses a project: it uploads nothing. And the map is of oversight, which
+# "review" on its own isn't a word for (GLOSSARY.md), so no page of it is a "review queue".
 NOT_SAID = (
+    "upload your sessions",
+    "review queue",
     "these pages",
     "this machine",
     "ticked",
@@ -268,6 +272,17 @@ def test_the_main_flow_keeps_to_plain_wording(newcomer, machine, claude):
         for phrase in ("inspected by", "another ai only", "nobody looked", "session-written"):
             assert phrase not in text, (name, phrase)
         assert "judge run" not in text and "these pages" not in text, name
+        assert "review queue" not in text, name
+    # The map's second page is oversight by feature: every area with its levels, then its parts.
+    by_feature = (templates / "queue.html").read_text()
+    assert "<title>Oversight by feature</title>" in by_feature
+    assert '<h1>Oversight by feature<span class="snap">' in by_feature
+    assert "Which feature areas have you checked?" in by_feature
+    assert (
+        '<a href="queue.html">Oversight by feature</a>'
+        in (templates / "scorecard.html").read_text()
+    )
+    assert '<a href="queue.html">By feature</a>' in (templates / "reader.html").read_text()
 
 
 def test_the_first_page_says_the_three_steps_and_has_one_way_in(newcomer, machine, claude):
@@ -284,17 +299,17 @@ def test_the_first_page_says_the_three_steps_and_has_one_way_in(newcomer, machin
     assert "which only another AI checked, and which no one checked.</p>" in page
     told = page.split("<ol class='steps told'>")[1].split("</ol>")[0]
     assert re.findall(r"<li><b>([^<]+)</b>", told) == [
-        "Upload your sessions",
+        "Choose a project",
         "Click Analyze",
         "Read your oversight map",
     ]
     assert "A session is one Claude Code conversation saved on your computer." in told
+    assert "The next page lists them by project." in told
     assert "<span class='lv nobody'>unchecked</span>" in told
     # One button starts on the first step, and one shows what comes out of the last. Nothing
     # else is to be pressed, and nothing is asked for here: no file, no name, no key.
-    assert (
-        '<a class="go big" href="/upload">' in page and "<span>Upload sessions</span></a>" in page
-    )
+    assert '<a class="go big" href="/upload">Choose a project</a>' in page
+    assert "Upload sessions" not in page and "Upload your sessions" not in page
     assert '<a class="plain big" href="/demo">See a sample map first</a>' in page
     assert page.count("<button") == 0 and "<input" not in page and "<form" not in page
     assert (
@@ -354,9 +369,9 @@ def test_the_first_step_shows_the_machines_sessions_a_project_at_a_time(
     page = _text(client.get("/upload"))
 
     # Which step this is, and what to do at it.
-    assert "<title>Upload sessions: Comprehension analysis</title>" in page
+    assert "<title>Choose a project: Comprehension analysis</title>" in page
     assert (
-        "<ol class=steps><li aria-current=step><b>Upload sessions</b></li>"
+        "<ol class=steps><li aria-current=step><b>Choose a project</b></li>"
         "<li><b>Analyze</b></li><li><b>Read the map</b></li></ol>" in page
     )
     assert "<h1>Which project do you want to check?</h1>" in page
@@ -500,13 +515,13 @@ def test_a_projects_page_is_the_one_form_that_makes_its_map(newcomer, machine, c
     assert "<title>seedbank: Oversight map</title>" in page
     # The second step, and what it does.
     assert (
-        "<ol class=steps><li class=done><b>Upload sessions</b></li>"
+        "<ol class=steps><li class=done><b>Choose a project</b></li>"
         "<li aria-current=step><b>Analyze</b></li><li><b>Read the map</b></li></ol>" in page
     )
     assert "<h1>Analyze seedbank</h1>" in page
     assert "The analysis reads this project's code and its 3 sessions, then labels" in page
     # Its pages side by side, the map first: the list of its sessions is the other. The
-    # review queue and the code reader are a map's own pages, and it has no map yet.
+    # page by feature and the code reader are a map's own pages, and it has no map yet.
     assert _tabs(page) == ["Oversight map", "Sessions 3"]
     assert f'<a href="{address}" aria-current=page>Oversight map</a>' in page
     assert f'<a href="{address}/sessions">Sessions <span class=count>3</span></a>' in page
@@ -1375,7 +1390,7 @@ def test_the_demo_opens_on_a_map_already_made_with_nothing_set_up(newcomer, tmp_
     # the scorecard itself, as the prototype wrote it, in a frame that is boxed in.
     assert "<title>tidebot: Oversight map</title>" in page
     assert "<b>tidebot</b><span class=tag>Sample project</span>" in page
-    assert _tabs(page) == ["Oversight map", "Review queue", "Code reader", "Sessions 2"]
+    assert _tabs(page) == ["Oversight map", "By feature", "Code reader", "Sessions 2"]
     assert f'<iframe class=map sandbox="allow-scripts" src="{files}/scorecard.html"' in page
     assert _bar(page) == [] and '<a class=up href="/">Projects</a>' in page
     # Its strip says whose answers the map holds, and the whole of it for whoever points.
@@ -1390,6 +1405,11 @@ def test_the_demo_opens_on_a_map_already_made_with_nothing_set_up(newcomer, tmp_
     for tab in ("queue", "reader"):
         other = _text(client.get(f"/demo/{tab}"))
         assert f'src="{files}/{tab}.html"' in other and f'href="/demo/{tab}" aria-current' in other
+    # The strip's name for the second is short. The page's own title has the whole of it.
+    by_feature = _text(client.get("/demo/queue"))
+    assert '<a href="/demo/queue" aria-current=page>By feature</a>' in by_feature
+    assert "<title>tidebot: Oversight by feature</title>" in by_feature
+    assert 'title="tidebot: Oversight by feature"></iframe>' in by_feature
     assert client.get(f"{files}/data.js").content == (DATA / MAP).read_bytes()
     assert (
         client.get(f"{files}/scorecard.html").content
@@ -1634,7 +1654,7 @@ def test_a_projects_map_is_made_with_one_press_from_its_page(newcomer, tmp_path,
     assert f'<iframe class=map sandbox="allow-scripts" src="{files}/scorecard.html"' in page
     assert '<span class=made title="Read 3 sessions on ' in page
     assert re.search(r">Analyzed \w+ \d+ with Haiku</span>", page)
-    assert _tabs(page) == ["Oversight map", "Review queue", "Code reader", "Sessions 3"]
+    assert _tabs(page) == ["Oversight map", "By feature", "Code reader", "Sessions 3"]
     # What else there is to do with it is folded under one button on the strip.
     again = page.split("<details class=again><summary>Analyze again</summary>")[1]
     assert f'<form class=analyze method=post action="{address}/analyze">' in again

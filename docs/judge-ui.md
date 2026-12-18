@@ -14,7 +14,7 @@ They are three steps, and the first page says so to someone who has never seen t
 question (how much agent-written code have you checked?), what each step is, and one
 large button that starts on the first.
 
-1. **Upload sessions.** The button opens a page that lists the sessions Claude Code has
+1. **Choose a project.** The button opens a page that lists the sessions Claude Code has
    saved on this machine, a project at a time, each with how its newest sessions start.
    **Choose** takes a project ([below](#projects)). A session file from another machine is
    brought in on the same page ([below](#uploading-sessions)).
@@ -112,7 +112,7 @@ levels). Where the prototype or the sample changes, the map that ships is made a
 
 ## Projects
 
-**Upload sessions** leads to the first step's page (`/upload`), which asks which project to
+**Choose a project** leads to the first step's page (`/upload`), which asks which project to
 check and lists the projects with Claude Code sessions on this machine, the one worked in
 latest first. A project is shown as its files would be in a folder window, without one
 being opened: its name, how many sessions it has, and its newest three, each with when it
@@ -186,8 +186,8 @@ asked for.
 ### A project's page
 
 It has a strip under the bar with the project's name and its pages side by side:
-**Oversight map** and **Sessions**, and once there is a map, its **Review queue** and
-**Code reader** between them.
+**Oversight map** and **Sessions**, and once there is a map, **By feature** (the page
+called Oversight by feature) and **Code reader** between them.
 
 - With no map yet, the page is the second step, and says so over its heading: one form,
   the model (Haiku unless Sonnet is picked) and **Analyze**. One press makes the map
@@ -263,6 +263,12 @@ few rules, from issue #173:
   ([oversight-map-codebook.md](oversight-map-codebook.md)) still has its own names for the
   levels (#167, #170).
 - An error says what happened and what to do next.
+- The first step is **Choose a project**. The sessions on this computer aren't uploaded
+  anywhere, so "upload" is kept for a file brought from another computer.
+- The map is of oversight, and "review" on its own isn't a word for that
+  ([GLOSSARY.md](../GLOSSARY.md)). Its second page is **Oversight by feature** (**By
+  feature** on a project's strip): every feature area with its levels, and under each the
+  parts at the level chosen. It was the review queue, one list of parts in order of size.
 
 `NOT_SAID`, in `tests/test_judge_front.py`, lists phrases the flow doesn't use, and a test
 reads its pages for them. The researcher pages (Public datasets, the study's page, the run
@@ -642,10 +648,11 @@ The **Oversight map** page makes and shows the PI's prototype of that name
 ([explore/README.md](../explore/README.md)): how much of a project's code somebody looked at,
 from that person's own sessions with a coding agent. The prototype lays the sessions over one
 snapshot of the code, asks a judge what each thing the human said did about each part an agent
-wrote, and writes three pages: a scorecard by feature area, a review queue of what nobody
-looked at, and the code with every line marked. Its judge isn't calibrated, and its labels are
-its own ([oversight-map-codebook.md](oversight-map-codebook.md)): they are not the study's
-measures, and no run's labels go into it.
+wrote, and writes three pages: a scorecard by feature area, oversight by feature (each
+area's level, and under it the parts nobody checked), and the code with every line marked.
+Its judge isn't calibrated, and its labels are its own
+([oversight-map-codebook.md](oversight-map-codebook.md)): they are not the study's measures,
+and no run's labels go into it.
 
 By hand that is a command with the checkout and an output folder, then a web server for the
 folder. The pages do both, with the prototype's own file as it is.
