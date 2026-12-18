@@ -58,7 +58,7 @@ MOST_LOGS = 12  # sessions shown of each
 RECENT_LOGS = 4  # of each, when nothing is typed: the latest projects, at a glance
 MOST_LISTED = 300  # sessions listed on a project's own page: the newest
 SCRATCH = "scratch"  # what the sessions that ran in no git repository are listed under
-SCRATCH_NAME = "Not in a git project"  # and what a page calls them
+SCRATCH_NAME = "Not in a git repository"  # and what a page calls them
 KEY = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")  # a project, in a page's address
 JOINS = "-_. "  # what joins a project's name to the rest of a folder's, as in app-fix
 SHORTEST_NAME = 3  # a shorter name isn't looked for in a path that is gone
@@ -649,7 +649,7 @@ class LocalLogs:
                 if tree:
                     label = f"working tree {tree}"
                 elif label is None:  # by its name alone
-                    label = f"{self._short(ran)}, which is gone"
+                    label = f"{self._short(ran)} (folder no longer exists)"
                 members[same].append(Member(name, ran, label, count, written))
             elif up:  # of a project whose code isn't here: one of its own, until it is
                 loose.append(Member(name, ran, "", count, written, True))
@@ -730,16 +730,16 @@ class LocalLogs:
         up or out of it is followed. Nothing of the log is read."""
         folder, _, file = str(key).partition("/")
         if not FOLDER_NAME.match(folder) or not LOG_NAME.match(file):
-            raise LocalError("that isn't one of the logs listed")
+            raise LocalError("that session isn't in the list")
         path = self._at(folder) / file
         try:
             inside = path.resolve().is_relative_to(self._at(folder).parent.resolve())
             if not inside or not path.is_file():
-                raise LocalError("that log isn't there any more")
+                raise LocalError("that session's file no longer exists")
             if path.stat().st_size > MOST_BYTES:
                 raise LocalError(TOO_LARGE)
         except OSError as error:
-            raise LocalError("that log couldn't be read") from error
+            raise LocalError("that session's file couldn't be read") from error
         return path
 
     def read(self, key: str) -> tuple[str, bytes]:
@@ -748,7 +748,7 @@ class LocalLogs:
         try:
             return path.name, path.read_bytes()
         except OSError as error:
-            raise LocalError("that log couldn't be read") from error
+            raise LocalError("that session's file couldn't be read") from error
 
     # Logs uploaded to the pages
 
@@ -758,7 +758,7 @@ class LocalLogs:
         session ran, as Claude Code names one. `name` is what the file was called. Nothing
         is written."""
         if self.uploads is None:
-            raise LocalError("uploaded logs aren't kept here")
+            raise LocalError("uploads aren't available here")
         file = self._file_name(name, data, hashlib.sha256(data).hexdigest())
         for folder in self._folders():
             if (folder / file).is_file():
@@ -787,7 +787,7 @@ class LocalLogs:
                     os.utime(scratch, (written, written))
                 scratch.replace(path)
         except OSError as error:
-            raise LocalError("the uploaded log couldn't be kept") from error
+            raise LocalError("the uploaded file couldn't be saved") from error
         finally:
             with contextlib.suppress(OSError):
                 scratch.unlink()
@@ -827,7 +827,7 @@ class LocalLogs:
         machine that is in a git repository. From then on their sessions are that project's.
         With no `where`, that is taken back."""
         if self.uploads is None:
-            raise LocalError("uploaded logs aren't kept here")
+            raise LocalError("uploads aren't available here")
         at = ""
         if where.strip():
             typed = where.strip()
@@ -835,16 +835,16 @@ class LocalLogs:
                 typed = str(self.home) + typed[1:]
             path = Path(typed)
             if not path.is_absolute():
-                raise LocalError("give the folder's full path, from / or from ~")
+                raise LocalError("enter the folder's full path, starting with / or ~")
             if not path.is_dir():
-                raise LocalError(f"{self._short(str(path))} isn't a folder on this machine")
+                raise LocalError(f"{self._short(str(path))} isn't a folder on this computer")
             if checkout_of(path, self.home) is None:
                 raise LocalError(f"{self._short(str(path))} isn't in a git repository")
             at = str(path)
         said = self._placed()
         for folder in folders:
             if not (folder.startswith(UPLOADED) and FOLDER_NAME.match(folder)):
-                raise LocalError("that isn't a folder of uploaded sessions")
+                raise LocalError("that isn't an uploaded project")
             if at:
                 said[folder] = at
             else:
@@ -852,17 +852,17 @@ class LocalLogs:
         try:
             self._write_placed(said)
         except OSError as error:
-            raise LocalError("where the code is couldn't be kept") from error
+            raise LocalError("the code location couldn't be saved") from error
 
     def forget(self, folders: Sequence[str]) -> int:
         """Remove folders of uploaded sessions from the uploads: every log in them, and what
         was said of where their code is. The files they were uploaded from are somewhere
         else, and aren't touched. Returns how many sessions that was."""
         if self.uploads is None:
-            raise LocalError("uploaded logs aren't kept here")
+            raise LocalError("uploads aren't available here")
         for folder in folders:
             if not (folder.startswith(UPLOADED) and FOLDER_NAME.match(folder)):
-                raise LocalError("that isn't a folder of uploaded sessions")
+                raise LocalError("that isn't an uploaded project")
         gone = 0
         try:
             for folder in folders:

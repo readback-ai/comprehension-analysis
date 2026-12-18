@@ -1256,7 +1256,10 @@ def test_a_session_is_found_by_its_project_and_brought_in_from_the_page(settings
     # ticked with it either.
     for key in ("../x.jsonl", "-home-code-tidebot/notes.txt"):
         refused = client.post("/sessions/find", data={"token": TOKEN, "log": [key]})
-        assert refused.status_code == 409 and "isn't one of the logs listed" in _text(refused)
+        assert (
+            refused.status_code == 409
+            and "that session isn't in the list" in _text(refused).lower()
+        )
     (bot,) = re.findall(r'name=log value="([^"]+)"', _text(client.get("/sessions/find?q=tidebot")))
     refused = client.post("/sessions/find", data={"token": TOKEN, "log": [bot, "../x.jsonl"]})
     assert refused.status_code == 409 and len(own.entries()) == 2

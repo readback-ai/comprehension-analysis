@@ -124,13 +124,13 @@ PLAN = ("claude.ai", "oauth_token")  # the ways that draw on a plan's usage
 # The Claude desktop app has Claude Code in it and doesn't put the command in a terminal:
 # someone who has only used it there has sessions on the machine and no `claude`.
 NOT_HERE = (
-    "Claude Code isn't on this machine: there is no claude command. The Claude desktop app"
-    " doesn't add it. Install Claude Code for the terminal (code.claude.com/docs/en/setup),"
-    " run claude in a new Terminal window and sign in, then come back."
+    "The claude command wasn't found on this computer. The Claude desktop app doesn't include"
+    " it. Install Claude Code for the terminal (code.claude.com/docs/en/setup), run claude in"
+    " a new terminal window to sign in, then reload this page."
 )
 NOT_SIGNED_IN = (
-    "Claude Code isn't signed in on this machine. Run claude in a Terminal and sign in, then"
-    " come back."
+    "Claude Code isn't signed in on this computer. Run claude in a terminal to sign in, then"
+    " reload this page."
 )
 
 
@@ -204,7 +204,7 @@ def login(
         status = json.loads(_run([command, "auth", "status"], env, 20).stdout or "{}")
     except (OSError, subprocess.TimeoutExpired, ValueError) as error:
         why = _brief(getattr(error, "strerror", None) or type(error).__name__)
-        return Login(problem=f"Claude Code didn't say whether it is signed in: {why}.")
+        return Login(problem=f"Couldn't check whether Claude Code is signed in ({why}).")
     method = str(status.get("authMethod") or "none") if isinstance(status, dict) else "none"
     if not isinstance(status, dict) or not status.get("loggedIn") or method == "none":
         return Login(version, "none", NOT_SIGNED_IN)

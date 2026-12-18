@@ -69,7 +69,7 @@
   <header>
     <nav class="pages"><a href="scorecard.html">Scorecard</a><a href="reader.html">Reader</a></nav>
     <h1><span id="pname"></span><span class="snap" id="psnap"></span></h1>
-    <p>Review queue: the parts of the session-written code that got the least human attention, largest first.</p>
+    <p>The review queue lists agent-written code with the least human review, largest first.</p>
   </header>
   <div class="controls" id="controls"></div>
   <div class="cols">
@@ -82,12 +82,12 @@
 <script>
 'use strict';
 const QUEUES = {
-  nobody: {label: 'Nobody looked', level: 0, name: LEVELS[0], n: p => p.lv[0],
-    about: 'Lines that neither you nor another AI inspected.'},
-  ai: {label: 'Another AI only', level: 1, name: LEVELS[1], n: p => p.lv[1],
-    about: 'Lines another AI reviewed and you did not.'},
-  stale: {label: 'Rewritten after you inspected it', level: null, name: 'Rewritten since', n: p => p.stale,
-    about: 'Lines you inspected in an earlier version that have changed since.'},
+  nobody: {label: 'Unchecked', level: 0, name: LEVELS[0], n: p => p.lv[0],
+    about: 'Lines that no one reviewed after the agent wrote them.'},
+  ai: {label: 'Checked by AI only', level: 1, name: LEVELS[1], n: p => p.lv[1],
+    about: 'Lines an AI reviewer checked and you didn’t.'},
+  stale: {label: 'Rewritten after you checked it', level: null, name: 'Rewritten since', n: p => p.stale,
+    about: 'Lines you checked in an earlier version that have changed since.'},
 };
 const KINDS = {core: ['Core logic', isCore], test: ['Tests', isTest], all: ['All', () => true]};
 const state = {run: 'a', kind: 'core', queue: 'nobody', area: null, shown: 40, open: new Set()};
@@ -110,7 +110,7 @@ function partLines(p, run) {
 }
 const topKey = counts => { const e = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]; return e ? e[0] : null; };
 
-// The pull request behind most of a part's "another AI only" lines, or null when a pasted review put them there.
+// The pull request behind most of a part's "checked by AI only" lines, or null when a pasted review put them there.
 function aiSource(p, run) {
   const pasted = p.part[run].ev.filter(e => e.kind === 'ai_reviewed');
   const c = {};
@@ -134,19 +134,19 @@ function reason(p, run, queue) {
     let last = 0; const early = {};
     for (const {i, li} of partLines(p, run)) if (li.early != null) { last = Math.max(last, p.file.w1[i]); early[li.early] = (early[li.early] || 0) + 1; }
     const was = M.bands[topKey(early)];
-    return `Rewritten on ${day(last)} after you last looked` + (was ? ` (earlier version: ${was})` : '');
+    return `Rewritten on ${day(last)} after you last checked it` + (was ? ` (earlier version: ${was})` : '');
   }
   if (queue === 'ai') {
     const num = aiSource(p, run);
-    return num == null ? 'You pasted another AI’s review of it; you did not respond to the code yourself'
-      : num === '' ? 'Another AI reviewed it' : prPhrase(num) + '; you did not inspect it';
+    return num == null ? 'You pasted another AI’s review of it but didn’t respond to the code yourself'
+      : num === '' ? 'Another AI reviewed it' : prPhrase(num) + ', and you didn’t check it';
   }
   const low = {}; for (const b in p.bands) if (levelOf(+b) === 0) low[b] = p.bands[b];
   const b = +topKey(low);
-  if (b === BAND['never mentioned']) return 'Never described to you';
-  if (b === BAND['agent alone']) return 'The agent described it; you never responded';
-  if (b === BAND['approved in a plan']) return 'You approved a plan that covered it; nobody looked at the result';
-  if (b === BAND['specified only']) return 'You specified it up front; nobody looked at the result';
+  if (b === BAND['never mentioned']) return 'The agent never described it to you';
+  if (b === BAND['agent alone']) return 'The agent described it, and you didn’t respond';
+  if (b === BAND['approved in a plan']) return 'You approved the plan, but no one checked the result';
+  if (b === BAND['specified only']) return 'You specified it up front, but no one checked the result';
   return M.bands[b] || '';
 }
 
@@ -155,12 +155,12 @@ function evidence(p, run) {
   const lines = partLines(p, run);
   const lastWrite = Math.max(0, ...lines.map(x => p.file.w1[x.i]));
   const prs = [...new Set(lines.map(x => p.file.pr[x.i]).filter(Boolean))];
-  let h = `<h4>Evidence for this part (judge run ${run})</h4>`;
-  if (!ev.length) h += `<div>No turn in any session engages with this part. ${p.part[run].told
-    ? 'The agent mentioned it in a message to you.' : 'The agent never mentioned it to you either.'}</div>`;
+  let h = `<h4>Evidence for this part (run ${run.toUpperCase()})</h4>`;
+  if (!ev.length) h += `<div>You didn’t respond to this part in any session. ${p.part[run].told
+    ? 'The agent mentioned it in a message to you.' : 'The agent didn’t mention it to you either.'}</div>`;
   else h += '<table>' + ev.map(e => {
     const tags = [];
-    if (e.was) tags.push(`pasted AI review, so it counts as another AI (would otherwise be “${esc(KIND[e.was] || e.was)}”)`);
+    if (e.was) tags.push(`pasted AI review, so it counts as checked by AI only (otherwise “${esc(KIND[e.was] || e.was)}”)`);
     if (BASIS[e.basis]) tags.push(BASIS[e.basis]);
     if (AFTER.has(e.kind) && e.t <= lastWrite) tags.push(`before the latest rewrite on ${day(lastWrite)}`);
     const lvl = LEVELS[levelOf(M.rank[e.kind])];
@@ -172,7 +172,7 @@ function evidence(p, run) {
   if (prs.length) h += '<p>' + prs.map(n => { const pr = P.prs[n] || {};
     return `Pull request #${esc(n)}: ${pr.lag != null ? 'open ' + hours(pr.lag) + ' before merge' : 'merge time unknown'}, ` +
       (pr.ai ? 'AI review: ' + esc(pr.ai_how || 'yes') : 'no AI review') + '.'; }).join('<br>') + '</p>';
-  h += `<p>Last written ${day(lastWrite)}. The reader shows the code and the transcript turns.</p>`;
+  h += `<p>Last written ${day(lastWrite)}. Open it in the reader to see the code and the session turns.</p>`;
   return h;
 }
 
@@ -192,7 +192,7 @@ function render() {
   document.getElementById('controls').innerHTML =
     seg('queue', 'Queue', Object.entries(QUEUES).map(([k, v]) => [k, v.label])) +
     seg('kind', 'Code', Object.entries(KINDS).map(([k, v]) => [k, v[0]])) +
-    seg('run', 'Judge run', [['a', 'a'], ['b', 'b']]);
+    seg('run', 'Run', [['a', 'A'], ['b', 'B']]);
 
   const list = document.getElementById('queue');
   list.innerHTML = rows.slice(0, state.shown).map((p, r) => {
@@ -220,21 +220,21 @@ function render() {
   document.getElementById('side').innerHTML = `
     <h3>${swatch(q)}${q.label}</h3>
     <div class="big">${fmt(total)} lines</div>
-    <div>in ${fmt(rows.length)} parts · ${pct(total / (base || 1))} of ${fmt(base)} ${state.kind === 'all' ? '' : KINDS[state.kind][0].toLowerCase() + ' '}lines${
+    <div>in ${fmt(rows.length)} part${rows.length === 1 ? '' : 's'} · ${pct(total / (base || 1))} of ${fmt(base)} ${state.kind === 'all' ? '' : KINDS[state.kind][0].toLowerCase() + ' '}lines${
       state.area != null ? ' in this area' : ''}</div>
     <div class="note" style="margin-top:6px">${q.about}</div>
     <h3>By feature area</h3>
     <ul class="areas">
       <li data-area="" class="${state.area == null ? 'on' : ''}"><span>All areas</span><span class="n">${fmt(allN)}</span></li>
       ${areas.map(([a, v]) => `<li data-area="${a}" class="${state.area === +a ? 'on' : ''}" title="${esc((P.areas[a] || {}).about || '')}">
-        <span>${esc((P.areas[a] || {}).name || 'Other')}</span><span class="n">${fmt(v.n)} · ${v.parts} parts</span>
+        <span>${esc((P.areas[a] || {}).name || 'Other')}</span><span class="n">${fmt(v.n)} · ${v.parts} part${v.parts === 1 ? '' : 's'}</span>
         <span class="t"><i style="width:${Math.max(2, 100 * v.n / maxA)}%;background:${q.level == null ? 'var(--ink)' : LEVEL_COLOR[q.level]}"></i></span></li>`).join('')}
     </ul>
     <h3>All ${state.kind === 'all' ? '' : KINDS[state.kind][0].toLowerCase() + ' '}lines, by level</h3>
     <div class="legend">${[2, 1, 0].map(k => `<div><span><i class="sw" style="background:${LEVEL_COLOR[k]}"></i>${LEVELS[k]}</span>
       <span>${fmt(lv[k])} · ${pct(lv[k] / lvTot)}</span></div>`).join('')}</div>
     <div style="margin-top:6px">${levelBar(lv, 248)}</div>
-    <div class="note">Counts are lines of behaviour written in agent sessions; comments, support code and human-written lines are left out. Each row’s bar shows the same three levels for that part.</div>`;
+    <div class="note">Counts include only lines of behaviour written in agent sessions. Comments, support code and human-written lines are left out. Each row’s bar shows the same three levels for that part.</div>`;
 }
 
 // Controls are kept in the URL hash so a view can be linked: #queue=ai&kind=all&run=b&area=3

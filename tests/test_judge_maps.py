@@ -320,9 +320,12 @@ def test_the_page_offers_the_form_and_the_projects_found_here(settings, tmp_path
 
     page = _text(client.get("/maps"))
 
-    assert "No map has been made on this machine yet." in page
-    assert "It is the PI's prototype" in page and "a rough picture, not a measurement" in page
-    assert 'action="/maps/check"' in page and "Nothing is asked or sent by this." in page
+    assert "No maps on this computer yet." in page
+    assert "This runs the PI's prototype" in page and "a rough estimate, not a measurement" in page
+    assert (
+        'action="/maps/check"' in page
+        and "The preview doesn't call a model or send anything." in page
+    )
     # The folder can be filled in from the projects with sessions here, by where they ran.
     assert '<a href="/maps?repo=%2Fwork%2Ftidebot#make" title="/work/tidebot">tidebot</a>' in page
     assert 'value="origin/main"' in page and 'value="haiku" checked> Haiku' in page
@@ -342,22 +345,28 @@ def test_a_look_says_what_a_map_would_read_and_asks_nothing(settings, tmp_path, 
     page = _text(looked)
     assert looked.status_code == 200
     assert "Claude Code 9.9.9 is signed in with a Claude plan." in page
-    assert "The project: tidebot, in ~/code/tidebot." in page
+    assert "Project: tidebot, in ~/code/tidebot." in page
     # Of the three files in the snapshot, two are of the kinds the map reads.
     commit = _git(project.repo, "log", "-1", "--format=%h %ad", "--date=short").strip()
-    assert f"The snapshot: main ({commit}), with 2 code files." in page
+    assert f"Snapshot: main ({commit}), with 2 code files." in page
     # The sessions are the ones of the folders whose name holds the project's, in either case.
     assert "2 sessions in ~/.claude/projects" in page
     assert "-work-Tidebot-tools (1), -work-tidebot (1)." in page and "garden" not in page
     # What is left out is said with why: the made-up checkout has no remote, and the made-up
     # machine no Codex threads.
-    assert "No pull requests are read: the checkout has no GitHub remote called origin." in page
-    assert "Codex threads are left out. <span class=note>This machine has none.</span>" in page
+    assert (
+        "Pull requests won't be read because the checkout has no GitHub remote named origin."
+        in page
+    )
+    assert (
+        "Codex threads aren't included. <span class=note>None were found on this computer.</span>"
+        in page
+    )
     # What starting it does is said before the button, with a box to tick.
-    assert "The sessions' text goes to Anthropic under the login above." in page
-    assert "On a Claude plan this draws on the plan's usage" in page
+    assert "Your session text is sent to Anthropic under the login above." in page
+    assert "On a Claude plan, this counts against your plan's usage" in page
     assert "passes $20.00." in page
-    assert "<input type=checkbox name=mine required> These sessions are mine to send" in page
+    assert "<input type=checkbox name=mine required> I'm allowed to send these sessions." in page
     assert '<input type=hidden name=repo value="~/code/tidebot">' in page
     # Nothing was started, and nothing was kept.
     assert not (project.script.parent / "asked.json").exists() and not maps.folder.exists()
@@ -377,7 +386,7 @@ def test_a_look_says_which_layers_a_map_is_made_with(settings, tmp_path, claude)
     page = _text(client.post("/maps/check", data=project.form()))
 
     assert "The project's pull requests are read too." in page
-    assert "The project's Codex threads are read too, where there are any." in page
+    assert "Codex threads for this project are read too, if there are any." in page
     found = maps.look(wanted, SIGNED_IN)
     assert (found.name, found.codex, found.no_pull_requests) == ("tidebot", True, "")
     # The prototype is told to read them.
@@ -388,19 +397,22 @@ def test_a_look_says_which_layers_a_map_is_made_with(settings, tmp_path, claude)
     maps._has = lambda command: command != "zstd"
     assert maps.look(wanted, SIGNED_IN).no_codex == oversight.NO_ZSTD
     unticked = _text(client.post("/maps/check", data=project.form(codex="")))
-    assert "Codex threads are left out. <span class=note>As the form says.</span>" in unticked
+    assert (
+        "Codex threads aren't included. <span class=note>That option is turned off.</span>"
+        in unticked
+    )
     # With the GitHub command signed out the map can still be made, without that layer.
     _command(project.bin, "gh", "raise SystemExit(1)\n")
     found = maps.look(wanted, SIGNED_IN)
     assert found.ready and found.no_pull_requests == oversight.GH_SIGNED_OUT
     page = _text(client.post("/maps/check", data=project.form()))
-    assert "No pull requests are read: the GitHub command isn't signed in (gh auth login)." in page
-    assert "how long each pull request was open, and whether an AI reviewed it" in page
+    assert "Pull requests won't be read because gh isn't signed in (run gh auth login)." in page
+    assert "how long each one was open and whether an AI reviewed it" in page
     # On a machine without the command the same holds: the prototype, which can't be started
     # without one, is given a `gh` that says no.
     maps._has = lambda command: command not in ("gh", "zstd")
     page = _text(client.post("/maps/check", data=project.form()))
-    assert "No pull requests are read: the GitHub command (gh) isn't on this machine." in page
+    assert "Pull requests won't be read because the gh command isn't installed." in page
     assert _made(client, project, maps) == project.slug
     first = project.asked["env"]["PATH"].split(os.pathsep)[0]
     assert first == str(maps.folder / ".bin")
@@ -416,35 +428,40 @@ def test_what_keeps_a_map_from_being_made_is_said(settings, tmp_path, claude):
         looked = client.post("/maps/check", data=project.form(**fields))
         assert looked.status_code == 409
         page = _text(looked)
-        assert "A map can't be made yet." in page and "Make the map" not in page
+        assert "The analysis can't run yet." in page and "Start analysis" not in page
         return page
 
-    assert "Type the folder the project is in." in refused(repo="")
-    assert "Give the project's folder in full, from / or from ~." in refused(repo="code/tidebot")
-    assert "There is no folder ~/code/nowhere on this machine." in refused(repo="~/code/nowhere")
+    assert "Enter the project's folder." in refused(repo="")
+    assert "Enter the full path to the project's folder, starting with / or ~." in refused(
+        repo="code/tidebot"
+    )
+    assert "The folder ~/code/nowhere doesn't exist on this computer." in refused(
+        repo="~/code/nowhere"
+    )
     assert "~/code isn't a git checkout." in refused(repo="~/code")
     # A snapshot the checkout doesn't have, with the ones it has.
-    assert "The checkout has no snapshot called origin/main. It has main, HEAD." in refused(
-        ref="origin/main"
+    assert (
+        "The checkout has no branch, tag or commit named origin/main. It has main, HEAD."
+        in refused(ref="origin/main")
     )
-    assert "The snapshot is a branch, a tag or a commit, by its name." in refused(ref="--all")
+    assert "Enter the snapshot as a branch, a tag or a commit." in refused(ref="--all")
     # A name no folder of sessions goes by.
     page = refused(name="seedbank")
-    assert "No Claude Code session of a project called seedbank is on this machine" in page
-    assert "That judge isn't one the map can ask." in refused(model="opus")
+    assert "No Claude Code sessions found for a project named seedbank." in page
+    assert "That model isn't available for the analysis." in refused(model="opus")
     # A snapshot with nothing the map reads.
     _git(project.repo, "checkout", "-q", "--orphan", "docs")
     _git(project.repo, "rm", "-rfq", ".")
     (project.repo / "README.md").write_text("words\n")
     _git(project.repo, "add", "-A")
     _git(project.repo, "commit", "-q", "-m", "docs")
-    assert "The snapshot docs has no file of the kinds the map reads" in refused(ref="docs")
+    assert "The snapshot docs has no files of the types the analysis reads" in refused(ref="docs")
     # Claude Code signed out.
     claude.plan(signed_in="none")
-    assert "Claude Code isn't signed in on this machine." in refused()
+    assert "Claude Code isn't signed in on this computer." in refused()
     # None of it started anything, and a start is refused for the same reasons.
     sent = client.post("/maps", data={**project.form(), "mine": "on"})
-    assert sent.status_code == 409 and "Nothing was started." in _text(sent)
+    assert sent.status_code == 409 and "The analysis didn't start." in _text(sent)
     assert not (project.script.parent / "asked.json").exists() and not maps.listed()
 
 
@@ -507,7 +524,7 @@ def test_two_projects_dont_share_a_maps_folder_and_one_project_has_one(settings,
     assert "<br><span class=note>~/code/tidebot</span>" in listed
     assert "<br><span class=note>~/elsewhere/tidebot</span>" in listed
     page = _text(client.get(f"/maps/{second}"))
-    assert "Of ~/elsewhere/tidebot. Snapshot main, judge Haiku." in page
+    assert "Project folder: ~/elsewhere/tidebot. Snapshot main, analyzed with Haiku." in page
     assert json.loads((maps.folder / second / RECORD).read_text())["repo"] == "~/elsewhere/tidebot"
 
     # The same project from another clone of it, or by a name that reads the same sessions,
@@ -520,7 +537,7 @@ def test_two_projects_dont_share_a_maps_folder_and_one_project_has_one(settings,
     assert maps.look(
         Wanted(repo=str(project.repo), name="Tidebot", ref="main"), SIGNED_IN
     ).slug == (first)
-    assert "A map of tidebot by this judge is here already" in _text(
+    assert "A map of tidebot made with this model already exists" in _text(
         client.post("/maps/check", data=project.form(repo="~/clones/tidebot-2", name="tidebot"))
     )
     # A clone cut short doesn't have the commit the history starts from: it goes by where it
@@ -588,17 +605,18 @@ def test_a_map_is_made_by_the_prototype_and_its_pages_are_read_here(settings, tm
 
     # Its own page: how it stands, the way to its three pages, and what the prototype said.
     page = _text(client.get(f"/maps/{slug}"))
-    assert "<h1>Oversight map of tidebot</h1>" in page and ">Made</span>" in page
+    assert "<h1>Oversight map of tidebot</h1>" in page and ">Complete</span>" in page
     assert f'<a class=go href="/maps/{slug}/scorecard">Open the scorecard</a>' in page
     assert f'<a class=plain href="/maps/{slug}/queue">Review queue</a>' in page
-    assert "<b>$0.75</b><span>at list price, for every answer</span>" in page
+    assert "<b>$0.75</b><span>list price for all model calls</span>" in page
     assert (
-        "<b>2</b><span>sessions read</span>" in page and "<b>3</b><span>answers kept</span>" in page
+        "<b>2</b><span>sessions read</span>" in page
+        and "<b>3</b><span>answers saved</span>" in page
     )
     assert "turn calls to make: 4 of 6" in page
     assert "Do the feature areas look sensible for your project?" in page
-    assert f"oversight-maps/{slug}." in page
-    assert "only the headline numbers are safe to pass on" in page
+    assert f"oversight-maps/{slug}) contains your session text" in page
+    assert "The summary numbers are safe to share." in page
     # The list has it, with the way to each page.
     listed = _text(client.get("/maps"))
     assert f'<a href="/maps/{slug}">tidebot</a>' in listed and ">$0.75</td>" in listed
@@ -621,7 +639,7 @@ def test_a_map_is_made_by_the_prototype_and_its_pages_are_read_here(settings, tm
     # Made again, it goes on in the same folder: what was answered is there already.
     project.plan(answers=5, cost=0.25)
     again = _text(client.post("/maps/check", data=project.form()))
-    assert "A map of tidebot by this judge is here already" in again
+    assert "A map of tidebot made with this model already exists" in again
     assert _made(client, project, maps) == slug
     record = json.loads((maps.folder / slug / RECORD).read_text())
     assert record["answers"] == 5 and record["cost_usd"] == 1.25
@@ -636,7 +654,7 @@ def test_a_map_isnt_started_without_the_box_ticked_or_the_pages_token(settings, 
 
     assert unticked.status_code == 409
     page = _text(unticked)
-    assert "Nothing was started. Tick that these sessions are yours to send" in page
+    assert "The analysis didn't start. Confirm that you're allowed to send these sessions" in page
     assert 'name=repo value="~/code/tidebot"' in page  # the form is as it was filled in
     for address in ("/maps", "/maps/check", "/maps/tidebot-haiku/stop"):
         fields = {**project.form(), "mine": "on", "token": "another"}
@@ -657,28 +675,31 @@ def test_a_map_being_made_shows_how_far_it_is_and_can_be_stopped(settings, tmp_p
     status = client.get(f"/maps/{slug}/status").json()
     assert status["running"] and status["lines"][-1] == "turn calls to make: 4 of 6"
     assert status["count"] == (
-        "4 answers so far, $2.00 at list price by Claude Code's figure. 4 of the 4 questions"
-        " about what the human said are answered."
+        "4 model calls answered so far. Claude Code reports $2.00 at list price. 4 of 4"
+        " questions about your messages are answered."
     )
     page = _text(client.get(f"/maps/{slug}"))
-    assert "<b>Being made.</b>" in page and f'action="/maps/{slug}/stop"' in page
-    assert "Stopping keeps the answers it has." in page and "Open the scorecard" not in page
+    assert "<b>Analysis in progress.</b>" in page and f'action="/maps/{slug}/stop"' in page
+    assert "Progress so far is saved if you stop." in page and "Open the scorecard" not in page
     # While it is made no other is started, and no judge is asked through Claude Code.
     second = client.post("/maps", data={**project.form(), "mine": "on"})
-    assert second.status_code == 409 and "A map is being made" in _text(second)
+    assert second.status_code == 409 and "An analysis is already running" in _text(second)
     assert _upload(client, LOG).json()["numbers"] == [1]
     run = client.post("/runs", data={"token": TOKEN, **DIRECT, "own": "1", "mine": "on"})
-    assert run.status_code == 409 and "an oversight map is being made" in _text(run)
+    assert (
+        run.status_code == 409
+        and "an analysis is running, and it uses Claude Code too" in _text(run)
+    )
 
     stopped = client.post(f"/maps/{slug}/stop", data={"token": TOKEN})
 
     assert stopped.status_code == 303 and _ended(maps, slug) == STOPPED
     assert job.process.wait(timeout=10) != 0
     page = _text(client.get(f"/maps/{slug}"))
-    assert ">Stopped</span>" in page and "It was stopped from this page." in page
+    assert ">Stopped</span>" in page and "You stopped it." in page
     # The answers it had are kept, and it can be made again from its page.
     assert len([path for path in (maps.folder / slug).iterdir() if is_answer(path.name)]) == 4
-    assert "Check what it would read now" in page and maps.current is None
+    assert "Preview what will be read" in page and maps.current is None
     assert not client.get(f"/maps/{slug}/status").json()["running"]
 
 
@@ -728,19 +749,18 @@ def test_answers_cut_off_while_written_are_set_aside_and_asked_again(settings, t
     job = maps.of(slug)
     assert job.before == frozenset() and job.answers == 2
     assert job.said[:2] == [
-        "(the pages: 2 answers were cut off while being written, and set aside to be asked again)",
-        "(the pages: 1 answer was made while a call about the code had failed, without what it"
-        " would have said, and set aside to be asked again)",
+        "(app: redoing 2 answers that were cut off while being written)",
+        "(app: redoing 1 answer made while an earlier call had failed)",
     ]
-    assert "set aside to be asked again" in _text(client.get(f"/maps/{slug}"))
+    assert "(app: redoing 2 answers that were cut off" in _text(client.get(f"/maps/{slug}"))
 
     # A turn's answer alone cut off is set aside alone: the rest were made from all there was.
     (folder / "aaaaaaaa.turn.1.a.json").write_text("")
     assert _made(client, project, maps) == slug
     job = maps.of(slug)
     assert job.before == {"aaaaaaaa.turn.0.a.json"} and job.answers == 1
-    assert job.said[0].startswith("(the pages: 1 answer was cut off") and len(job.said) > 1
-    assert "made while a call about the code had failed" not in "\n".join(job.said)
+    assert job.said[0].startswith("(app: redoing 1 answer that was cut off") and len(job.said) > 1
+    assert "made while an earlier call had failed" not in "\n".join(job.said)
 
 
 def test_what_was_made_without_a_failed_calls_answer_is_asked_again(settings, tmp_path, claude):
@@ -763,16 +783,13 @@ def test_what_was_made_without_a_failed_calls_answer_is_asked_again(settings, tm
     found = maps.look(wanted, SIGNED_IN)
     assert (found.answers, found.changed, found.later) == (5, (), 4)
     check = _text(client.post("/maps/check", data=project.form()))
-    assert "But 4 of them were made while a call about the code had failed" in check
+    assert "4 of them were made while an earlier call had failed and will be redone." in check
 
     project.plan(answers=3)  # this time every call goes through
     assert _made(client, project, maps) == slug
 
     job = maps.of(slug)
-    assert job.said[0] == (
-        "(the pages: 4 answers were made while a call about the code had failed, without what"
-        " it would have said, and set aside to be asked again)"
-    )
+    assert job.said[0] == ("(app: redoing 4 answers made while an earlier call had failed)")
     aside = sorted(path.name for path in folder.glob("*.earlier"))
     assert aside == [
         "aaaaaaaa.turn.0.a.json.earlier",
@@ -836,7 +853,7 @@ def test_answers_are_used_again_only_for_what_they_were_made_from(settings, tmp_
     # where it stopped, and the page says so before it is started.
     assert look() == (3, ())
     page = _text(client.post("/maps/check", data=project.form()))
-    assert "The 3 answers it has are kept, and only what wasn't answered is asked" in page
+    assert "The analysis will reuse its 3 saved answers and only ask the model for what's" in page
     again(answers=0)
     assert maps.of(slug).before == answers and not set_aside()
 
@@ -848,17 +865,20 @@ def test_answers_are_used_again_only_for_what_they_were_made_from(settings, tmp_
     assert look() == (3, (MADE_FROM["sessions"],))
     page = _text(client.post("/maps/check", data=project.form()))
     assert (
-        "Since its answers were made, the sessions aren't what they were (one has gone on" in page
+        "Since then, the sessions have changed (one continued, or some were added or removed)."
+        in page
     )
-    assert "so the 3 answers it has are set aside and everything is asked again." in page
+    assert "so its 3 saved answers will be discarded and everything re-analyzed." in page
     said = again(answers=1)
     job = maps.of(slug)
     assert (job.before, job.answers) == (frozenset(), 1) and set_aside() == answers
     assert said == (
-        "(the pages: 3 answers were made from other input and set aside, so everything is"
-        f" asked again: {MADE_FROM['sessions']})"
+        "(app: discarded 3 saved answers from different inputs, so everything is"
+        f" re-analyzed: {MADE_FROM['sessions']})"
     )
-    assert "set aside, so everything is asked again" in _text(client.get(f"/maps/{slug}"))
+    assert "from different inputs, so everything is re-analyzed" in _text(
+        client.get(f"/maps/{slug}")
+    )
     # The record now says what the new answer was made from.
     assert look() == (1, ())
 
@@ -903,7 +923,7 @@ def test_answers_are_used_again_only_for_what_they_were_made_from(settings, tmp_
     assert look() == (1, (MADE_FROM["sessions"], MADE_FROM["snapshot"]))
     page = _text(client.post("/maps/check", data=project.form()))
     assert f"{MADE_FROM['sessions']} and {MADE_FROM['snapshot']}." in page.replace("&#x27;", "'")
-    assert "so the 1 answer it has is set aside" in page
+    assert "so its 1 saved answer will be discarded" in page
     again(answers=1)
 
     # A record that doesn't say what the answers were made from vouches for none of them.
@@ -912,7 +932,7 @@ def test_answers_are_used_again_only_for_what_they_were_made_from(settings, tmp_
     (folder / RECORD).write_text(json.dumps(record))
     assert look() == (1, (NOT_KEPT,))
     page = _text(client.post("/maps/check", data=project.form()))
-    assert "what they were made from wasn't kept with them, so nothing says they fit" in page
+    assert "because there is no record of the inputs they were based on" in page
     assert NOT_KEPT in again(answers=1) and look() == (1, ())
     # And a folder with no answers has nothing to set aside, whatever its record says.
     for path in folder.glob("aaaaaaaa.turn.*.json"):
@@ -986,9 +1006,9 @@ def test_a_map_stops_by_itself_when_its_answers_pass_the_limit(settings, tmp_pat
 
     made = maps.made(slug)
     assert made.state == STOPPED and made.cost_usd > 2.0
-    assert made.why.startswith("It was stopped by the pages: its calls had come to $")
-    assert made.why.endswith(" at list price, over the limit of $2.00.")
-    assert "over the limit of $2.00." in _text(client.get(f"/maps/{slug}"))
+    assert made.why.startswith("It stopped automatically when its calls reached $")
+    assert made.why.endswith(" at list price, over the $2.00 limit.")
+    assert "over the $2.00 limit." in _text(client.get(f"/maps/{slug}"))
 
 
 def test_a_call_that_was_billed_counts_when_no_answer_could_be_read_from_it(
@@ -1013,12 +1033,11 @@ def test_a_call_that_was_billed_counts_when_no_answer_could_be_read_from_it(
     # Two cents of answers, and $2.50 of replies nothing could be read from: over the limit.
     made = maps.made(slug)
     assert made.state == STOPPED and made.why == (
-        "It was stopped by the pages: its calls had come to $2.52 at list price, over the"
-        " limit of $2.00."
+        "It stopped automatically when its calls reached $2.52 at list price, over the $2.00 limit."
     )
     assert (made.answers, made.cost_usd, made.unread_usd) == (2, 2.52, 2.5)
     page = _text(client.get(f"/maps/{slug}"))
-    assert "$2.50 of it for replies no answer could be read from" in page
+    assert "including $2.50 for replies that couldn't be read" in page
     # Made again with nothing new billed, it isn't stopped for what the earlier time cost:
     # those replies are as they were. The folder's figure still holds them.
     project.plan(answers=2, cost=0.01)
@@ -1036,7 +1055,7 @@ def test_a_call_that_was_billed_counts_when_no_answer_could_be_read_from_it(
     assert made.state == MADE and job.spent == 0.25 and len(job.unread) == 1
     assert (made.answers, made.cost_usd, made.unread_usd) == (3, 0.57, 0.25)
     # A map whose every reply was read says nothing of it.
-    assert "replies no answer could be read from" not in _text(
+    assert "replies that couldn't be read" not in _text(
         _pages(Project(tmp_path / "other", settings))[0].get("/maps")
     )
 
@@ -1151,13 +1170,13 @@ def test_a_map_that_fails_says_why_and_what_failed(settings, tmp_path, claude):
     for line in ("turn calls to make: 4 of 8", source, "FAILED", "FAILED to turn", ""):
         assert failed_calls(line) == [], line
     assert made.why == (
-        "The prototype stopped with an error: KeyError: 'result'. Claude Code said the login"
-        " had reached a usage limit, so calls failed. Its message says when the limit resets:"
-        " making the map again then asks only for what is missing."
+        "It stopped with an error: KeyError: 'result'. Claude Code reported that your login"
+        " reached a usage limit, so calls failed. Its message says when the limit resets."
+        " Re-running after that only asks for what's missing."
     )
     page = _text(client.get(f"/maps/{slug}"))
     assert ">Failed</span>" in page and "KeyError: 'result'" in page
-    assert "6 calls to the judge failed the last time" in page
+    assert "6 calls to the model failed last time" in page
     assert "Open the scorecard" not in page
     assert client.get(f"/maps/{slug}/scorecard").status_code == 404
     assert client.get(f"/maps/{slug}/files/{KEY_OF_THE_MAPS}/data.js").status_code == 404
@@ -1206,7 +1225,10 @@ def test_a_run_and_a_map_are_let_in_one_at_a_time(settings, tmp_path, claude, mo
 
     monkeypatch.setattr(judge_claude_code, "login", login_while_a_map_gets_in)
     run = client.post("/runs", data={"token": TOKEN, **DIRECT, "own": "1", "mine": "on"})
-    assert run.status_code == 409 and "an oversight map is being made" in _text(run)
+    assert (
+        run.status_code == 409
+        and "an analysis is running, and it uses Claude Code too" in _text(run)
+    )
     assert jobs.current is None and maps.current is not None
     maps.stop(maps.current.slug)
     _ended(maps, project.slug)
@@ -1287,12 +1309,12 @@ def test_a_map_the_prototypes_own_command_wrote_is_listed_and_one_cut_off_says_s
         ("cut-haiku", CUT_OFF, False),
     ]
     listed = _text(client.get("/maps"))
-    assert "Made by its own command" in listed and '<a href="/maps/by-hand/scorecard">' in listed
+    assert "Run from the command line" in listed and '<a href="/maps/by-hand/scorecard">' in listed
     assert client.get("/maps/by-hand/reader").status_code == 200
     assert "Open the scorecard" in _text(client.get("/maps/by-hand"))
     page = _text(client.get("/maps/cut-haiku"))
-    assert ">Cut off</span>" in page
-    assert "The pages were stopped while it was being made, and it stopped with them." in page
+    assert ">Interrupted</span>" in page
+    assert "The app was closed while it was running." in page
 
 
 def test_the_pages_without_the_oversight_map(settings, tmp_path, claude):
@@ -1306,7 +1328,7 @@ def test_the_pages_without_the_oversight_map(settings, tmp_path, claude):
     # A checkout without the prototype says so in place of the form.
     client, maps, _ = _pages(project, maps=project.maps(script=tmp_path / "none.py"))
     page = _text(client.get("/maps"))
-    assert "The oversight map's prototype isn't in this checkout" in page
+    assert "This checkout doesn't include the oversight map code" in page
     assert 'action="/maps/check"' not in page
     with pytest.raises(MapError):
         maps.start(maps.look(Wanted(repo=str(project.repo), ref="main"), SIGNED_IN))
@@ -1429,8 +1451,8 @@ def test_the_prototypes_own_failed_calls_are_counted_as_billed(settings, tmp_pat
     assert (made.cost_usd, made.unread_usd) == (pytest.approx(0.42), pytest.approx(0.40))
     assert maps.of(slug).spent == pytest.approx(0.42)
     page = _text(client.get(f"/maps/{slug}"))
-    assert "$0.40 of it for replies no answer could be read from" in page
-    assert "8 calls to the judge failed the last time" in page
+    assert "including $0.40 for replies that couldn't be read" in page
+    assert "8 calls to the model failed last time" in page
 
 
 def test_with_the_prototypes_own_file_a_call_that_failed_is_made_good(settings, tmp_path, claude):
@@ -1478,10 +1500,7 @@ def test_with_the_prototypes_own_file_a_call_that_failed_is_made_good(settings, 
     made = maps.made(slug)
     assert made.state == MADE, (made.why, maps.said(slug)[-12:])
     assert (made.failed, maps.of(slug).failed_first) == (0, 0)
-    assert maps.said(slug)[0] == (
-        "(the pages: 1 answer was made while a call about the code had failed, without what it"
-        " would have said, and set aside to be asked again)"
-    )
+    assert maps.said(slug)[0] == ("(app: redoing 1 answer made while an earlier call had failed)")
     # The part is in its area, and what the human did about it is counted.
     assert "  areas: [('Sums', 1), ('Not grouped', 0)]" in maps.said(slug)
     assert "  turns with a credit: 3 | turns with an own-reading credit: 3" in maps.said(slug)
@@ -1537,7 +1556,7 @@ def test_the_prototype_itself_makes_a_map_the_pages_serve(settings, tmp_path, cl
     data = client.get(f"{files}/data.js").text
     assert data.startswith("window.PROJECT = ") and '"name": "tidebot"' in data
     assert "sums the values and takes their mean" in data and "src/calc.py" in data
-    assert "Inspected by you" in client.get(f"{files}/lib.js").text
+    assert "Checked by you" in client.get(f"{files}/lib.js").text
     assert "<title>" in client.get(f"{files}/scorecard.html").text
     page = _text(client.get(f"/maps/{slug}"))
     assert "inspected by the human" in page and "Open the scorecard" in page
