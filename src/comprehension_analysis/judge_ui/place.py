@@ -6,34 +6,52 @@ run sent by this process in the background, and whoever started the page looking
 app that hosts the pages gives `add_judge_routes` a place of its own, which says who is signed
 in and starts runs somewhere that can hold a key.
 
+Your own machine may also have Claude Code, signed in. A judge reached through it
+(`judge_claude_code`) is asked from here under that login, and Docent is sent nothing. The
+oversight map (oversight.py) is made the same way, from this machine's own sessions.
+
 A place may also hold new sessions (pool.py): sessions outside the study's release, which a
-run can read like the calibration sessions.
+run can read like the calibration sessions; and sessions brought in from outside SWE-chat
+(own.py): an uploaded log, or what Entire.io saved in a public GitHub repo (github.py).
 """
 
 from __future__ import annotations
 
 import secrets
+import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
+import pandas as pd
 from fastapi import Request
 
+from comprehension_analysis import judge_claude_code
 from comprehension_analysis.config import Settings
+from comprehension_analysis.judge_claude_code import Login
 from comprehension_analysis.judge_prompts import PROMPTS_DIR, PromptError, version_hash
 from comprehension_analysis.judge_runner import (
     CANDIDATES,
+    CLAUDE_CODE,
     RUNS_FOLDER,
     Plan,
     run_folder,
 )
 from comprehension_analysis.judge_scoring import read_table
 from comprehension_analysis.judge_ui import pages
+from comprehension_analysis.judge_ui.github import GitHub
+from comprehension_analysis.judge_ui.local import LocalLogs
+from comprehension_analysis.judge_ui.oversight import Maps
+from comprehension_analysis.judge_ui.own import OwnSessions
 from comprehension_analysis.judge_ui.pool import Pool, readable, run_converter
 from comprehension_analysis.judge_ui.runs import Job, Jobs, calibration_ids, calibration_rows
+from comprehension_analysis.judge_ui.sample import Sample
 
 DEFAULT_MAX_USD = 50.0
+LOGIN_KEPT = 60.0  # seconds an answer from Claude Code on its login is good for
 HIDDEN_HERE = (
     "The judge's labels on this session aren't shown here: it is outside the calibration"
     " sessions, and a rater who hasn't finished labeling it mustn't see them. Someone who"
@@ -60,6 +78,13 @@ def local_viewer(all_sessions: bool = False) -> Viewer:
         return Viewer(sees=lambda session_id: True)
     calibration = set(calibration_ids())
     return Viewer(sees=lambda session_id: session_id in calibration)
+
+
+@lru_cache(maxsize=8)
+def _rows(path: Path, mtime_ns: int) -> pd.DataFrame:
+    """A converted session's messages, kept while its file is unchanged (`mtime_ns` is part
+    of the key): a run's page and the session's own page read the same ones."""
+    return pd.read_parquet(path)
 
 
 def prompt_versions(candidate: str) -> list[str]:
@@ -99,6 +124,9 @@ class Place:
     offers_gold = True  # reading on the raters' episodes, and the score against them
     shows_collection = True  # the way to a run's Docent collection
     can_check = True  # the page that asks Docent's catalog about the judge's model
+    # Whether a judge reached through Claude Code can be run: only where the pages run on
+    # the machine of the person whose login it is, which that place has to say.
+    claude_code = False
     no_gold = "needs the label export"
     no_runs = "No runs yet. Start one, or make one with run-judge."
     locked = (
@@ -114,6 +142,29 @@ class Place:
     charged = (
         "Cost is tokens at the model's list price. Docent's Usage page and the provider's"
         " billing page have what was charged."
+    )
+    # The same, where a judge is reached through Claude Code.
+    sending_direct = (
+        "Sending writes each session to a file of the run's own on this machine and has Claude"
+        " Code read it to the model, under the login Claude Code has here. Nothing is uploaded"
+        " to Docent. What Anthropic keeps of a session, and whether it may train on it, follows"
+        " that login: on a Pro, Max or Ultra plan sessions are used for training when the"
+        " account's privacy setting allows it, and on a Team or Enterprise plan or an API key"
+        " they aren't."
+    )
+    charged_direct = (
+        " For a judge reached through Claude Code it is Claude Code's own figure for the same"
+        " tokens at list price: a Claude plan isn't charged by the call."
+    )
+    interrupted_direct = (
+        "This run didn't reach its end: the program running it stopped. What it had read is"
+        " below. A judge reached through Claude Code has no collection to go on in: a new run"
+        " asks everything again."
+    )
+    usage_limit = (
+        "Claude Code said the login had reached a usage limit, so the calls from there on"
+        " failed. Its message says when the limit resets. The readings can be sent again"
+        " then, or sooner if usage credits are turned on for the account, which are charged."
     )
     interrupted = (
         "This run didn't reach its end: the program running it stopped. What it had read is"
@@ -144,14 +195,34 @@ class Place:
         jobs: Jobs | None = None,
         convert: Callable[[Sequence[str]], tuple[bool, str]] | None = run_converter,
         pool: Pool | None = None,
+        own: OwnSessions | None = None,
+        github: GitHub | None = None,
+        local: LocalLogs | None = None,
+        claude_code: bool = False,
+        maps: Maps | None = None,
+        sample: Sample | None = None,
+        front: bool = False,
     ) -> None:
         self.settings = settings
         self.max_usd = max_usd
         self.jobs = jobs or Jobs()
         self.convert = convert  # converts the calibration sessions; None: not from here
         self.pool = pool  # the new sessions a run can read here; None: there are none
+        self.own = own  # the sessions brought in here; None: none are
+        self.github = github  # where a public repo's sessions are pulled from; None: nowhere
+        self.local = local  # this machine's own Claude Code logs, to find one by; None: not here
+        self.claude_code = claude_code  # whether a judge is reached through Claude Code here
+        self.maps = maps  # where the oversight map is made and kept; None: not here
+        self.sample = sample  # the sample project the pages come with; None: not here
+        # Whether the pages open on the list of projects (front.py): on your own machine
+        # they do. An app that hosts them for the study leaves it off, and has the runs first.
+        self.front = front
+        # Held while a run or a map is let in. Whether the other is going is looked at and
+        # the start is made as one step, so two forms sent at once can't both get through.
+        self.admission = threading.Lock()
         self._token = token or secrets.token_urlsafe(16)
         self._viewer = local_viewer(all_sessions)
+        self._login: tuple[float, Login] | None = None
 
     # What the pages read
 
@@ -170,12 +241,37 @@ class Place:
         """The label export, when it is here."""
         return self.settings.data_dir / "labels" / "export"
 
+    def session_rows(self, session_id: str) -> pd.DataFrame | None:
+        """A session's converted messages, for the words a run's page shows beside the
+        judge's labels: one of the study's sessions, a new one, or one brought in. None when
+        it isn't converted here."""
+        folders = [self.messages]
+        folders += [kept.messages for kept in (self.pool, self.own) if kept is not None]
+        for folder in folders:
+            path = folder / f"{session_id}.parquet"
+            try:
+                # A session is named by a run's own list, but a path is made of it.
+                if path.parent.resolve() != folder.resolve() or not path.is_file():
+                    continue
+                return _rows(path, path.stat().st_mtime_ns)
+            except (OSError, ValueError):
+                continue  # a file that isn't what the converter writes
+        return None
+
     def refresh(self, name: str | None = None) -> None:
         """Bring the runs under `runs_dir` up to date before they are read: all of them, or
         the one called `name`. Here they are already where they were written."""
 
     def has_gold(self) -> bool:
         return self.offers_gold and read_table(self.gold_dir, "gold_labels") is not None
+
+    def study_here(self) -> bool:
+        """Whether something of the study is on this machine: a Docent key, a calibration
+        session converted, or the label export. Where there is none of it, the study's page
+        isn't on the bar: it is still at its address."""
+        if self.settings.docent_api_key or self.has_gold():
+            return True
+        return any(not why for why in self.ready_rows().values())
 
     def ready_rows(self) -> dict[int, str]:
         """Each calibration row, with why it can't be read yet (empty when it can)."""
@@ -200,6 +296,22 @@ class Place:
 
     # What a run needs, and what one may cost
 
+    def offers(self, candidate: str) -> bool:
+        """Whether a run by this candidate can be started from here."""
+        known = CANDIDATES.get(candidate)
+        return known is not None and (self.claude_code or known.via != CLAUDE_CODE)
+
+    def claude_login(self, fresh: bool = False) -> Login | None:
+        """Whether Claude Code is on this machine and how it is signed in, as it says itself.
+        It is asked again after a minute, or at once when `fresh`. None where no judge is
+        reached through it."""
+        if not self.claude_code:
+            return None
+        now = time.monotonic()
+        if fresh or self._login is None or now - self._login[0] > LOGIN_KEPT:
+            self._login = (now, judge_claude_code.login())
+        return self._login[1]
+
     def setup(self) -> dict:
         """What a run needs and whether it is here: `checks` of (state, text, how to fix it),
         with state ok, missing or optional; and whether the sessions can be converted from
@@ -216,6 +328,24 @@ class Place:
                     "No Docent key.",
                     f"Add a line DOCENT_API_KEY=... to {where}, then start this page again."
                     " Docent makes a key under Settings, API Keys.",
+                )
+            )
+        login = self.claude_login()
+        if login is not None and not login.problem:
+            checks.append(
+                (
+                    "ok",
+                    login.words,
+                    "A judge reached through Claude Code is asked under this login, and needs"
+                    " no Docent key.",
+                )
+            )
+        elif login is not None:
+            checks.append(
+                (
+                    "optional",
+                    login.problem,
+                    "Only a judge reached through Claude Code needs it.",
                 )
             )
         rows = self.ready_rows()
