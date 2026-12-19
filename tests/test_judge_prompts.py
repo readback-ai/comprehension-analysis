@@ -4,6 +4,7 @@ kept as files."""
 import pytest
 
 from comprehension_analysis.judge_prompts import (
+    PROMPTS_DIR,
     PromptError,
     baseline,
     codebook_sections,
@@ -126,6 +127,18 @@ def test_v0_for_gpt_6_1_sol_is_in_the_repository():
         text = instructions("gpt-6.1-sol", "v0", reading)
         assert text.startswith("You are labeling one recorded session") and "The task:" in text
     assert len(version_hash("gpt-6.1-sol", "v0")) == 16
+
+
+def test_every_candidate_starts_from_the_same_instructions():
+    """Each candidate's v0 is the baseline, word for word gpt-6.1-sol's, so their first runs
+    differ by the model alone. Tuning then takes each its own way, in its own log."""
+    from comprehension_analysis.judge_runner import CANDIDATES
+
+    assert len(CANDIDATES) > 1
+    assert {version_hash(name, "v0") for name in CANDIDATES} == {version_hash("gpt-6.1-sol", "v0")}
+    for name in CANDIDATES:
+        log = (PROMPTS_DIR / name / "log.md").read_text(encoding="utf-8")
+        assert log.startswith(f"# {name}: prompt versions") and "| v0 |" in log
 
 
 def test_a_version_is_written_once(tmp_path):

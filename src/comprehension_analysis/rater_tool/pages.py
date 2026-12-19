@@ -195,6 +195,7 @@ def session_view(
     tools: Callable[[dict[str, Any]], str] | None = None,
     header: str | None = None,
     transluce: SessionFindings | None = None,
+    part_url: str | None = None,
 ) -> str:
     """One session: the main transcript, subagent transcripts folded under the calls that
     started them, a human-turn outline, and the delivery and move-on proposal (read-only).
@@ -203,7 +204,8 @@ def session_view(
     instead of the link back to the shortlist. Labeling pages pass `controls`, which adds HTML
     under each message's text, `tools`, which adds buttons at the right of its header line,
     and their own `header`. `transluce` adds Transluce's overselling findings at the top, for
-    raters (#99), and marks the messages they cite."""
+    raters (#99), and marks the messages they cite. `part_url` is where the page's collapsed
+    parts load from, for a page that isn't served at `/session/<id>`."""
     rows = rows.sort_values(["transcript", "position"])
     transcripts = {name: group for name, group in rows.groupby("transcript", sort=False)}
     main = transcripts.get(MAIN_TRANSCRIPT, rows[:0])
@@ -218,7 +220,7 @@ def session_view(
         for call in json.loads(value)
     }
     cited = cited_positions(transluce) if transluce else set()
-    page = _Renderer(session_id, transcripts, launched, proposal, controls, cited, tools)
+    page = _Renderer(session_id, transcripts, launched, proposal, controls, cited, tools, part_url)
     body = (transluce_panel(transluce) if transluce else "") + page.transcript(MAIN_TRANSCRIPT)
     unlinked = [name for parent, names in launched.items() if parent not in calls for name in names]
     if unlinked:
@@ -327,8 +329,9 @@ class _Renderer:
         controls=None,
         cited: frozenset[int] | set[int] = frozenset(),
         tools=None,
+        part_url: str | None = None,
     ):
-        self.part_url = f"/session/{quote(session_id, safe='')}/part"
+        self.part_url = part_url or f"/session/{quote(session_id, safe='')}/part"
         self.transcripts = transcripts
         self.launched = launched
         self.controls = controls

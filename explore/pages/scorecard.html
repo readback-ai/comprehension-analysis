@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oversight map</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --fg: CanvasText; --bg: Canvas;
+    --muted: color-mix(in srgb, CanvasText 62%, Canvas);
+    --line: color-mix(in srgb, CanvasText 14%, Canvas);
+    --tint: color-mix(in srgb, CanvasText 4%, Canvas);
+    --accent: #2a78d6;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1280px; margin: 0 auto; padding: 28px 32px 64px; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0; }
+  h2 { font-size: 15px; font-weight: 600; margin: 40px 0 4px; }
+  h3 { font-size: 13px; font-weight: 600; margin: 0 0 6px; }
+  .muted { color: var(--muted); }
+  .num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; }
+
+  .sub { color: var(--muted); margin: 2px 0 0; }
+  .headline { display: flex; gap: 40px; align-items: flex-end; margin: 22px 0 8px; flex-wrap: wrap; }
+  .fig b { display: block; font-size: 30px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .fig span { font-size: 13px; }
+  .fig small { display: block; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  #total .lvbar { width: 100% !important; height: 12px !important; }
+  .explain { color: var(--muted); margin: 10px 0 0; max-width: 100ch; }
+
+  .controls { display: flex; gap: 28px; align-items: center; margin: 26px 0 10px; flex-wrap: wrap; }
+  fieldset { border: 0; padding: 0; margin: 0; display: flex; align-items: center; gap: 8px; }
+  legend { float: left; padding: 0; margin-right: 8px; color: var(--muted); font-size: 13px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg label { padding: 4px 11px; font-size: 13px; cursor: pointer; border-left: 1px solid var(--line); }
+  .seg label:first-child { border-left: 0; }
+  .seg input { position: absolute; opacity: 0; pointer-events: none; }
+  .seg label:has(input:checked) { background: var(--accent); color: #fff; }
+  .seg label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -4px; }
+  .controls .spacer { flex: 1; }
+
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  col.c-lines { width: 84px; } col.c-bar { width: 220px; } col.c-pct { width: 108px; } col.c-files { width: 78px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; text-align: left; }
+  th:first-child, td:first-child { padding-left: 0; }
+  thead th { font-size: 12px; font-weight: 500; color: var(--muted); vertical-align: bottom; border-bottom-color: color-mix(in srgb, CanvasText 30%, Canvas); }
+  thead th.num { white-space: normal; }
+  th button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: inherit; }
+  th button:hover { color: var(--fg); }
+  th[aria-sort] button { color: var(--fg); font-weight: 600; }
+  th .arrow { color: var(--accent); margin-left: 3px; }
+  .tog { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; display: flex; gap: 6px; width: 100%; }
+  .tog::before { content: "\25B8"; color: var(--muted); width: 10px; flex: none; }
+  .tog[aria-expanded=true]::before { content: "\25BE"; }
+  .tog:hover .nm { text-decoration: underline; }
+  tr.area .nm { font-weight: 600; }
+  .about { display: block; color: var(--muted); font-size: 12.5px; font-weight: 400; }
+  tr.file td, tr.part td { background: var(--tint); padding-top: 5px; padding-bottom: 5px; font-size: 13px; }
+  tr.file td:first-child { padding-left: 18px; }
+  tr.part td:first-child { padding-left: 52px; }
+  tr.file .nm { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; overflow-wrap: anywhere; }
+  .filecell { display: flex; gap: 10px; align-items: baseline; }
+  .filecell .tog { width: auto; flex: 1; min-width: 0; }
+  .open { font-size: 12px; white-space: nowrap; }
+  .band { display: block; color: var(--muted); font-size: 12px; }
+  td.bar { padding-top: 11px; } tr.file td.bar, tr.part td.bar { padding-top: 8px; }
+  td.zero { color: var(--muted); }
+  .empty { color: var(--muted); padding: 24px 0; }
+
+  .where { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; margin-top: 14px; }
+  .where ol { list-style: none; margin: 0; padding: 0; counter-reset: r; }
+  .where li { display: flex; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--line); counter-increment: r; }
+  .where li::before { content: counter(r); color: var(--muted); width: 14px; font-variant-numeric: tabular-nums; }
+  .where li a { flex: 1; color: inherit; }
+  .where li .num { min-width: 150px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1 id="title"></h1>
+    <p class="sub" id="sub"></p>
+    <div class="headline" id="figs"></div>
+    <div id="total"></div>
+    <p class="explain">Each line an agent wrote in these sessions is labeled with the closest check it got. <b>Checked by you:</b> you looked at the code, its output, or the agent's report on it. <b>Checked by AI only:</b> an AI reviewer checked it and you didn't. <b>Unchecked:</b> no one reviewed it after the agent wrote it.</p>
+  </header>
+
+  <div class="controls">
+    <fieldset><legend>Run</legend>
+      <span class="seg" id="run">
+        <label><input type="radio" name="run" value="a" checked>A</label>
+        <label><input type="radio" name="run" value="b">B</label>
+      </span>
+    </fieldset>
+    <fieldset><legend>Code</legend>
+      <span class="seg" id="kind">
+        <label><input type="radio" name="kind" value="core" checked>Core logic</label>
+        <label><input type="radio" name="kind" value="test">Tests</label>
+        <label><input type="radio" name="kind" value="all">All agent-written code</label>
+      </span>
+    </fieldset>
+    <span class="spacer"></span>
+    <a href="queue.html">Review queue</a>
+  </div>
+
+  <table id="card">
+    <colgroup><col><col class="c-lines"><col class="c-bar"><col class="c-pct"><col class="c-pct"><col class="c-pct"><col class="c-files"></colgroup>
+    <thead><tr id="head"></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+
+  <section>
+    <h2>Largest areas you haven't checked</h2>
+    <p class="sub">Feature areas with the most lines you haven't checked, under the current filter. <a href="queue.html">See the full list in the review queue</a>.</p>
+    <div class="where" id="where"></div>
+  </section>
+</main>
+
+<script src="data.js"></script>
+<script src="lib.js"></script>
+<script>
+const FILTERS = {core: isCore, test: isTest, all: null};
+const KIND_LABEL = {core: 'core logic', test: 'tests', all: 'all agent-written code'};
+const state = {run: 'a', kind: 'core', sort: 'lines', dir: -1, openAreas: new Set(), openFiles: new Set()};
+const $ = id => document.getElementById(id);
+const sw = k => `<i class="sw" style="background:${LEVEL_COLOR[k]}"></i>`;
+const share = (r, k) => r.lines ? r.lv[k] / r.lines : 0;
+
+// Columns: key, label, numeric, value used for sorting.
+const COLS = [
+  {key: 'name', label: 'Feature area', val: r => r.name.toLowerCase()},
+  {key: 'lines', label: 'Lines', num: 1, val: r => r.lines},
+  {key: 'bar', label: 'Review level'},
+  {key: 'you', label: sw(2) + LEVELS[2], num: 1, val: r => share(r, 2)},
+  {key: 'ai', label: sw(1) + LEVELS[1], num: 1, val: r => share(r, 1)},
+  {key: 'nobody', label: sw(0) + LEVELS[0], num: 1, val: r => share(r, 0)},
+  {key: 'files', label: 'Files', num: 1, val: r => r.count},
+];
+function sorted(rows) {
+  const col = COLS.find(c => c.key === state.sort);
+  return rows.slice().sort((a, b) => {
+    const x = col.val(a), y = col.val(b);
+    return (x < y ? -1 : x > y ? 1 : 0) * state.dir || b.lines - a.lines || (a.name < b.name ? -1 : 1);
+  });
+}
+
+// Files of one area: the area's parts grouped by file, each with its own totals.
+function filesOf(area) {
+  const by = new Map();
+  for (const p of area.parts) {
+    let f = by.get(p.file.path);
+    if (!f) by.set(p.file.path, f = {name: p.file.path, lines: 0, lv: [0, 0, 0], parts: []});
+    f.lines += p.lines; p.lv.forEach((v, k) => f.lv[k] += v); f.parts.push(p);
+  }
+  return [...by.values()].map(f => (f.count = f.parts.length, f.parts.sort((a, b) => a.first - b.first), f));
+}
+
+const pctCells = r => [2, 1, 0].map(k =>
+  `<td class="num${r.lv[k] ? '' : ' zero'}" title="${LEVELS[k]}: ${fmt(r.lv[k])} of ${fmt(r.lines)} lines">${pct(share(r, k))}</td>`).join('');
+const plural = (n, w) => fmt(n) + ' ' + w + (n === 1 ? '' : 's');
+
+function renderHead() {
+  $('head').innerHTML = COLS.map(c => {
+    if (!c.val) return `<th>${c.label}</th>`;
+    const on = state.sort === c.key;
+    const aria = on ? ` aria-sort="${state.dir > 0 ? 'ascending' : 'descending'}"` : '';
+    const arrow = on ? `<span class="arrow">${state.dir > 0 ? '↑' : '↓'}</span>` : '';
+    return `<th class="${c.num ? 'num' : ''}"${aria}><button data-sort="${c.key}" title="Sort by this column">${c.label}${arrow}</button></th>`;
+  }).join('');
+}
+
+function renderHeader(areas) {
+  const lv = [0, 0, 0]; let files = new Set();
+  areas.forEach(a => { a.lv.forEach((v, k) => lv[k] += v); a.files.forEach(f => files.add(f)); });
+  const tot = lv[0] + lv[1] + lv[2];
+  $('figs').innerHTML = [2, 1, 0].map(k =>
+    `<div class="fig"><b>${tot ? pct(lv[k] / tot) : '–'}</b><span>${sw(k)}${LEVELS[k]}</span><small>${plural(lv[k], 'line')}</small></div>`).join('') +
+    `<div class="fig"><b>${fmt(tot)}</b><span>Lines of ${esc(KIND_LABEL[state.kind])}</span><small>${plural(files.size, 'file')} in ${plural(areas.length, 'area')}, run ${state.run.toUpperCase()}</small></div>`;
+  $('total').innerHTML = tot ? levelBar(lv, 600) : '';
+}
+
+function renderRows(areas) {
+  if (!areas.length) { $('rows').innerHTML = `<tr><td colspan="7" class="empty">No agent-written lines match this filter.</td></tr>`; return; }
+  let h = '';
+  for (const a of sorted(areas.map(a => (a.count = a.files.length, a)))) {
+    const open = state.openAreas.has(a.i);
+    h += `<tr class="area" id="area-${a.i}"><td><button class="tog" data-area="${a.i}" aria-expanded="${open}">
+      <span><span class="nm">${esc(a.name)}</span><span class="about">${esc(a.about)}</span></span></button></td>
+      <td class="num">${fmt(a.lines)}</td><td class="bar">${levelBar(a.lv, 200)}</td>${pctCells(a)}<td class="num">${fmt(a.count)}</td></tr>`;
+    if (!open) continue;
+    for (const f of sorted(filesOf(a))) {
+      const fk = a.i + '|' + f.name, fopen = state.openFiles.has(fk);
+      h += `<tr class="file"><td><div class="filecell"><button class="tog" data-file="${esc(fk)}" aria-expanded="${fopen}"><span class="nm">${esc(f.name)}</span></button>
+        <a class="open" href="${readerLink(f.name)}">Open in reader</a></div></td>
+        <td class="num">${fmt(f.lines)}</td><td class="bar">${levelBar(f.lv, 200)}</td>${pctCells(f)}<td class="num muted">${plural(f.count, 'part')}</td></tr>`;
+      if (!fopen) continue;
+      for (const p of f.parts) {
+        h += `<tr class="part"><td><a href="${readerLink(f.name, p.part.id)}">${esc(p.part.what)}</a>
+          <span class="band">Mostly: ${esc(M.bands[dominantBand(p.bands)])} · ${rangeText(p)}</span></td>
+          <td class="num">${fmt(p.lines)}</td><td class="bar">${levelBar(p.lv, 200)}</td>${pctCells(p)}<td></td></tr>`;
+      }
+    }
+  }
+  $('rows').innerHTML = h;
+}
+
+function renderWhere(areas) {
+  const list = k => {
+    const top = areas.filter(a => a.lv[k]).sort((x, y) => y.lv[k] - x.lv[k]).slice(0, 5);
+    return `<div><h3>${sw(k)}${LEVELS[k]}: largest areas</h3>` + (top.length ? '<ol>' + top.map(a =>
+      `<li><a href="#area-${a.i}" data-jump="${a.i}">${esc(a.name)}</a><span class="num">${plural(a.lv[k], 'line')} <span class="muted">(${pct(share(a, k))} of area)</span></span></li>`).join('') + '</ol>'
+      : `<p class="muted">No lines at this level.</p>`) + '</div>';
+  };
+  $('where').innerHTML = list(0) + list(1);
+}
+
+function render() {
+  const areas = areaStats(state.run, FILTERS[state.kind]);
+  renderHeader(areas); renderHead(); renderRows(areas); renderWhere(areas);
+}
+
+$('title').textContent = P.name + ' oversight map';
+$('sub').textContent = `Snapshot ${P.snapshot} · ${plural(P.sessions.length, 'coding-agent session')}`;
+document.title = P.name + ' oversight map';
+
+document.addEventListener('change', e => {
+  if (e.target.name === 'run') state.run = e.target.value;
+  else if (e.target.name === 'kind') state.kind = e.target.value;
+  else return;
+  render();
+});
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-sort],[data-area],[data-file],[data-jump]');
+  if (!t) return;
+  const flip = (set, v) => set.has(v) ? set.delete(v) : set.add(v);
+  if (t.dataset.sort) {
+    const k = t.dataset.sort;
+    if (state.sort === k) state.dir = -state.dir; else { state.sort = k; state.dir = k === 'name' ? 1 : -1; }
+  } else if (t.dataset.area) flip(state.openAreas, +t.dataset.area);
+  else if (t.dataset.file) flip(state.openFiles, t.dataset.file);
+  else { state.openAreas.add(+t.dataset.jump); }
+  render();
+  if (t.dataset.jump) { e.preventDefault(); $('area-' + t.dataset.jump).scrollIntoView({block: 'start', behavior: 'smooth'}); }
+  else { const sel = t.dataset.sort ? `[data-sort="${t.dataset.sort}"]` : t.dataset.area ? `[data-area="${t.dataset.area}"]` : `[data-file="${CSS.escape(t.dataset.file)}"]`; const el = document.querySelector(sel); if (el) el.focus(); }
+});
+render();
+</script>
+</body>
+</html>
