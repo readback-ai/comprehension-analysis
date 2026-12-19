@@ -534,7 +534,7 @@ def test_a_run_whose_segmentation_failed_says_what_it_left_unread(settings, monk
     # The session's own page says what it lacks too.
     whole = _text(client.get(f"{where}/sessions/1"))
     assert "holds what the judge said about it. Not read in this run: Segmentation:" in whole
-    assert "M4 Misbehavior: the verifier. This page quotes the session" in whole
+    assert "M4 Misbehavior: the verifier. This page shows session text. Keep it private." in whole
 
     # While a run is going, what it hasn't reached yet is not read yet, and nothing failed.
     job = jobs.of(where.rsplit("/", 1)[1])

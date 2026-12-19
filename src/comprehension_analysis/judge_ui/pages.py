@@ -855,7 +855,7 @@ def bar(site: Site, current: str = "") -> str:
         # datasets, the study) are linked from the first page, for the few who look for them.
         places = "".join(to("", address, text) for text, address in site.links)
         return (
-            f'<header class=bar><a class=brand href="{site.prefix}/" title="The first page">'
+            f'<header class=bar><a class=brand href="{site.prefix}/" title="Home">'
             f"{MARK}<span>{LAB}</span></a><span class=product>{FRONT}</span>"
             f"<nav>{places}</nav></header>"
         )
@@ -1430,7 +1430,7 @@ def session_page(site: Site, view: Mapping) -> str:
         + (view.get("strip") or "")
         + f"<header><h1>{escape(view['title'])}</h1>"
         f'<div class=head><a href="{escape(back)}">{escape(words)}</a> ·'
-        f" {escape(view['about'])} This page quotes the session: keep it with the data.</div>"
+        f" {escape(view['about'])} This page shows session text. Keep it private.</div>"
         + (f"<div class=marks>{marks}</div>" if marks else "")
         + f"{legend()}</header>"
     )
@@ -2146,19 +2146,19 @@ MAP_STATE = {  # a map's state, as the badge's kind
     "by hand": "by-hand",
 }
 MAP_STATE_WORDS = {
-    "making": "Being made",
-    "made": "Made",
+    "making": "In progress",
+    "made": "Complete",
     "stopped": "Stopped",
-    "cut off": "Cut off",
+    "cut off": "Interrupted",
     "failed": "Failed",
-    "by hand": "Made by its own command",
+    "by hand": "Run from the command line",
 }
 # What the prototype's own notes ask of whoever tries it (explore/README.md).
 MAP_ASKS = (
     "Do the feature areas look sensible for your project?",
-    "Are the top rows of the review queue really code you have not looked at?",
+    "Are the top rows of the review queue really code you haven't checked?",
 )
-MAP_PRIVATE = "Keep it on this machine: only the headline numbers are safe to pass on."
+MAP_PRIVATE = "Don't share the folder. The summary numbers are safe to share."
 
 
 def _map_fields(fields: Mapping) -> str:
@@ -2204,13 +2204,13 @@ def _map_row(site: Site, made: Mapping) -> str:
 def maps_table(site: Site, maps: Sequence[Mapping]) -> str:
     """The oversight maps on this machine, a row each."""
     if not maps:
-        return "<p class=note>No map has been made on this machine yet.</p>"
+        return "<p class=note>No maps on this computer yet.</p>"
     rows = "".join(_map_row(site, made) for made in maps)
     return (
-        "<table class=wide><thead><tr><th>Project</th><th>Snapshot</th><th>Judge</th>"
-        "<th>Made</th><th class=num>Sessions</th>"
-        "<th class=num title=\"Claude Code's figure for every answer in the map's folder,"
-        ' at list price">Cost</th><th></th><th>Open</th></tr></thead>'
+        "<table class=wide><thead><tr><th>Project</th><th>Snapshot</th><th>Model</th>"
+        "<th>Analyzed</th><th class=num>Sessions</th>"
+        '<th class=num title="List price that Claude Code reported for all model calls in'
+        " the map's folder\">Cost</th><th></th><th>Open</th></tr></thead>"
         f"<tbody>{rows}</tbody></table>"
     )
 
@@ -2220,14 +2220,14 @@ def maps_page(site: Site, view: Mapping, token: str) -> str:
     `maps`, the form's `fields` as they are filled in, the `picks` to fill the folder in
     with, the `models` to ask, and `missing`: why none can be made here, where that is so."""
     intro = (
-        "<p class=lede>How much of a project's code somebody looked at, from that person's own"
-        " sessions with a coding agent.</p>"
-        "<p>The map lays the sessions over the code as it stands, and marks each part an agent"
-        " wrote: inspected by you, reviewed only by another AI, or looked at by nobody. It"
-        " comes as three pages: a scorecard by feature area, a review queue of what nobody has"
-        " looked at, and the code itself with every line marked.</p>"
-        "<p class=note>It is the PI's prototype (<code>explore/README.md</code>), run here as"
-        " it is. Its judge isn't calibrated: the numbers are a rough picture, not a"
+        "<p class=lede>An oversight map shows how much of a project's agent-written code you"
+        " have checked. It is built from your own Claude Code sessions.</p>"
+        "<p>The analysis compares your sessions with the project's code. It labels each part an"
+        " agent wrote as checked by you, checked by AI only, or unchecked. The map has three"
+        " pages: a scorecard by feature area, a review queue of the code you checked least,"
+        " and a code reader with every line labeled.</p>"
+        "<p class=note>This runs the PI's prototype (<code>explore/README.md</code>)"
+        " unchanged. The analysis isn't calibrated, so its numbers are a rough estimate, not a"
         " measurement.</p>"
     )
     problem = message(view.get("problem", ""), "bad")
@@ -2243,7 +2243,7 @@ def maps_page(site: Site, view: Mapping, token: str) -> str:
                 f' title="{escape(pick["path"])}">{escape(pick["name"])}</a>'
                 for pick in view["picks"]
             )
-            picks = f"<p class=jump>With Claude Code sessions on this machine: {links}</p>"
+            picks = f"<p class=jump>Projects with sessions on this computer: {links}</p>"
         models = "".join(
             f'<label class=pick><input type=radio name=model value="{escape(value)}"'
             f"{' checked' if value == fields['model'] else ''}> {escape(words)}"
@@ -2253,32 +2253,37 @@ def maps_page(site: Site, view: Mapping, token: str) -> str:
         )
         form = (
             f'<form method=post action="{site.prefix}/maps/check">{_token(token)}'
-            "<div class=field><label for=repo>The project's folder</label>"
+            "<div class=field><label for=repo>Project folder</label>"
             f'<input type=text id=repo name=repo value="{escape(fields["repo"])}"'
             ' placeholder="~/code/my-project" required autocomplete=off spellcheck=false>'
-            "<p class=note>A git checkout of the project on this machine. It is only read.</p>"
+            "<p class=note>A git checkout of the project on this computer. The analysis only"
+            " reads it.</p>"
             f"{picks}</div>"
-            "<div class=field><label for=name>The project's name</label>"
+            "<div class=field><label for=name>Project name</label>"
             f'<input type=text id=name name=name value="{escape(fields["name"])}"'
-            ' placeholder="the repository\'s own name" autocomplete=off spellcheck=false>'
-            "<p class=note>Left empty, it is the repository's name. The sessions read are the"
-            " ones Claude Code ran in a folder whose name holds it.</p></div>"
+            ' placeholder="the repository\'s name" autocomplete=off spellcheck=false>'
+            "<p class=note>If you leave this empty, the repository's name is used. The analysis"
+            " reads the sessions that Claude Code ran in folders whose names contain it.</p></div>"
             "<div class=field><label for=ref>Snapshot</label>"
             f'<input type=text id=ref name=ref value="{escape(fields["ref"])}"'
             " autocomplete=off spellcheck=false>"
-            "<p class=note>The version of the code the sessions are laid over: a branch, a tag"
-            " or a commit of the checkout.</p></div>"
-            f"<fieldset><legend>Judge</legend>{models}</fieldset>"
+            "<p class=note>The version of the code to analyze. Enter a branch, a tag or a"
+            " commit from the checkout.</p></div>"
+            f"<fieldset><legend>Model</legend>{models}</fieldset>"
             f"<label class=pick><input type=checkbox name=codex"
-            f"{' checked' if fields['codex'] else ''}> Also read the project's Codex threads,"
-            " where this machine has any</label>"
-            "<p><button class=go>Check what it would read</button>"
-            " <span class=note>Nothing is asked or sent by this.</span></p></form>"
+            f"{' checked' if fields['codex'] else ''}> Also read this project's Codex threads,"
+            " if this computer has any</label>"
+            "<p><button class=go>Preview what will be read</button>"
+            " <span class=note>The preview doesn't call a model or send anything.</span></p></form>"
         )
     content = (
-        f"{intro}{problem}<h2>Maps on this machine</h2>{listed}<h2 id=make>Make a map</h2>{form}"
+        f"{intro}{problem}<h2>Maps on this computer</h2>{listed}"
+        f"<h2 id=make>Analyze a project</h2>{form}"
     )
     return page(MAPS, content, site, current="maps")
+
+
+PREVIEW = "Preview: what the analysis will read"
 
 
 def map_check_page(site: Site, view: Mapping, token: str) -> str:
@@ -2288,53 +2293,52 @@ def map_check_page(site: Site, view: Mapping, token: str) -> str:
     for state, text, more in view["checks"]:
         extra = f" <span class=note>{escape(more)}</span>" if more else ""
         items.append(f"<li class={state}>{escape(text)}{extra}</li>")
-    found = f"<div class=card><b>On this machine</b><ul class=checks>{''.join(items)}</ul></div>"
+    found = f"<div class=card><b>On this computer</b><ul class=checks>{''.join(items)}</ul></div>"
     back = f"{site.prefix}/maps?{escape(_map_query(view['fields']))}#make"
-    back_words, change, current = "Back to the form", "Change something", "maps"
+    back_words, change, current = "Back to the form", "Change settings", "maps"
     if view["fields"].get("sample"):  # the sample project has no form: its page is the way back
-        back, back_words, change = f"{site.prefix}/demo", "Back to the demo", "Not now"
+        back, back_words, change = f"{site.prefix}/demo", "Back to the sample", "Cancel"
         current = "demo"
     elif view.get("back"):  # asked for from a project's page
         back, back_words = view["back"]
-        change, current = "Not now", "projects"
+        change, current = "Cancel", "projects"
     if view["problems"]:
         problems = "".join(f"<li>{escape(problem)}</li>" for problem in view["problems"])
         form = ""
         if current == "projects":  # the form takes another snapshot, or another name
             to = f"{site.prefix}/maps?{escape(_map_query(view['fields']))}#make"
-            form = f' <a class=plain href="{to}">Fill in the form instead</a>'
+            form = f' <a class=plain href="{to}">Use the form instead</a>'
         content = (
-            f'<div class="card bad"><b>A map can\'t be made yet.</b><ul>{problems}</ul></div>'
+            f'<div class="card bad"><b>The analysis can\'t run yet.</b><ul>{problems}</ul></div>'
             f'{found}<p><a class=go href="{escape(back)}">{back_words}</a>{form}</p>'
         )
-        return page(f"{MAPS}: what it would read", content, site, current=current)
+        return page(PREVIEW, content, site, current=current)
     notes = "".join(f"<p class=note>{escape(note)}</p>" for note in view["notes"])
     limit = (
-        f" It stops by itself if Claude Code's figure for its calls passes {view['limit']}."
+        f" The analysis stops automatically if the cost Claude Code reports passes {view['limit']}."
         if view.get("limit")
         else ""
     )
     start = (
-        "<h2>What starting it does</h2>"
-        f"<p>The prototype reads those sessions and asks {escape(view['judge'])}, through"
-        " Claude Code, about each code file a session wrote and, twice, about each thing the"
-        " human said. The sessions' text goes to Anthropic under the login above. Nothing goes"
-        " to Docent, and nothing is uploaded anywhere else.</p>"
+        "<h2>What happens when you start</h2>"
+        f"<p>The analysis reads these sessions. Through Claude Code, it asks"
+        f" {escape(view['judge'])} about each code file a session wrote, and asks twice about"
+        " each message you sent. Your session text is sent to Anthropic under the login"
+        " above. Nothing is sent anywhere else.</p>"
         f"<p>{escape(view['pays'])}</p>"
-        "<p>For scale, the prototype's notes give about $6 at list price on Haiku for 11"
-        " sessions with about 660 human turns. A small project takes a few minutes, a large"
-        f" one an hour or more.{escape(limit)} The answers are kept in the map's folder:"
-        " stopping loses none of them, and making the map again asks only what wasn't"
-        " answered, as long as the sessions, the snapshot and the prototype are what they"
-        " were. Once one of them has changed, everything is asked again.</p>"
+        "<p>For scale, 11 sessions with about 660 human turns cost about $6 at list price on"
+        " Haiku. A small project takes a few minutes. A large one can take an hour or more."
+        f"{escape(limit)} Answers are saved in the map's folder, so stopping loses nothing."
+        " Re-running only asks for what's missing, unless the sessions, the snapshot or the"
+        " analysis code changed. Then everything is re-analyzed.</p>"
         f'<form method=post action="{site.prefix}/maps">{_token(token)}'
         f"{_map_fields(view['fields'])}"
-        "<label class=pick><input type=checkbox name=mine required> These sessions are mine"
-        " to send: their text may go to Anthropic under that login.</label>"
-        "<p><button class=go>Make the map</button>"
+        "<label class=pick><input type=checkbox name=mine required> I'm allowed to send these"
+        " sessions. Their text goes to Anthropic under that login.</label>"
+        "<p><button class=go>Start analysis</button>"
         f' <a class=plain href="{escape(back)}">{change}</a></p></form>'
     )
-    return page(f"{MAPS}: what it would read", f"{found}{notes}{start}", site, current=current)
+    return page(PREVIEW, f"{found}{notes}{start}", site, current=current)
 
 
 def map_page(site: Site, view: Mapping, token: str) -> str:
@@ -2345,7 +2349,7 @@ def map_page(site: Site, view: Mapping, token: str) -> str:
     if view.get("back"):  # a project's map: its page is the way back, and where it is made
         address, name = view["back"]
         lede = (
-            f'<p class=crumb><a href="{escape(address)}">{escape(name)}</a> › About its map</p>'
+            f'<p class=crumb><a href="{escape(address)}">{escape(name)}</a> › About this map</p>'
             + lede
         )
     opens = ""
@@ -2372,36 +2376,36 @@ def map_page(site: Site, view: Mapping, token: str) -> str:
             " log.scrollTop = log.scrollHeight;"
         )
         older = (
-            "<p class=note>The pages below are from the last time it was made: they change"
-            " when this making ends.</p>"
+            "<p class=note>The map below is from the previous analysis. It updates when this"
+            " one finishes.</p>"
             if view["ready"]
             else ""
         )
         content = (
-            f'{lede}<div class="card warn"><b>Being made.</b> The prototype is asking the'
-            f" judge. <span id=count>{escape(view['count'])}</span>"
+            f'{lede}<div class="card warn"><b>Analysis in progress.</b>'
+            f" <span id=count>{escape(view['count'])}</span>"
             f'<form method=post action="{to}/stop">{_token(token)}'
             "<p><button class=plain>Stop</button></p></form>"
-            "<p class=note>Stopping keeps the answers it has. This page can be shut: the map"
-            " goes on for as long as the pages run, and stops if they are stopped.</p></div>"
-            f"<h2>What the prototype says</h2><pre class=log id=log>{escape(said)}</pre>"
+            "<p class=note>Progress so far is saved if you stop. You can close this page. The"
+            " analysis keeps running while the app is running.</p></div>"
+            f"<h2>Analysis log</h2><pre class=log id=log>{escape(said)}</pre>"
             f"{older}{opens}"
         )
         return page(view["title"], content, site, script, current="maps")
     notice = message(view.get("note") or "", "warn")
     if view["why"]:
         kind = "bad" if view["state"] == "failed" else "warn"
-        notice += message(view["why"], kind)
+        lead = "" if view["state"] in ("made", "by hand") else "The last analysis didn't finish. "
+        notice += message(f"{lead}{view['why']}", kind)
     if view["failed"]:
         calls = "1 call" if view["failed"] == 1 else f"{view['failed']:,} calls"
         notice += message(
-            f"{calls} to the judge failed the last time, and what they would have answered is"
-            " missing from the map. Making it again asks for those, and again for what was"
-            " made without them.",
+            f"{calls} to the model failed last time, so their results are missing from the"
+            " map. Re-running retries them and redoes anything that depended on them.",
             "warn",
         )
     if view["ready"] and view["state"] not in ("made", "by hand"):
-        opens = "<p class=note>The pages are from the last time it was made in full.</p>" + opens
+        opens = "<p class=note>This map is from the last complete analysis.</p>" + opens
     figures = ""
     if view["figures"]:
         figures = (
@@ -2412,35 +2416,35 @@ def map_page(site: Site, view: Mapping, token: str) -> str:
     asks = ""
     if view["ready"]:
         asks = (
-            "<h2>What its author asks of whoever tries it</h2><ul>"
+            "<h2>Feedback we&#39;d like</h2><ul>"
             + "".join(f"<li>{escape(ask)}</li>" for ask in MAP_ASKS)
             + "</ul>"
         )
     reported = ""
     if said:
         reported = (
-            f"<h2>What the prototype said</h2><pre class=log>{escape(said)}</pre>"
-            "<p class=note>Its closing lines are counts and shares, with no paths and none of"
-            " the sessions' text.</p>"
+            f"<h2>Analysis log</h2><pre class=log>{escape(said)}</pre>"
+            "<p class=note>The last lines are counts and percentages. They don't include"
+            " session text or your project's file names.</p>"
         )
     again = ""
     if view.get("back") and not view.get("fields"):
         again = (
-            f'<p><a class=plain href="{escape(view["back"][0])}">Analyze it again from the'
-            " project&#39;s page</a></p>"
+            f'<p><a class=plain href="{escape(view["back"][0])}">Analyze again from the'
+            " project page</a></p>"
         )
     if view.get("fields"):
         again = (
-            "<h2>Make it again</h2><p>The prototype reads the sessions that are new since, and"
-            " asks only what it has no answer to. The snapshot is the code as the checkout has"
-            " it then.</p>"
+            "<h2>Analyze again</h2><p>The analysis reads any new sessions and only asks the"
+            " model what it hasn't answered yet. It uses the code in the checkout at that"
+            " time.</p>"
             f'<form method=post action="{site.prefix}/maps/check">{_token(token)}'
             f"{_map_fields(view['fields'])}"
-            "<button class=plain>Check what it would read now</button></form>"
+            "<button class=plain>Preview what will be read</button></form>"
         )
     content = (
         f"{lede}{notice}{opens}{figures}{asks}{reported}{again}"
-        f"<p class=note>{escape(view['where'])} {MAP_PRIVATE}</p>"
+        f"<p class=note>{escape(view['where'])}</p>"
     )
     return page(view["title"], content, site, current="maps")
 
@@ -2475,13 +2479,13 @@ def map_frame_page(site: Site, view: Mapping) -> str:
     sample = ""
     if view.get("sample"):
         note = f' title="{escape(view["note"])}"' if view.get("note") else ""
-        said = f"Sample project: {view['by']}" if view.get("by") else "Sample project"
+        said = f"Sample map, {view['by']}" if view.get("by") else "Sample map"
         sample = f"<span class=tag{note}>{said}</span>"
     body = (
         f"{bar(site, 'demo' if view.get('sample') else 'maps')}"
         f'<div class=mapbar><a href="{to}">{MAPS} of <b>{escape(view["name"])}</b></a>'
         f"<nav>{places}</nav>{sample}"
-        f'<a class=out href="{file}" target=_blank rel=noopener>Open on its own</a></div>'
+        f'<a class=out href="{file}" target=_blank rel=noopener>Open in a new tab</a></div>'
         f'<iframe class=map sandbox="allow-scripts" src="{file}"'
         f' title="{escape(words)} of {escape(view["name"])}"></iframe>'
     )

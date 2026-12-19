@@ -94,7 +94,7 @@ summary { cursor:pointer; color:var(--mute); font-size:12px; }
   <span id="fpath"></span>
   <span id="fsum"></span>
   <span class="legend" id="legend"></span>
-  <span>Judge run <span class="seg" id="run"><button data-r="a">a</button><button data-r="b">b</button></span></span>
+  <span>Run <span class="seg" id="run"><button data-r="a">A</button><button data-r="b">B</button></span></span>
   <a href="scorecard.html">Scorecard</a>
   <a href="queue.html">Queue</a>
 </div>
@@ -125,7 +125,7 @@ const nl = n => n + (n === 1 ? ' line' : ' lines');
 const stamp = ts => ts ? new Date(ts * 1000).toISOString().slice(0, 16).replace('T', ' ') : 'unknown';
 
 $('legend').innerHTML = [2, 1, 0].map(k => `<span>${dot(k)}${LEVELS[k]}</span>`).join('') +
-  `<span title="Human-written lines, agent lines with no session here, comments and docstrings, and support code are not scored">${dot(null)}Not scored</span>`;
+  `<span title="Not scored: human-written lines, agent-written lines with no session on this computer, comments and docstrings, and support code">${dot(null)}Not scored</span>`;
 
 // ---- per-run numbers
 function compute() {
@@ -149,7 +149,7 @@ function renderFiles() {
   $('files').innerHTML = P.files.filter(f => !q || f.path.toLowerCase().includes(q)).map(f => {
     const lv = S.fileLv.get(f.path), tot = lv ? lv[0] + lv[1] + lv[2] : 0, k = f.path.lastIndexOf('/');
     const share = tot ? pct(lv[2] / tot) : '–';
-    const tip = f.path + (tot ? ` — ${fmt(tot)} scored lines, ${share} inspected by you` : ' — no scored lines');
+    const tip = f.path + (tot ? `: ${fmt(tot)} scored lines, ${share} checked by you` : ': no scored lines');
     return `<div class="fi${S.f === f ? ' on' : ''}" data-p="${esc(f.path)}" title="${esc(tip)}"><span class="fn">${esc(f.path.slice(k + 1))}</span>` +
       `<span class="fd">${esc(k > 0 ? f.path.slice(0, k) : '')}</span>${tot ? levelBar(lv, 30) : ''}<span class="fs">${share}</span></div>`;
   }).join('') || '<div class="fi" style="color:var(--mute)">No file matches</div>';
@@ -186,7 +186,7 @@ function renderTop() {
 function lineTitle(li) {
   if (!li) return '';
   if (li.other) return 'Not scored: ' + OTHER_NAME[li.other];
-  return `${LEVELS[li.level]}: ${M.bands[li.band]}` + (li.early != null ? `. Rewritten since: the earlier version was “${M.bands[li.early]}” (${low(levelOf(li.early))})` : '');
+  return `${LEVELS[li.level]}: ${M.bands[li.band]}` + (li.early != null ? `. Rewritten since. The earlier version was “${M.bands[li.early]}” (${low(levelOf(li.early))})` : '');
 }
 function headHtml(idx, cont) {
   const p = S.f.parts[idx], b = partBand(idx), sup = b == null;
@@ -216,7 +216,7 @@ function renderOutline() {
     const n = st ? st.lines : S.partRows[idx].filter(r => !r.classList.contains('bl')).length;
     const meta = sup ? `${nl(n)} · support code, not scored` : `${nl(n)} · ${esc(M.bands[b])}` + (st && st.stale ? ` · ${st.stale} rewritten since` : '');
     return `<div class="oi${sup ? ' sup' : ''}" data-p="${idx}" title="${esc(p.what)}">${dot(sup ? null : levelOf(b))}<div><div class="w">${esc(p.what)}</div><div class="m">${meta}</div></div></div>`;
-  }).join('') || '<div class="oi sup"><div class="m">No session-written parts in this file</div></div>';
+  }).join('') || '<div class="oi sup"><div class="m">No agent-written parts in this file</div></div>';
 }
 
 // ---- selection (class toggles only)
@@ -266,7 +266,7 @@ function noteHtml(e, part, lines) {
     `<div class="s"><span title="${esc(ses ? `${ses.product} session ${ses.prefix}, ${ses.dates}` : '')}">Session ${esc(e.s)}, turn ${e.n}</span> · ${day(e.t)}</div>` +
     `<div class="y">${esc(e.why || 'No reason recorded')}</div>` + (BASIS[e.basis] ? `<div class="s">Known ${esc(BASIS[e.basis])}</div>` : '');
   if (pasted) h += `<span class="tag" title="${esc((t && t.pasted) || 'The turn was a pasted AI review')}">Pasted AI review${e.was ? ` · would otherwise count as “${esc(KIND[e.was] || e.was)}”` : ''}</span>`;
-  if (old) h += `<span class="tag old" title="This evidence predates the last rewrite of these lines, so it counts only towards what an earlier version had">Applies to an earlier version` +
+  if (old) h += `<span class="tag old" title="This evidence is from before these lines were last rewritten, so it only counts for the earlier version">Applies to an earlier version` +
     (old < lines.length ? ` of ${old} of ${lines.length} lines` : '') + (oldSel ? ', including the selected line' : '') + `</span>`;
   if (t) h += `<details><summary>Your turn and the agent message before it</summary>` + (t.before ? `<div class="lab">Agent, just before</div><div class="turn ag">${esc(t.before)}</div>` : '') +
     `<div class="lab">You${t.ts ? ' · ' + stamp(t.ts) : ''}</div><div class="turn">${esc(t.text)}</div></details>`;
@@ -293,11 +293,11 @@ function renderNotes() {
       `<div class="meta">Part ${esc(p.id)} · session ${esc(p.s)}${p.names && p.names.length ? ` · <span style="font-family:var(--mono);font-size:11px">${esc(p.names.slice(0, 6).join(', '))}${p.names.length > 6 ? ', …' : ''}</span>` : ''}</div>`;
     const ev = [...r.ev].sort((x, y) => x.t - y.t);
     h += `<h4>Evidence · ${ev.length ? ev.length + ' note' + (ev.length === 1 ? '' : 's') + ', oldest first' : 'none'}</h4>`;
-    h += ev.map(e => noteHtml(e, p, lines)).join('') || `<div class="empty">No human turn touched this part. ` +
-      (r.told ? 'The agent described it to you in a message, and you did not respond to it.' : 'The agent never described it to you.') + `</div>`;
+    h += ev.map(e => noteHtml(e, p, lines)).join('') || `<div class="empty">You didn’t respond to this part in any session. ` +
+      (r.told ? 'The agent described it to you in a message.' : 'The agent never described it to you.') + `</div>`;
   } else if (S.line == null) {
-    if (S.gone) h = `<h3>${esc(S.gone.what)}</h3><div class="empty" style="margin-bottom:10px">Part ${esc(S.gone.id)} has no lines left in this snapshot of the file: its code was later rewritten or removed.</div>`;
-    h += `<div class="empty">Select a part in the outline, or click a line, to see who inspected it and the turns that count as evidence.</div>`;
+    if (S.gone) h = `<h3>${esc(S.gone.what)}</h3><div class="empty" style="margin-bottom:10px">Part ${esc(S.gone.id)} has no lines left in this snapshot of the file. Its code was later rewritten or removed.</div>`;
+    h += `<div class="empty">Select a part in the outline or click a line to see who checked it and which turns count as evidence.</div>`;
   }
   if (S.line != null) { h += lineHtml(S.line); anchor = anchor || S.rows[S.line]; }
   card.innerHTML = h; card.scrollTop = 0;

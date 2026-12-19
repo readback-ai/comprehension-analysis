@@ -121,7 +121,7 @@ def test_a_repositorys_folders_are_one_project_and_the_rest_is_scratch(tmp_path)
     assert [(group.name, group.count, group.trees) for group in groups] == [
         ("seedbank", 8, 7),
         ("kiln-log", 1, 1),
-        ("Not in a git project", 4, 4),
+        ("Not in a git repository", 4, 4),
     ]
     project, other, scratch = groups
     assert project.path == "~/code/seedbank" and project.checkout == str(seedbank)
@@ -131,7 +131,7 @@ def test_a_repositorys_folders_are_one_project_and_the_rest_is_scratch(tmp_path)
     # Which of the project's folders each is, as a page says it, the newest first.
     assert [member.tree for member in project.members] == [
         "",
-        "~/tmp/seedbank-try, which is gone",
+        "~/tmp/seedbank-try (folder no longer exists)",
         "working tree old-one",
         "",  # the second clone is a checkout too
         "working tree keen-tree",
@@ -264,7 +264,7 @@ def test_a_broken_working_tree_and_a_submodule_are_told_apart(tmp_path):
         ("vanished", 2),
         ("glaze", 1),
         ("kiln-log", 1),
-        ("Not in a git project", 1),
+        ("Not in a git repository", 1),
     ]
 
 
@@ -428,11 +428,11 @@ def test_uploaded_sessions_are_sorted_into_projects_like_the_machines_own(tmp_pa
     (odd / f"{ids[4]}.jsonl").write_bytes(_a_log(str(seedbank), ids[4], "Not an upload"))
     assert [(group.name, group.count, group.folders) for group in logs.groups()] == before
     assert "Not an upload" not in [s.starts for g in logs.groups() for s in logs.sessions(g)]
-    with pytest.raises(LocalError, match="isn't there any more"):
+    with pytest.raises(LocalError, match="no longer exists"):
         logs.read(f"{odd.name}/{ids[4]}.jsonl")
 
     # Without somewhere to keep them, none is taken.
-    with pytest.raises(LocalError, match="aren't kept here"):
+    with pytest.raises(LocalError, match="uploads aren't available here"):
         LocalLogs(machine.root, machine.home).keep("x.jsonl", longer)
 
 
@@ -469,8 +469,8 @@ def test_someone_says_where_the_code_of_uploaded_sessions_is(tmp_path):
     # What isn't a folder of a repository on this machine is refused, and so is saying it of
     # anything but uploaded sessions. Nothing is changed by either.
     for where, why in (
-        ("code/buoy", "give the folder's full path"),
-        ("~/code/nothing-here", "isn't a folder on this machine"),
+        ("code/buoy", "enter the folder's full path"),
+        ("~/code/nothing-here", "isn't a folder on this computer"),
         ("~/notes", "isn't in a git repository"),
         (str(home), "isn't in a git repository"),
     ):
@@ -478,7 +478,7 @@ def test_someone_says_where_the_code_of_uploaded_sessions_is(tmp_path):
             logs.place([folder], where)
     seedbank = next(group for group in logs.groups() if group.name == "seedbank")
     for other in (seedbank.folders[0], "uploaded./x", "../uploaded.x"):
-        with pytest.raises(LocalError, match="isn't a folder of uploaded sessions"):
+        with pytest.raises(LocalError, match="isn't an uploaded project"):
             logs.place([other], "~/code/buoy")
     assert [group.key for group in logs.groups() if group.uploaded] == [loose.key]
     # A file that says something else of where the code is says nothing.
@@ -492,7 +492,7 @@ def test_someone_says_where_the_code_of_uploaded_sessions_is(tmp_path):
         "y.jsonl", _a_log("/Users/ana/work/harbor-buoy", session[::-1][:8] + session[8:])
     )
     assert next(g for g in logs.groups() if g.name == "harbor-buoy").count == 2
-    with pytest.raises(LocalError, match="isn't a folder of uploaded sessions"):
+    with pytest.raises(LocalError, match="isn't an uploaded project"):
         logs.forget([folder, seedbank.folders[0]])
     assert (machine.uploads / kept.key).is_file()
     assert logs.forget([folder]) == 2

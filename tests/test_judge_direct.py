@@ -187,14 +187,14 @@ def test_the_pages_say_how_claude_code_is_signed_in(settings, claude):
     # Not signed in: the cost page says so, and nothing can be sent.
     claude.plan(signed_in="none")
     page = _text(client.get("/cost", params={**DIRECT, "row": "1"}))
-    assert "Claude Code isn't signed in on this machine. Run claude in a Terminal" in page
+    assert "Claude Code isn't signed in on this computer. Run claude in a terminal" in page
     assert "<button class=go disabled>Send to the judge</button>" in page
     refused = client.post("/runs", data={"token": TOKEN, **DIRECT, "row": "1", "mine": "on"})
-    assert refused.status_code == 409 and "isn't signed in on this machine" in _text(refused)
+    assert refused.status_code == 409 and "isn't signed in on this computer" in _text(refused)
     assert "Claude Code check" in _text(client.get("/check", params=asked))
     again, _, _ = _client(settings, claude_code=True)  # a page started now asks afresh
     home = _text(again.get("/"))
-    assert "<li class=optional>Claude Code isn't signed in on this machine." in home
+    assert "<li class=optional>Claude Code isn't signed in on this computer." in home
     assert "Only a judge reached through Claude Code needs it." in home
     assert not claude.asked
 

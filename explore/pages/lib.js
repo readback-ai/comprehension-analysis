@@ -1,8 +1,8 @@
 // PROTOTYPE shared helpers for the standalone pages. Loads after data.js (window.PROJECT, window.META).
-// Three levels everywhere in overviews: 2 = inspected by you, 1 = reviewed by another AI only, 0 = nobody.
+// Three levels everywhere in overviews: 2 = checked by you, 1 = checked by AI only, 0 = unchecked.
 const P = window.PROJECT, M = window.META;
-const LEVELS = ['Nobody', 'Another AI only', 'Inspected by you'];
-const LEVEL_COLOR = ['#b5b3aa', '#eda100', '#2a78d6'];   // nobody, AI only, you (validated to be told apart)
+const LEVELS = ['Unchecked', 'Checked by AI only', 'Checked by you'];
+const LEVEL_COLOR = ['#b5b3aa', '#eda100', '#2a78d6'];   // unchecked, AI only, you (validated to be told apart)
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const pct = x => Math.round(100 * x) + '%';
 const fmt = n => Math.round(n).toLocaleString();
@@ -35,7 +35,7 @@ function lineInfo(f, i, run) {
   if (prim < M.rank.ai_reviewed && pr && pr.ai) prim = M.rank.ai_reviewed;
   return {band: prim, level: levelOf(prim), early: early > prim ? early : null, part, idx: c};
 }
-const OTHER_NAME = {h: 'human-written', x: 'agent, no session here', d: 'comment or docstring', s: 'support code'};
+const OTHER_NAME = {h: 'human-written', x: 'agent-written, no session on this computer', d: 'comment or docstring', s: 'support code'};
 
 // Per-part numbers for a run: [{file, part, idx, area, lines, lv:[nobody, ai, you], first, last, stale, bands:{band:lines}}]
 // lines counts behaviour lines only; first/last are 0-based line indexes of the part in the file.

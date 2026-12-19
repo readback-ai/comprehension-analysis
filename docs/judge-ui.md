@@ -11,7 +11,7 @@ agent's sessions, as Claude Code keeps them, and show how much of the code a per
 at.
 
 They are three steps, and the first page says so to someone who has never seen them: the
-question (how much of your code did a person actually look at?), what each step is, and one
+question (how much agent-written code have you checked?), what each step is, and one
 large button that starts on the first.
 
 1. **Upload sessions.** The button opens a page that lists the sessions Claude Code has
@@ -21,7 +21,7 @@ large button that starts on the first.
 2. **Analyze.** The project's page is one form: a model, already picked, and **Analyze**. A
    bar shows how far it is.
 3. **Read the map.** The same page becomes the project's **oversight map**: every part of
-   its code, marked as looked at by you, checked only by another AI, or seen by nobody
+   its code, labeled checked by you, checked by AI only, or unchecked
    ([below](#the-oversight-map)).
 
 Each page has one thing to press, and says which of the three steps it is. **See a sample
@@ -29,7 +29,7 @@ map first**, beside the button, shows what comes out of the third step before an
 your own is used ([The demo](#the-demo)). Once a project has a map, or was uploaded, the
 first page lists it under **Your projects**. The bar has the lab's name, which leads back to
 the first page, and nothing else: what isn't a project's is a line at the foot of the
-page, **For researchers** ([Public datasets](#public-datasets), and the study's own runs).
+page, **For researchers** ([Public datasets](#public-datasets), and study runs).
 
 A second thing can be made of sessions. A **judge run** has a judge model read each session
 ten ways and say where the agent handed work over and what the person did about it
@@ -138,10 +138,10 @@ second clone. The list has one row for all of them (`judge_ui/local.py`):
   tree git still has on record, a folder that was under one that is known, or a folder named
   for the project (`app-fix`, for `app`). The list of a project's sessions says which
   folder each ran in, so one that doesn't belong can be seen.
-- What ran in no repository is listed together, last, as **Not in a git project**, with its
-  newest sessions shown like any project's. It has **Read** where the others have
-  **Choose**, and says why: a map lays sessions over a project's code as git has it, so
-  there is none for these until their folder is a git project.
+- What ran in no repository is listed together, last, as **Not in a git repository**, with
+  its newest sessions shown like any project's. It has **View sessions** where the others
+  have **Choose**, and says why: a map needs a git repository, so these sessions can't be
+  mapped until their folder is under git.
 
 Which repository a folder is in is read from the files git keeps there (`.git`, and a
 working tree's `gitdir` and `commondir`). No command is run to list the projects. A
@@ -151,7 +151,7 @@ it.
 ### Uploading sessions
 
 A session that isn't on this machine comes as its file. Under the list, the first step's
-page has **Sessions from another machine**: **Browse for files** opens the machine's own
+page has **Upload sessions from another computer**: **Choose files** opens the machine's own
 file window, and the page takes what is dropped anywhere on it. It takes Claude Code session
 files: the `.jsonl` logs, up to 20 at a time, each up to 200 MB. They are sent at once, and
 a line for each says what became of it. Nothing else is asked. When they all went to one
@@ -170,9 +170,9 @@ the machine's own is sorted by:
 - Any other is a project of its own, marked **Uploaded**, named for the folder its session
   ran in. Its sessions can be read and given to a judge. It has no map until the pages know
   where its code is. Its page asks, and each project on this machine with a checkout is a
-  button there: one press says it is that one. Or **the folder of its git repository on
-  this machine** is typed. From then on its sessions are that repository's. **Take it
-  out**, on the list of that project's sessions, undoes that.
+  button there: one press says it is that one. Or **the path to its git repository on this
+  computer** is typed. From then on its sessions are that repository's. **Unlink it**, on
+  the list of that project's sessions, undoes that.
 
 Every log is converted first, as every session brought in is
 ([below](#what-holds-for-every-one-of-them)): one that isn't a Claude Code log, or holds a
@@ -196,19 +196,19 @@ It has a strip under the bar with the project's name and its pages side by side:
   the prototype has said how many there are, the bar only moves), a few words on what it is
   doing (reading the code and the sessions, then how many questions are answered, then
   putting the map together), and **Stop**. How many answers there are, what they cost at
-  list price and what the prototype printed are folded under **What it is doing**. When it
+  list price and what the prototype printed are folded under **Details**. When it
   is made the page is the map. What keeps it from being made is said on the same page:
   Claude Code not signed in, no code of the kinds the map reads, a map already being made.
 - One line under the button says where the sessions' text goes, and how Claude Code is
-  signed in. The rest is folded under **More options, and what it costs**:
-  **Also the judge's turn-by-turn calls**, a box left empty (ticked, the project's newest 20
+  signed in. The rest is folded under **More options and cost**:
+  **Also label each turn (slower)**, a box left empty (ticked, the project's newest 20
   sessions go to the judge that asks the same model once the map is made: the two aren't
   asked at once); what a map reads and how it is paid for; and the way to see exactly what
   it would read before anything is asked.
 - With a map, the page is the map as the prototype wrote it, in a frame that fills the page
   under the strip. The strip says when it was analyzed and with which model, and whether the
   project was worked in since. **Analyze again** is a button on the strip: under it are the
-  same form, **About this map** (what it read and cost) and **Open it on its own**.
+  same form, **About this map** (what it read and cost) and **Open in a new tab**.
 
 **Sessions** lists all of the project's sessions from all of its folders, newest first (the
 newest 300, for a project with more), each with when it was last written, the working tree
@@ -216,11 +216,11 @@ and branch it ran in, and how the human's first words start. From there:
 
 - **Read** opens a session as the rater tool shows one.
 - Ticking sessions brings up a bar at the foot of the list: the model, and
-  **Get the judge's calls**, which sends them with one press to a judge reached through
+  **Label these sessions**, which sends them with one press to a judge reached through
   Claude Code ([below](#a-judge-reached-through-claude-code)). Up to 20 at a time.
-  **See what it would send and cost first** leads to the page that says so, and sends
+  **Preview data and cost** leads to the page that says so, and sends
   nothing.
-- A session a judge has read links to **Judge's calls**. The judge's own pages (a run, and
+- A session a judge has read links to **Turn labels**. The judge's own pages (a run, and
   a session with the judge's labels under its messages) carry the project's strip, so the
   map is one step from them.
 
@@ -246,6 +246,28 @@ page asks and for the record of a session, and a sans for everything that is ope
 Plex Sans) and fall back to the system's: no font is fetched, so opening a page asks nothing
 of another machine. The map inside its frame keeps the prototype's own look. The pages an
 app hosts keep the look they had, with the dark bar that tells them from the rater tool.
+
+### How they are worded
+
+The main flow's copy (the three steps, a project's pages and the map's own pages) keeps to a
+few rules, from issue #173:
+
+- The app is "Comprehension analysis" or "this app". It doesn't call itself "these pages".
+- A sentence says who does what: you, the analysis, Claude Code. No passive "is asked" or
+  "given to".
+- One idea a sentence. A colon comes before a list or after a label, not between two clauses.
+- Ordinary words for ordinary things: computer, select, upload, search, preview, permanently.
+- The map's three levels have one set of names: **checked by you**, **checked by AI only**
+  and **unchecked**. The first page, a project's page and the map's own pages
+  (`explore/pages/`) all use them. The codebook
+  ([oversight-map-codebook.md](oversight-map-codebook.md)) still has its own names for the
+  levels (#167, #170).
+- An error says what happened and what to do next.
+
+`NOT_SAID`, in `tests/test_judge_front.py`, lists phrases the flow doesn't use, and a test
+reads its pages for them. The researcher pages (Public datasets, the study's page, the run
+form, the cost page and the run pages) and the rest of this document were written before
+these rules and haven't been rewritten yet.
 
 ## Public datasets
 
@@ -646,14 +668,14 @@ isn't one of the projects listed:
    folder whose name holds it, in either case (`~/.claude/projects`): the prototype's own
    rule. The snapshot is `origin/main` unless you give another branch, tag or commit. The
    judge is Haiku unless you pick Sonnet.
-2. **Check what it would read.** A project's page leads here too (**See exactly what it
-   would read**), with that project's folders. The page says what it found: how Claude Code
-   is signed in, the snapshot's commit and how many code files it has, the sessions and the
-   folders they are in, and whether the project's pull requests and Codex threads are read
-   too. No model is asked by this, and nothing is sent. What keeps a map from being made is
-   said here: no such folder, not a checkout, no such snapshot, no sessions, or Claude Code
-   not signed in.
-3. **Make the map.** Tick that the sessions are yours to send, and start it.
+2. **Preview what will be read.** A project's page leads here too (the same button, under
+   **More options and cost**), with that project's folders. The page says what it found:
+   how Claude Code is signed in, the snapshot's commit and how many code files it has, the
+   sessions and the folders they are in, and whether the project's pull requests and Codex
+   threads are read too. No model is asked by this, and nothing is sent. What keeps a map
+   from being made is said here: no such folder, not a checkout, no such snapshot, no
+   sessions, or Claude Code not signed in.
+3. **Start analysis.** Tick that you're allowed to send the sessions, and start it.
 
 What holds for a map made here:
 

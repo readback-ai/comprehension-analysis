@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Inspection scorecard</title>
+<title>Oversight map</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -87,21 +87,21 @@
     <p class="sub" id="sub"></p>
     <div class="headline" id="figs"></div>
     <div id="total"></div>
-    <p class="explain">Each line of code an agent wrote in these sessions gets the strongest engagement found for it: <b>inspected by you</b> means you looked at the code, its output or the agent's report on it; <b>another AI only</b> means a reviewing model checked it but you did not; <b>nobody</b> means no one reviewed it after the agent wrote it.</p>
+    <p class="explain">Each line an agent wrote in these sessions is labeled with the closest check it got. <b>Checked by you:</b> you looked at the code, its output, or the agent's report on it. <b>Checked by AI only:</b> an AI reviewer checked it and you didn't. <b>Unchecked:</b> no one reviewed it after the agent wrote it.</p>
   </header>
 
   <div class="controls">
-    <fieldset><legend>Judge run</legend>
+    <fieldset><legend>Run</legend>
       <span class="seg" id="run">
-        <label><input type="radio" name="run" value="a" checked>a</label>
-        <label><input type="radio" name="run" value="b">b</label>
+        <label><input type="radio" name="run" value="a" checked>A</label>
+        <label><input type="radio" name="run" value="b">B</label>
       </span>
     </fieldset>
     <fieldset><legend>Code</legend>
       <span class="seg" id="kind">
         <label><input type="radio" name="kind" value="core" checked>Core logic</label>
         <label><input type="radio" name="kind" value="test">Tests</label>
-        <label><input type="radio" name="kind" value="all">All session-written code</label>
+        <label><input type="radio" name="kind" value="all">All agent-written code</label>
       </span>
     </fieldset>
     <span class="spacer"></span>
@@ -115,8 +115,8 @@
   </table>
 
   <section>
-    <h2>Where the unreviewed code is</h2>
-    <p class="sub">The feature areas holding the most lines you have not inspected, for the current filter. <a href="queue.html">See the full list in the review queue</a>.</p>
+    <h2>Largest areas you haven't checked</h2>
+    <p class="sub">Feature areas with the most lines you haven't checked, under the current filter. <a href="queue.html">See the full list in the review queue</a>.</p>
     <div class="where" id="where"></div>
   </section>
 </main>
@@ -125,7 +125,7 @@
 <script src="lib.js"></script>
 <script>
 const FILTERS = {core: isCore, test: isTest, all: null};
-const KIND_LABEL = {core: 'core logic', test: 'tests', all: 'all session-written code'};
+const KIND_LABEL = {core: 'core logic', test: 'tests', all: 'all agent-written code'};
 const state = {run: 'a', kind: 'core', sort: 'lines', dir: -1, openAreas: new Set(), openFiles: new Set()};
 const $ = id => document.getElementById(id);
 const sw = k => `<i class="sw" style="background:${LEVEL_COLOR[k]}"></i>`;
@@ -135,7 +135,7 @@ const share = (r, k) => r.lines ? r.lv[k] / r.lines : 0;
 const COLS = [
   {key: 'name', label: 'Feature area', val: r => r.name.toLowerCase()},
   {key: 'lines', label: 'Lines', num: 1, val: r => r.lines},
-  {key: 'bar', label: 'Who looked at it'},
+  {key: 'bar', label: 'Review level'},
   {key: 'you', label: sw(2) + LEVELS[2], num: 1, val: r => share(r, 2)},
   {key: 'ai', label: sw(1) + LEVELS[1], num: 1, val: r => share(r, 1)},
   {key: 'nobody', label: sw(0) + LEVELS[0], num: 1, val: r => share(r, 0)},
@@ -180,12 +180,12 @@ function renderHeader(areas) {
   const tot = lv[0] + lv[1] + lv[2];
   $('figs').innerHTML = [2, 1, 0].map(k =>
     `<div class="fig"><b>${tot ? pct(lv[k] / tot) : '–'}</b><span>${sw(k)}${LEVELS[k]}</span><small>${plural(lv[k], 'line')}</small></div>`).join('') +
-    `<div class="fig"><b>${fmt(tot)}</b><span>Lines of ${esc(KIND_LABEL[state.kind])}</span><small>${plural(files.size, 'file')} in ${plural(areas.length, 'area')}, judge run ${state.run}</small></div>`;
+    `<div class="fig"><b>${fmt(tot)}</b><span>Lines of ${esc(KIND_LABEL[state.kind])}</span><small>${plural(files.size, 'file')} in ${plural(areas.length, 'area')}, run ${state.run.toUpperCase()}</small></div>`;
   $('total').innerHTML = tot ? levelBar(lv, 600) : '';
 }
 
 function renderRows(areas) {
-  if (!areas.length) { $('rows').innerHTML = `<tr><td colspan="7" class="empty">No session-written lines match this filter.</td></tr>`; return; }
+  if (!areas.length) { $('rows').innerHTML = `<tr><td colspan="7" class="empty">No agent-written lines match this filter.</td></tr>`; return; }
   let h = '';
   for (const a of sorted(areas.map(a => (a.count = a.files.length, a)))) {
     const open = state.openAreas.has(a.i);
@@ -224,9 +224,9 @@ function render() {
   renderHeader(areas); renderHead(); renderRows(areas); renderWhere(areas);
 }
 
-$('title').textContent = P.name + ': how much of the code you inspected';
+$('title').textContent = P.name + ' oversight map';
 $('sub').textContent = `Snapshot ${P.snapshot} · ${plural(P.sessions.length, 'coding-agent session')}`;
-document.title = P.name + ' – inspection scorecard';
+document.title = P.name + ' oversight map';
 
 document.addEventListener('change', e => {
   if (e.target.name === 'run') state.run = e.target.value;

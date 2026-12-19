@@ -48,10 +48,10 @@ from comprehension_analysis.judge_ui.pages import (
     setup_card,
 )
 
-QUESTION = "How much of your code did a person actually look at?"
+QUESTION = "How much agent-written code have you checked?"
 WHAT = (
-    "When a coding agent writes code for you, you read some of it, another AI checks some,"
-    " and some nobody looks at. This shows you which is which."
+    "See which parts of agent-written code you checked, which only another AI checked, and"
+    " which no one checked."
 )
 # The way through the pages, in the order it is gone: what each step is called on the strip
 # of steps, what the first page calls it, and what the first page says of it. The map's three
@@ -60,60 +60,59 @@ STEPS = (
     (
         "Upload sessions",
         "Upload your sessions",
-        "A session is one conversation with Claude Code. It saves each one on your machine,"
-        " and the next page finds them for you.",
+        "A session is one Claude Code conversation saved on your computer. They are listed"
+        " on the next page.",
     ),
     (
         "Analyze",
-        "Press Analyze",
-        "A Claude model reads the sessions next to the project&#39;s code. A small project"
-        " takes a few minutes.",
+        "Click Analyze",
+        "A Claude model reads the sessions and the project&#39;s code. This takes a few"
+        " minutes for a small project.",
     ),
     (
         "Read the map",
         "Read your oversight map",
-        "Every part of the code, marked: <span class='lv you'>looked at by you</span>,"
-        " <span class='lv ai'>checked only by another AI</span>, or"
-        " <span class='lv nobody'>seen by nobody</span>.",
+        "The code is broken into behavioral units. Each of them is labeled:"
+        " <span class='lv you'>checked by you</span>,"
+        " <span class='lv ai'>checked by AI only</span>, or"
+        " <span class='lv nobody'>unchecked</span>.",
     ),
 )
 UPLOAD = "Upload sessions"
-STAYS = "Everything stays on this machine until you press Analyze."
+STAYS = "Data is only shared externally when you click Analyze."
 PICK = "Which project do you want to check?"
 PICK_WORDS = (
-    "These are the sessions Claude Code has saved on this machine, a project at a time, with"
-    " how each one starts. Pick the project to check. Looking copies nothing and sends"
-    " nothing."
+    "These are the Claude Code sessions saved on this computer, grouped by project, with the"
+    " first message of each. Browsing this list doesn't copy or send anything."
 )
 NO_GIT = (
-    "These ran in folders that aren&#39;t git projects. A map lays sessions over a"
-    " project&#39;s code as git has it, so there is none for these: each can still be read."
-    " To map one, make its folder a git project first."
+    "These sessions ran in folders that aren&#39;t git repositories, so they can&#39;t be"
+    " mapped. You can still read them. To map one, put its folder under git first."
 )
-ELSEWHERE = "Sessions from another machine"
+ELSEWHERE = "Upload sessions from another computer"
 ELSEWHERE_WORDS = (
-    "Claude Code keeps a session as a file that ends in .jsonl. Up to {most} at a time: each"
-    " goes to the project its session ran in."
+    "Claude Code saves each session as a .jsonl file. Upload up to {most} at a time. Each is"
+    " added to the project it ran in."
 )
-MODEL_WORDS = "Haiku is quicker and uses less. Sonnet is the larger model."
+MODEL_WORDS = "Haiku is faster and cheaper. Sonnet is more capable."
 CALLS_WORDS = (
-    "After the map, a judge also labels what the person did at each turn of the newest"
-    " {most} sessions. It takes longer and asks the model more."
+    "After the map is built, a second pass labels how you responded at each turn of the"
+    " {most} most recent sessions. It takes longer and {more}."
 )
+CALLS_MORE = {True: "uses more of your plan", False: "costs more"}  # by whether a plan pays
 SCRATCH_WORDS = (
-    "Sessions that ran in a folder that is in no git repository on this machine. There is no"
-    " code to lay them over, so they have no oversight map: each can be read, and given to a"
-    " judge."
+    "These sessions ran in folders that aren't git repositories, so they can't be mapped."
+    " You can still read them and label their turns."
 )
 NO_CODE_WORDS = (
-    "These sessions were uploaded, and no folder on this machine was found for their"
-    " project. The oversight map lays sessions over the code they wrote, so it needs the"
-    " code: say where it is."
+    "These sessions were uploaded, and their project's code wasn't found on this computer."
+    " The map needs the code. Choose its folder below."
 )
 COPIED = (
-    "Reading a session copies its log into these pages' own folder. Nothing leaves this"
-    " machine until a model is asked."
+    "Opening a session copies its log into this app's data folder. Nothing leaves this"
+    " computer until you run an analysis or label sessions."
 )
+NO_MESSAGE = "No typed message at the start"
 UP = (
     '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 14V4m0 0'
     'L5.5 8.5M10 4l4.5 4.5M4 16.5h12" fill="none" stroke="currentColor" stroke-width="2"'
@@ -183,13 +182,16 @@ UPLOAD_SCRIPT = """
   async function send(files) {
     if (busy || !files.length) return;
     list.replaceChildren();
-    if (files.length > most) { line('At most ' + most + ' files at a time.', 'bad'); return; }
+    if (files.length > most) {
+      line('You can upload up to ' + most + ' files at a time.', 'bad');
+      return;
+    }
     busy = true;
     zone.classList.add('busy');
     const places = new Map();
     let left = 0;
     for (const file of files) {
-      const item = line(file.name + ': uploading…');
+      const item = line('Uploading ' + file.name + '…');
       let said = null;
       try {
         const reply = await fetch(zone.dataset.to + '?name=' + encodeURIComponent(file.name), {
@@ -197,7 +199,8 @@ UPLOAD_SCRIPT = """
             'X-Judge-Token': zone.dataset.token, 'Content-Type': 'application/octet-stream'}});
         said = await reply.json();
       } catch (error) {}
-      item.textContent = file.name + ': ' + ((said && said.what) || 'it could not be sent') + '.';
+      item.textContent = file.name + ' ' + (
+        (said && said.what) || "wasn't uploaded. The upload failed.");
       if (said && said.project) {
         places.set(said.project.address, (places.get(said.project.address) || 0) + 1);
         item.className = 'ok';
@@ -271,14 +274,14 @@ def _going(site: Site, view: Mapping) -> str:
     said = ""
     if view.get("running"):
         said += (
-            '<div class="card warn">A judge is reading sessions now: '
-            f'<a href="{site.prefix}/runs/{escape(view["running"])}">watch it</a>.</div>'
+            '<div class="card warn">Turn labeling is running. '
+            f'<a href="{site.prefix}/runs/{escape(view["running"])}">View progress</a>.</div>'
         )
     if view.get("making"):
         address, name = view["making"]
         said += (
-            f'<div class="card warn">{escape(name)} is being analyzed: '
-            f'<a href="{escape(address)}">watch it</a>.</div>'
+            f'<div class="card warn">{escape(name)} is being analyzed. '
+            f'<a href="{escape(address)}">View progress</a>.</div>'
         )
     return said
 
@@ -307,7 +310,7 @@ def _project_row(project: Mapping) -> str:
     note = f"<small>{escape(project['note'])}</small>" if project.get("note") else ""
     meta = counted(project["count"], "session")
     if project["when"]:
-        meta += f", the last on {escape(project['when'])}"
+        meta += f", latest {escape(project['when'])}"
     has = ""
     if project.get("map"):
         kind, words = project["map"]
@@ -326,7 +329,7 @@ def _for_researchers(site: Site, view: Mapping) -> str:
     if view.get("outside"):
         links.append(f'<a href="{site.prefix}/outside">public datasets</a>')
     if view.get("study"):
-        links.append(f'<a href="{site.prefix}/study">the study&#39;s own runs</a>')
+        links.append(f'<a href="{site.prefix}/study">study runs</a>')
     return f"<p class=more>For researchers: {' and '.join(links)}.</p>" if links else ""
 
 
@@ -340,20 +343,14 @@ def projects_page(site: Site, view: Mapping) -> str:
     start = ""
     if view.get("choose"):
         if view["found"]:
-            found = (
-                f"{counted(view['found'], 'Claude Code session')}"
-                f" {'was' if view['found'] == 1 else 'were'} found on this machine."
-            )
+            found = f"Found {counted(view['found'], 'Claude Code session')} on this computer."
         else:
-            found = "No Claude Code session was found on this machine yet"
-            found += (
-                ": a session file from another one can still be uploaded."
-                if view.get("upload")
-                else "."
-            )
+            found = "No Claude Code sessions found on this computer yet."
+            if view.get("upload"):
+                found += " You can still upload session files from another computer."
         start = f'<a class="go big" href="{escape(view["choose"])}">{UP}<span>{UPLOAD}</span></a>'
     else:
-        found = "This machine&#39;s own projects aren&#39;t listed here."
+        found = "Projects on this computer aren&#39;t listed here."
     sample = ""
     if view.get("sample"):
         sample = f'<a class="plain big" href="{escape(view["sample"])}">See a sample map first</a>'
@@ -378,7 +375,7 @@ def _files(site: Site, upload: Mapping, token: str) -> str:
         f"<h2 id=file>{ELSEWHERE}</h2>"
         f'<section class=drop id=drop data-to="{site.prefix}/sessions/upload"'
         f' data-token="{escape(token)}" data-most="{upload["most_files"]}">'
-        f"<label class=upload>{UP}<span>Browse for files</span>"
+        f"<label class=upload>{UP}<span>Choose files</span>"
         '<input type=file multiple accept=".jsonl,.json,.txt,.log"></label>'
         f"<p class=how><b>or drop them anywhere on this page</b>{escape(what)}</p>"
         "<ul class=sent id=sent hidden aria-live=polite></ul></section>"
@@ -392,7 +389,7 @@ def _newest(project: Mapping) -> str:
         + (
             f"<span class=starts>{escape(file['starts'])}</span>"
             if file["starts"]
-            else "<span class='starts none'>No typed words in its first lines</span>"
+            else f"<span class='starts none'>{NO_MESSAGE}</span>"
         )
         + "</li>"
         for file in project["files"]
@@ -432,7 +429,8 @@ def _apart(row: Mapping) -> str:
         f"<span class=name><b>{escape(row['name'])}</b></span>"
         f"<span class=meta>{counted(row['count'], 'session')}</span>"
         f'<a class=plain href="{escape(row["address"])}"'
-        f' aria-label="Read the sessions that are {escape(row["name"].lower())}">Read</a></div>'
+        f' aria-label="View the sessions that are {escape(row["name"].lower())}">View sessions'
+        "</a></div>"
         f"<p class=nomap>{NO_GIT}</p>{_newest(row)}</li>"
     )
 
@@ -452,31 +450,32 @@ def choose_page(site: Site, view: Mapping, token: str) -> str:
         search = (
             f'<form class=filter method=get action="{site.prefix}/upload">'
             "<input type=search name=q autocomplete=off spellcheck=false"
-            ' placeholder="Find a project by name" aria-label="Find a project by name"'
-            f' value="{escape(view["typed"])}"><button class=plain>Find</button></form>'
+            ' placeholder="Search projects by name" aria-label="Search projects by name"'
+            f' value="{escape(view["typed"])}"><button class=plain>Search</button></form>'
         )
     if view["more"]:
+        others = "one" if view["more"] == 1 else f"{view['more']:,}"
         more = (
-            f"<p class=note>These are the {len(view['projects'])} worked in latest."
-            f" {counted(view['more'], 'more project')} can be found by name.</p>"
+            f"<p class=note>Showing the {len(view['projects'])} most recent projects. Search by"
+            f" name for the other {others}.</p>"
         )
     if not rows and view["typed"]:
-        more = "<p class=note>No project on this machine goes by that name.</p>"
+        more = "<p class=note>No project matches that name.</p>"
     elif not listed:
         more = (
-            f"<p class=note>No Claude Code session was found in {escape(view['where'])}: Claude"
-            " Code writes one each time it is used on this machine.</p>"
+            f"<p class=note>No Claude Code sessions found in {escape(view['where'])}. Claude"
+            " Code saves one there each time you use it on this computer.</p>"
         )
     files = _files(site, view["upload"], token) if view.get("upload") else ""
     sample = ""
     if view.get("sample"):
         sample = (
-            f'<p class=more>Not ready to use your own? <a href="{escape(view["sample"])}">See'
-            " a sample map</a>.</p>"
+            "<p class=more>Not ready to use your own sessions?"
+            f' <a href="{escape(view["sample"])}">Try the sample map</a>.</p>'
         )
     content = (
         f"{steps(1)}{_going(site, view)}<h1>{PICK}</h1><p class=lede>{PICK_WORDS}</p>"
-        f"{message(view.get('login') or '', 'warn', 'Before a project can be analyzed:')}"
+        f"{message(view.get('login') or '', 'warn', 'Set up Claude Code first.')}"
         f"<div id=projects>{search}{listed}{more}</div>{files}{sample}"
         f"{_for_researchers(site, view)}"
     )
@@ -531,10 +530,11 @@ def _also_calls(view: Mapping, form: str = "") -> str:
     if not view.get("calls"):
         return ""
     of = f" form={form}" if form else ""
+    more = CALLS_MORE[bool(view.get("on_a_plan"))]
     return (
-        f"<label class=also><input type=checkbox name=calls{of}> Also the judge&#39;s"
-        " turn-by-turn calls</label>"
-        f"<p class=note>{escape(CALLS_WORDS.format(most=view['most']))}</p>"
+        f"<label class=also><input type=checkbox name=calls{of}> Also label each turn"
+        " (slower)</label>"
+        f"<p class=note>{escape(CALLS_WORDS.format(most=view['most'], more=more))}</p>"
     )
 
 
@@ -547,7 +547,7 @@ def _sessions(site: Site, view: Mapping, token: str) -> str:
         starts = (
             f"<span class=starts>{escape(log['starts'])}</span>"
             if log["starts"]
-            else "<span class='starts none'>No typed words in its first lines</span>"
+            else f"<span class='starts none'>{NO_MESSAGE}</span>"
         )
         if log.get("number"):
             read = f'<a class=read href="{site.prefix}/sessions/own/{log["number"]}">Read</a>'
@@ -561,39 +561,41 @@ def _sessions(site: Site, view: Mapping, token: str) -> str:
             name, when = log["run"]
             run = (
                 f'<a class=called href="{site.prefix}/runs/{escape(name)}"'
-                f' title="{escape(when)}">Judge&#39;s calls</a>'
+                f' title="{escape(when)}">Turn labels</a>'
             )
         where = f"<span class=where>{escape(log['where'])}</span>" if log["where"] else ""
         rows.append(
             f'<li><label class=tick><input type=checkbox name=log value="{escape(log["key"])}"'
-            f' aria-label="Tick the session of {escape(log["when"])}"></label>'
+            f' aria-label="Select the session from {escape(log["when"])}"></label>'
             f"<span class=when>{escape(log['when'])}{where}</span>{starts}"
             f"<span class=act>{run}{read}</span></li>"
         )
     shown = len(view["logs"])
     more = (
-        f"<p class=note>The newest {shown:,} of its {view['count']:,} sessions are listed.</p>"
+        f"<p class=note>Showing the {shown:,} most recent of {view['count']:,} sessions.</p>"
         if view["count"] > shown
         else ""
     )
     some = (
-        f"<p class=note id=ticked-some hidden>The newest {view['most']} are ticked: a run takes"
-        " that many at a time.</p>"
+        f"<p class=note id=ticked-some hidden>The {view['most']} most recent are selected."
+        " That&#39;s the most one run can take.</p>"
+    )
+    labels = (
+        f"This labels how you responded at each turn. One run takes up to {view['most']} sessions."
     )
     if view.get("judge") and view.get("direct"):
         bar_ = (
-            f"<div class=actbar><span class=n>ticked</span>{_models(view)}"
-            "<button class=go>Get the judge&#39;s calls</button>"
-            "<button class=link name=first value=1>See what it would send and cost first"
-            f"</button><span class=about>What the person did at each turn, up to {view['most']}"
-            f" sessions at a time. {escape(view['sends'])}</span></div>"
+            f"<div class=actbar><span class=n>selected</span>{_models(view)}"
+            "<button class=go>Label these sessions</button>"
+            "<button class=link name=first value=1>Preview data and cost</button>"
+            f"<span class=about>{labels} {escape(view['sends_labels'])}</span></div>"
         )
     elif view.get("judge"):
         bar_ = (
-            "<div class=actbar><span class=n>ticked</span>"
-            "<button class=go>Get the judge&#39;s calls</button>"
-            f"<span class=about>What the person did at each turn. Up to {view['most']} at a"
-            " time; the next page says what it sends and costs.</span></div>"
+            "<div class=actbar><span class=n>selected</span>"
+            "<button class=go>Label these sessions</button>"
+            f"<span class=about>{labels} The next page shows what is sent and what it costs."
+            "</span></div>"
         )
     else:
         bar_ = f"<p class=note>{escape(view.get('no_judge') or '')}</p>"
@@ -601,7 +603,7 @@ def _sessions(site: Site, view: Mapping, token: str) -> str:
     if view.get("judge") and rows:
         all_ = (
             f'<label class="tick all"><input type=checkbox id=tick-all data-most="{view["most"]}">'
-            " Tick them all</label>"
+            " Select all</label>"
         )
     listed = (
         f'<form class=sessions method=post action="{address}/judge">{_token(token)}'
@@ -611,7 +613,7 @@ def _sessions(site: Site, view: Mapping, token: str) -> str:
     runs = ""
     if view.get("runs"):
         table = runs_table(view["runs"], site, "")
-        runs = f"<h2 id=runs>The judge&#39;s calls so far</h2><div class=scroll>{table}</div>"
+        runs = f"<h2 id=runs>Turn labeling runs</h2><div class=scroll>{table}</div>"
     lede = ""
     if view.get("scratch"):
         lede = f"<p class=lede>{escape(SCRATCH_WORDS)}</p>"
@@ -620,10 +622,9 @@ def _sessions(site: Site, view: Mapping, token: str) -> str:
         one = view["placed"] == 1
         placed = (
             f'<form class=inline method=post action="{address}/uncode">{_token(token)}'
-            f"<p class=note>{counted(view['placed'], 'uploaded session')}"
-            f" {'is' if one else 'are'} here because this project was given as"
-            f" {'its' if one else 'their'} code. <button class=link>Take"
-            f" {'it' if one else 'them'} out</button></p></form>"
+            f"<p class=note>Includes {counted(view['placed'], 'uploaded session')} that you"
+            f" linked to this project. <button class=link>Unlink {'it' if one else 'them'}"
+            "</button></p></form>"
         )
     remove = ""
     if view.get("uploaded"):
@@ -637,12 +638,12 @@ def _sessions(site: Site, view: Mapping, token: str) -> str:
             )
         )
         remove = (
-            "<details class=said><summary>Remove what was uploaded</summary>"
+            "<details class=said><summary>Remove uploaded sessions</summary>"
             f'<form method=post action="{address}/forget">{_token(token)}'
-            f"<p><label class=pick><input type=checkbox name=sure> Remove {which} from these"
-            " pages for good: the copies kept here, and their conversions. The files they"
-            " were uploaded from aren&#39;t touched, and a run already made keeps its"
-            " labels.</label><button class=plain>Remove</button></p></form></details>"
+            f"<p><label class=pick><input type=checkbox name=sure> Permanently remove {which}"
+            " from this app, including the saved copies and converted versions. Your original"
+            " files aren&#39;t affected, and existing runs keep their labels.</label>"
+            "<button class=plain>Remove</button></p></form></details>"
         )
     return f"{lede}{listed}{placed}{runs}<p class=note>{COPIED}</p>{remove}"
 
@@ -689,7 +690,7 @@ def project_page(site: Site, view: Mapping, token: str) -> str:
         lines = "".join(f"<li>{escape(note)}</li>" for note in notes)
         go_on = ""
         if view.get("go_on"):
-            go_on = f'<p><a class=go href="{escape(view["go_on"])}">Go on with the rest</a></p>'
+            go_on = f'<p><a class=go href="{escape(view["go_on"])}">Continue with the rest</a></p>'
         notice += f"<div class=card><b>{escape(said)}</b><ul>{lines}</ul>{go_on}</div>"
     # What is to be said beside the map, and takes nothing's place: a word on the strip, or
     # a card on a page of the pages' own.
@@ -720,7 +721,7 @@ def project_page(site: Site, view: Mapping, token: str) -> str:
             f"<details class=again><summary>{'Analyze again' if again else 'About this map'}"
             f"</summary><div class=pop>{again}<p class=links>"
             f'<a href="{to}">About this map</a>'
-            f'<a href="{file}" target=_blank rel=noopener>Open it on its own</a>{others}</p>'
+            f'<a href="{file}" target=_blank rel=noopener>Open in a new tab</a>{others}</p>'
             "</div></details>"
         )
     strip = project_bar(site, view, tab, more)
@@ -751,8 +752,8 @@ def project_page(site: Site, view: Mapping, token: str) -> str:
         older = ""
         if made["ready"]:
             older = (
-                f'<p class=note><a href="{to}/scorecard">Open the map from last time</a>'
-                " while this one is made.</p>"
+                f'<p class=note><a href="{to}/scorecard">View the previous map</a> while this'
+                " one runs.</p>"
             )
         part = made.get("part")
         track = (
@@ -764,12 +765,12 @@ def project_page(site: Site, view: Mapping, token: str) -> str:
             f"<h1>Analyzing {escape(view['name'])}</h1>"
             f'<div class=progress id=making data-status="{to}/status">{track}'
             f"<p id=stage>{escape(made.get('stage') or made['count'])}</p></div>"
-            "<p class=note>This page keeps itself up to date, and becomes the map when it is"
-            " done. It can be shut: the analysis goes on for as long as the pages run.</p>"
+            "<p class=note>This page updates automatically and shows the map when it&#39;s"
+            " ready. You can close it. The analysis keeps running while the app is running.</p>"
             f'<form method=post action="{escape(view["address"])}/stop">{_token(token)}'
-            "<p><button class=plain>Stop</button> <span class=note>Stopping keeps the answers it"
-            f" has.</span></p></form>{older}"
-            "<details class=said><summary>What it is doing</summary>"
+            "<p><button class=plain>Stop</button> <span class=note>Progress so far is saved."
+            f"</span></p></form>{older}"
+            "<details class=said><summary>Details</summary>"
             f"<p class=note id=count>{escape(made['count'])}</p>"
             f"<pre class=log id=log>{escape(chr(10).join(made['lines']))}</pre></details>"
         )
@@ -782,32 +783,35 @@ def project_page(site: Site, view: Mapping, token: str) -> str:
             )
             known = (
                 f'<form class=known method=post action="{escape(view["address"])}/code">'
-                f"{_token(token)}<p><b>Is it one of the projects on this machine?</b></p>"
+                f"{_token(token)}<p><b>Is it one of these projects?</b></p>"
                 f"<p class=picked>{picks}</p></form>"
             )
-        asks = "Or type the folder" if known else "The folder"
+        asks = "Or enter the path" if known else "Enter the path"
         panel = (
             f"<h1>Where is {escape(view['name'])}&#39;s code?</h1>"
             f"<p class=lede>{escape(NO_CODE_WORDS)}</p>{known}"
             f'<form class=place method=post action="{escape(view["address"])}/code">'
-            f"{_token(token)}<label for=folder>{asks} of its git repository on this"
-            " machine</label><div class=line><input id=folder type=text name=folder"
+            f"{_token(token)}<label for=folder>{asks} to its git repository on this"
+            " computer</label><div class=line><input id=folder type=text name=folder"
             f' spellcheck=false autocomplete=off placeholder="~/code/{escape(view["name"])}"'
             f' value="{escape(view.get("typed") or "")}"><button class=go>Use this folder'
             "</button></div></form>"
-            "<p class=note>The code stays where it is, and the map reads it from there. Without"
-            " it, each session can still be read, and given to a judge, under Sessions.</p>"
+            "<p class=note>The code isn&#39;t copied. The map reads it in place. Without the"
+            " code, you can still read these sessions and label their turns under Sessions.</p>"
         )
     else:
         why = ""
         if made and made.get("why"):
             kind = "bad" if made["state"] == "failed" else "warn"
-            why = message(f"The last time: {made['why']}", kind)
+            lead = (
+                "" if made["state"] in ("made", "by hand") else "The last analysis didn't finish. "
+            )
+            why = message(f"{lead}{made['why']}", kind)
         if made and made.get("failed"):
             calls = "1 call" if made["failed"] == 1 else f"{made['failed']:,} calls"
             why += message(
-                f"{calls} to the model failed the last time. Analyzing again asks for those,"
-                " and again for what was made without them.",
+                f"{calls} to the model failed last time. Re-running retries them and redoes"
+                " anything that depended on them.",
                 "warn",
             )
         if view["can"]:
@@ -820,15 +824,15 @@ def project_page(site: Site, view: Mapping, token: str) -> str:
                 f"<span class=note>{escape(MODEL_WORDS)}</span></div>"
                 f"<button class='go big'>{'Analyze again' if made else 'Analyze'}</button></form>"
                 f"<p class=note>{escape(view['sends'])}</p>"
-                f"<details class=said><summary>More options, and what it costs</summary>"
+                f"<details class=said><summary>More options and cost</summary>"
                 f"{folded}{view.get('check') or ''}</details>"
             )
         else:
-            start = message(view.get("cannot") or "", "warn", "Before this can be analyzed:")
+            start = message(view.get("cannot") or "", "warn", "Can't analyze yet.")
         seen = ""
         if made and made["ready"]:  # a notice took the frame's place: the map is still there
             to = f"{site.prefix}/maps/{escape(made['slug'])}"
-            seen = f'<p><a class=plain href="{to}/{tab}">Open the map it has</a></p>'
+            seen = f'<p><a class=plain href="{to}/{tab}">View the current map</a></p>'
         panel = (
             f"<h1>Analyze {escape(view['name'])}</h1>"
             f"<p class=lede>{escape(view['what'])}</p>{why}{start}{seen}"

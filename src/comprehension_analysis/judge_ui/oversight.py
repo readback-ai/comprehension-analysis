@@ -105,12 +105,12 @@ EARLIER_ANSWER = ".earlier"  # and to one made from other sessions, another snap
 # What a map's answers are made from, as its record keeps a fingerprint of each, with how a
 # page says that one isn't what it was when the answers were made.
 MADE_FROM = {
-    "sessions": "the sessions aren't what they were (one has gone on, or there are more or fewer)",
-    "codex": "the Codex threads aren't what they were",
-    "snapshot": "the snapshot is another commit",
-    "rules": "the prototype or its codebook has changed",
+    "sessions": "the sessions have changed (one continued, or some were added or removed)",
+    "codex": "the Codex threads have changed",
+    "snapshot": "the snapshot points to a different commit",
+    "rules": "the analysis code or its codebook has changed",
 }
-NOT_KEPT = "what they were made from wasn't kept with them"
+NOT_KEPT = "the inputs they came from weren't recorded"
 CODEBOOK = Path("docs") / "oversight-map-codebook.md"  # beside the prototype's folder
 # What the program is given of this process's environment beside what Claude Code gets: how
 # the GitHub command is signed in, and where this project's data and code are.
@@ -146,24 +146,24 @@ FIRST = ("parts", "claims")
 USAGE_LIMIT = re.compile(r"(?i)\bhit your\b.*\blimit\b|\b(?:usage|spend(?:ing)?) limit\b")
 
 NO_PROTOTYPE = (
-    "The oversight map's prototype isn't in this checkout: there is no explore/project_map.py."
-    " It is on the branch local-env-analysis."
+    "This checkout doesn't include the oversight map code (explore/project_map.py). It's on"
+    " the local-env-analysis branch."
 )
-NO_GH = "the GitHub command (gh) isn't on this machine"
+NO_GH = "the gh command isn't installed"
 # Why a map is made without the project's pull requests, and without its Codex threads.
-GH_SIGNED_OUT = "the GitHub command isn't signed in (gh auth login)"
-NO_GITHUB_REMOTE = "the checkout has no GitHub remote called origin"
-NOT_ASKED_FOR = "As the form says."
-NO_CODEX = "This machine has none."
-NO_ZSTD = "Reading them needs the zstd command, which isn't on this machine."
-BEING_MADE = "a map is being made: wait for it to finish, or stop it"
-STILL_STOPPING = "the last map is still stopping: try again in a moment"
-STOPPED_HERE = "It was stopped from this page."
+GH_SIGNED_OUT = "gh isn't signed in (run gh auth login)"
+NO_GITHUB_REMOTE = "the checkout has no GitHub remote named origin"
+NOT_ASKED_FOR = "That option is turned off."
+NO_CODEX = "None were found on this computer."
+NO_ZSTD = "Reading them requires the zstd command, which isn't installed."
+BEING_MADE = "an analysis is already running. Wait for it to finish, or stop it"
+STILL_STOPPING = "the last analysis is still stopping. Try again in a moment"
+STOPPED_HERE = "You stopped it."
 HIT_A_LIMIT = (
-    "Claude Code said the login had reached a usage limit, so calls failed. Its message says"
-    " when the limit resets: making the map again then asks only for what is missing."
+    "Claude Code reported that your login reached a usage limit, so calls failed. Its message"
+    " says when the limit resets. Re-running after that only asks for what's missing."
 )
-STOPPED_WITH_THE_PAGES = "The pages were stopped while it was being made, and it stopped with them."
+STOPPED_WITH_THE_PAGES = "The app was closed while it was running."
 
 
 class MapError(Exception):
@@ -549,7 +549,7 @@ class Maps:
         """The map called `slug`."""
         found = self._made(self.folder / slug) if SLUG.match(slug or "") else None
         if found is None:
-            raise MapError("there is no such map on this machine")
+            raise MapError("that map doesn't exist on this computer")
         return found
 
     def _made(self, folder: Path) -> Made | None:
@@ -631,7 +631,7 @@ class Maps:
         served as. Only the prototype's own five names are, and only from a map's folder."""
         kind = SERVED.get(name)
         if kind is None or not SLUG.match(slug or ""):
-            raise MapError("there is no such page")
+            raise MapError("that page doesn't exist")
         folder = self.folder / slug
         path = folder / name
         try:
@@ -639,7 +639,7 @@ class Maps:
         except OSError:
             inside = False
         if not inside or not path.is_file():
-            raise MapError("that map has no such page yet")
+            raise MapError("that map doesn't have that page yet")
         return path, kind
 
     def said(self, slug: str) -> list[str]:
@@ -725,13 +725,13 @@ class Maps:
             links.mkdir(exist_ok=True)
             for entry in list(links.iterdir()):  # the last time's
                 if not entry.is_symlink():
-                    raise MapError(f"{self.short(entry)} isn't a link the pages made")
+                    raise MapError(f"{self.short(entry)} isn't a link this app created")
                 entry.unlink()
             for place, name in enumerate(wanted.folders, 1):
                 if FOLDER_NAME.match(name):
                     (links / f"{place:03d}-{name}"[:200]).symlink_to(self._at(wanted, name), True)
         except OSError as error:
-            raise MapError(f"the project's sessions couldn't be linked: {error}") from error
+            raise MapError(f"couldn't link the project's sessions ({error})") from error
         return f"{glob.escape(str(links))}/*/{A_LOG}"
 
     def look(self, wanted: Wanted, login: Login | None) -> Look:
@@ -741,9 +741,9 @@ class Maps:
         if not self.here:
             problems.append(NO_PROTOTYPE)
         if wanted.model not in MODELS:
-            problems.append("That judge isn't one the map can ask.")
+            problems.append("That model isn't available for the analysis.")
         if login is None:
-            problems.append("Claude Code isn't used here, and the map's judge is asked through it.")
+            problems.append("The analysis runs through Claude Code, which isn't set up here.")
         elif login.problem:
             problems.append(login.problem)
         no_pull_requests = ""
@@ -764,8 +764,8 @@ class Maps:
         name = wanted.name.strip() or re.sub(r"\.git$", "", remote.rsplit("/", 1)[-1]) or repo.name
         if not NAME.match(name):
             problems.append(
-                "The project's name can hold letters, digits, spaces, dots and dashes. Type one"
-                " in the name box."
+                "Project names can contain letters, digits, spaces, dots and dashes. Enter one"
+                " in the name field."
             )
             return replace(found, repo=str(repo), problems=tuple(problems))
         found = replace(found, repo=str(repo), name=name)
@@ -776,12 +776,12 @@ class Maps:
         pattern, logs = self._logs(wanted, name)
         folders = self._folders(logs)
         if not folders and wanted.folders:
-            problems.append("This project has no Claude Code session on this machine any more.")
+            problems.append("This project no longer has Claude Code sessions on this computer.")
         elif not folders:
             problems.append(
-                f"No Claude Code session of a project called {name} is on this machine:"
-                f" {self.short(wanted.sessions or self.projects)} has no folder whose name"
-                " holds it. Type the name its folders go by in the name box."
+                f"No Claude Code sessions found for a project named {name}. No folder in"
+                f" {self.short(wanted.sessions or self.projects)} has that name in it. Enter"
+                " the name its session folders use in the name field."
             )
         no_codex = (
             NOT_ASKED_FOR
@@ -794,7 +794,7 @@ class Maps:
         )
         current = self.current
         if current is not None:
-            problems.append(BEING_MADE.capitalize() + ".")
+            problems.append(BEING_MADE[:1].upper() + BEING_MADE[1:] + ".")
         with contextlib.suppress(MapError):
             found = replace(found, made=self.made(slug))
         if commit:
@@ -843,30 +843,30 @@ class Maps:
         """The folder that was typed, if it is a git checkout on this machine; or why not."""
         typed = typed.strip()
         if not typed:
-            return None, "Type the folder the project is in."
+            return None, "Enter the project's folder."
         if typed == "~" or typed.startswith("~/"):
             typed = str(self.home) + typed[1:]
         path = Path(typed)
         if not path.is_absolute():
-            return None, "Give the project's folder in full, from / or from ~."
+            return None, "Enter the full path to the project's folder, starting with / or ~."
         try:
             path = path.resolve()
             there = path.is_dir()
         except OSError:
             there = False
         if not there:
-            return None, f"There is no folder {self.short(path)} on this machine."
+            return None, f"The folder {self.short(path)} doesn't exist on this computer."
         if self._run(["git", "-C", str(path), "rev-parse", "--git-dir"])[0] != 0:
             return None, (
-                f"{self.short(path)} isn't a git checkout. The map lays the sessions over a"
-                " snapshot of the code, which it reads from git."
+                f"{self.short(path)} isn't a git checkout. The analysis reads a snapshot of the"
+                " code from git."
             )
         return path, ""
 
     def _snapshot(self, git: list[str], ref: str, problems: list[str]) -> tuple[str, int]:
         """The snapshot's commit, in a few words, and how many of its files the map reads."""
         if not REF.match(ref):
-            problems.append("The snapshot is a branch, a tag or a commit, by its name.")
+            problems.append("Enter the snapshot as a branch, a tag or a commit.")
             return "", 0
         if self._run([*git, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"])[0] != 0:
             others = [
@@ -877,14 +877,16 @@ class Maps:
                 == 0
             ]
             there = f" It has {', '.join(others)}." if others else ""
-            problems.append(f"The checkout has no snapshot called {ref}.{there}")
+            problems.append(f"The checkout has no branch, tag or commit named {ref}.{there}")
             return "", 0
         commit = self._run([*git, "log", "-1", "--format=%h %ad", "--date=short", ref])[1]
         listed = self._run([*git, "ls-tree", "-r", "--name-only", ref], seconds=120)[1]
         files = sum(1 for path in listed.splitlines() if path.endswith(CODE))
         if not files:
             kinds = ", ".join(CODE)
-            problems.append(f"The snapshot {ref} has no file of the kinds the map reads ({kinds}).")
+            problems.append(
+                f"The snapshot {ref} has no files of the types the analysis reads ({kinds})."
+            )
         return commit, files
 
     def _identity(self, git: list[str], ref: str, repo: Path, remote: str) -> str:
@@ -1015,7 +1017,7 @@ class Maps:
             try:
                 folder.mkdir(parents=True, exist_ok=True)
             except OSError as error:
-                raise MapError(f"the map's folder couldn't be made: {error}") from error
+                raise MapError(f"couldn't create the map's folder ({error})") from error
             started = datetime.now(UTC)
             pattern = self._link(folder, look.wanted) if look.wanted.folders else look.pattern
             record = {
@@ -1040,8 +1042,7 @@ class Maps:
             earlier = self._set_aside(folder, everything=True) if look.changed else 0
             if look.changed and _answers(folder):
                 raise MapError(
-                    "the answers in the map's folder were made from other input, and couldn't"
-                    " be set aside"
+                    "the saved answers came from different inputs and couldn't be moved aside"
                 )
             # Looked at here, before anything is renamed: the look may be a moment old.
             again = not look.changed and self._first_failed(folder, _answers(folder))
@@ -1058,23 +1059,17 @@ class Maps:
                 then=then,
             )
             if earlier:
-                files = "1 answer was" if earlier == 1 else f"{earlier:,} answers were"
+                files = "1 saved answer" if earlier == 1 else f"{earlier:,} saved answers"
                 job.lines.append(
-                    f"(the pages: {files} made from other input and set aside, so everything"
-                    f" is asked again: {'; '.join(look.changed)})"
+                    f"(app: discarded {files} from different inputs, so everything is"
+                    f" re-analyzed: {'; '.join(look.changed)})"
                 )
             if cut_off:
-                files = "1 answer was" if cut_off == 1 else f"{cut_off:,} answers were"
-                job.lines.append(
-                    f"(the pages: {files} cut off while being written, and set aside to be"
-                    " asked again)"
-                )
+                files = "1 answer that was" if cut_off == 1 else f"{cut_off:,} answers that were"
+                job.lines.append(f"(app: redoing {files} cut off while being written)")
             if later:
-                files = "1 answer was" if later == 1 else f"{later:,} answers were"
-                job.lines.append(
-                    f"(the pages: {files} made while a call about the code had failed, without"
-                    " what it would have said, and set aside to be asked again)"
-                )
+                files = "1 answer" if later == 1 else f"{later:,} answers"
+                job.lines.append(f"(app: redoing {files} made while an earlier call had failed)")
             self._write(job)
             command = [
                 self.python,
@@ -1116,7 +1111,7 @@ class Maps:
                     start_new_session=True,  # a group of its own, to be stopped as one
                 )
             except OSError as error:
-                job.state, job.why = FAILED, f"The program couldn't be started: {error}."
+                job.state, job.why = FAILED, f"It couldn't start: {error}."
                 job.closed = True
                 self._write(job, finished=True)
                 raise MapError(job.why) from error
@@ -1257,9 +1252,9 @@ class Maps:
                     job.state = FAILED
                     last = next((line.strip() for line in reversed(job.said) if line.strip()), "")
                     job.why = (
-                        f"The prototype stopped with an error: {last.rstrip('.')}."
+                        f"It stopped with an error: {last.rstrip('.')}."
                         if last
-                        else "The prototype stopped without making the map."
+                        else "It stopped before building the map."
                     )
             if job.failed and self._hit_a_limit(job):
                 job.why = f"{job.why} {HIT_A_LIMIT}".strip()
@@ -1300,8 +1295,8 @@ class Maps:
             if job.limit_usd is not None and job.spent > job.limit_usd and job.running:
                 self.stop(
                     job.slug,
-                    f"It was stopped by the pages: its calls had come to ${job.spent:,.2f} at"
-                    f" list price, over the limit of ${job.limit_usd:,.2f}.",
+                    f"It stopped automatically when its calls reached ${job.spent:,.2f} at list"
+                    f" price, over the ${job.limit_usd:,.2f} limit.",
                 )
 
     def _count(self, job: MapJob) -> None:

@@ -424,7 +424,7 @@ def test_claude_code_has_to_be_here_and_signed_in(claude, tmp_path, monkeypatch)
     # A run doesn't start without it, and a candidate that goes through Docent isn't its to ask.
     settings = load_settings(env_file=tmp_path / "none.env", environ={"CA_DATA_DIR": str(tmp_path)})
     monkeypatch.setattr(judge_claude_code, "COMMAND", str(claude.path))
-    with pytest.raises(RunError, match="isn't signed in on this machine"):
+    with pytest.raises(RunError, match="isn't signed in on this computer"):
         ClaudeCodeBackend.connect(settings, HAIKU, "v0", folder=tmp_path / "written")
     assert not (tmp_path / "written").exists()
     with pytest.raises(RunError, match="gpt-6.1-sol isn't reached through Claude Code"):
@@ -494,7 +494,7 @@ def test_a_run_that_claude_code_cant_start_says_so_and_writes_nothing(
     monkeypatch.setattr(judge_claude_code, "COMMAND", str(claude.path))
     plan, settings = _plan(tmp_path, monkeypatch)
 
-    with pytest.raises(RunError, match="isn't signed in on this machine"):
+    with pytest.raises(RunError, match="isn't signed in on this computer"):
         send_run(plan, settings, folder=tmp_path / "out")
     assert not (tmp_path / "out").exists() and not claude.asked
     # It has no Docent collection to be sent in.
