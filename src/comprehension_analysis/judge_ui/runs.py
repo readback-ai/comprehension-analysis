@@ -3,7 +3,8 @@ process may have in progress.
 
 A run is a folder `run-judge` or the page wrote (docs/judge-runner.md): `run.json`, the three
 tables and `outputs.jsonl`. Nothing here names a session by its ID: a session goes by its row
-in the rater tool, or by its place in the run's list.
+in the rater tool, by its number on the list of new sessions or of sessions brought in, or by
+its place in the run's list.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import json
 import re
 import threading
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -32,9 +33,11 @@ PILOT_SAMPLE = REPO / "sampling" / "pilot_sample.csv"
 
 RUN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")  # a run's folder, and its address
 RUNNING, FINISHED, CUT_SHORT, INTERRUPTED = "running", "finished", "cut short", "interrupted"
+PART_READ = "part read"  # it reached its end, and some of its readings failed or weren't sent
 STATE_WORDS = {
     RUNNING: "Running",
     FINISHED: "Finished",
+    PART_READ: "Finished, not all read",
     CUT_SHORT: "Stopped early",
     INTERRUPTED: "Interrupted",
 }
@@ -68,15 +71,24 @@ def calibration_ids() -> list[str]:
     return list(calibration_rows().values())
 
 
-def session_names(session_ids: Sequence[str]) -> dict[str, str]:
+def session_names(
+    session_ids: Sequence[str],
+    new: Mapping[str, int] | None = None,
+    own: Mapping[str, str] | None = None,
+) -> dict[str, str]:
     """What the pages call each of a run's sessions: its row in the rater tool, as the tool's
-    own pages name it, or its place in the run's list. Never its ID."""
+    own pages name it; its number on the list of new sessions (`new`); its name on the list
+    of sessions brought in (`own`); or its place in the run's list. Never its ID."""
     rows = tool_rows()
     names = {}
     for place, session_id in enumerate(session_ids, 1):
         if session_id in rows:
             row, joint = rows[session_id]
             names[session_id] = f"Row {row} ({'calibration' if joint else 'queue'})"
+        elif new and session_id in new:
+            names[session_id] = f"New session {new[session_id]}"
+        elif own and session_id in own:
+            names[session_id] = own[session_id]
         else:
             names[session_id] = f"Session {place} of this run"
     return names
@@ -125,14 +137,37 @@ class Run:
     def session_ids(self) -> list[str]:
         return [str(session_id) for session_id in self.about.get("sessions") or []]
 
+    @property
+    def planned(self) -> int:
+        """How many readings the run was to make: each of its readings, on each session."""
+        return len(self.about.get("readings") or []) * len(self.session_ids)
+
+    def unread(self) -> tuple[int, int]:
+        """How many of those failed, and how many weren't sent: what they build on (the
+        deliveries, a detector's findings) wasn't there. A reading of one session counts as
+        one."""
+        failed = self.about.get("failed")
+        counts = self.about.get("not_sent")
+        not_sent = 0
+        for count in counts.values() if isinstance(counts, dict) else []:
+            try:
+                not_sent += int(count)
+            except (TypeError, ValueError):
+                continue
+        return (len(failed) if isinstance(failed, list) else 0), not_sent
+
     def state(self, running: bool = False) -> str:
         """Where the run stands. A run with no end written and no one running it was
-        interrupted: its process stopped before it could say so."""
+        interrupted: its process stopped before it could say so. One that reached its end
+        without all of its readings is part read, not finished: a label it lacks wasn't
+        read, which isn't a no."""
         if running:
             return RUNNING
         if self.finished is None:
             return INTERRUPTED
-        return CUT_SHORT if self.about.get("error") else FINISHED
+        if self.about.get("error"):
+            return CUT_SHORT
+        return PART_READ if any(self.unread()) else FINISHED
 
     def table(self, name: str) -> pd.DataFrame:
         """One of the run's tables; empty when it isn't written yet, or can't be read."""
@@ -156,12 +191,14 @@ class Run:
         return rows
 
     def totals(self) -> dict[str, float]:
-        """Calls answered, tokens in and out, and their cost at list price."""
+        """Readings the log has a row for (read: by a call, or with nothing to ask), calls
+        answered, tokens in and out, and their cost at list price."""
         log = self.table("judge_runs")
         if log.empty:
-            return {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+            return {"read": 0, "calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
         answered = log[_numbers(log, "input_tokens") > 0]
         return {
+            "read": len(log),
             "calls": len(answered),
             "input_tokens": int(_numbers(log, "input_tokens").sum()),
             "output_tokens": int(_numbers(log, "output_tokens").sum()),
@@ -170,21 +207,27 @@ class Run:
 
     def by_reading(self) -> list[dict]:
         """A row per reading: how many sessions it has a log row for, how many of those
-        were answered by the model, tokens and cost."""
+        were answered by the model, tokens and cost; the longest answer, since one that
+        reaches the cap is cut off; and who served the calls, which for a model reached
+        through a router is whoever the router picked."""
         log = self.table("judge_runs")
         rows = []
         if log.empty:
             return rows
         for reading, group in log.groupby("reading", sort=False):
             efforts = sorted({str(e) for e in group["reasoning_effort"] if _said(e)})
+            answered = group[_numbers(group, "input_tokens") > 0]
+            served = sorted({str(p) for p in answered.get("provider", []) if _said(p)})
             rows.append(
                 {
                     "reading": str(reading),
                     "sessions": len(group),
-                    "calls": int((_numbers(group, "input_tokens") > 0).sum()),
+                    "calls": len(answered),
                     "effort": ", ".join(efforts),
                     "input_tokens": int(_numbers(group, "input_tokens").sum()),
                     "output_tokens": int(_numbers(group, "output_tokens").sum()),
+                    "longest": int(_numbers(group, "output_tokens").max()),
+                    "served": served,
                     "cost_usd": float(_numbers(group, "cost_usd").sum()),
                 }
             )

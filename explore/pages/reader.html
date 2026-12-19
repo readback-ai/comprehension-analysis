@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Reader</title>
+<style>
+:root { --ink:#1d1d1a; --mute:#6f6d66; --faint:#a3a199; --line:#e2e0d8; --bg:#fbfaf7; --tint:#f1efe8; --you:#2a78d6; --ai:#eda100; --none:#b5b3aa;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+* { box-sizing:border-box; }
+html, body { height:100%; margin:0; }
+body { font:13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); display:flex; flex-direction:column; overflow:hidden; }
+a { color:inherit; }
+button { font:inherit; color:inherit; }
+/* top bar */
+#top { flex:none; height:41px; display:flex; align-items:center; gap:16px; padding:0 12px; border-bottom:1px solid var(--line); white-space:nowrap; }
+#top h1 { font-size:13px; margin:0; font-weight:600; }
+#fpath { font-family:var(--mono); font-size:12px; overflow:hidden; text-overflow:ellipsis; min-width:80px; }
+#fsum { color:var(--mute); font-size:12px; overflow:hidden; text-overflow:ellipsis; flex:1; min-width:0; }
+.legend { display:flex; gap:10px; font-size:12px; color:var(--mute); }
+.dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:5px; flex:none; }
+.dot.q { background:none; border:1px solid var(--faint); }
+.seg { display:inline-flex; border:1px solid var(--line); border-radius:4px; overflow:hidden; }
+.seg button { border:0; background:none; padding:2px 9px; cursor:pointer; }
+.seg button.on { background:var(--ink); color:#fff; }
+#main { flex:1; display:flex; min-height:0; }
+/* left column */
+#left { width:280px; flex:none; border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+#left h2 { font-size:11px; font-weight:600; color:var(--mute); margin:0; padding:8px 10px 4px; text-transform:none; }
+#q { margin:0 10px 6px; padding:4px 7px; border:1px solid var(--line); border-radius:4px; font:inherit; background:#fff; outline:none; }
+#q:focus { border-color:var(--ink); }
+#files { flex:0 0 32%; overflow-y:auto; border-bottom:1px solid var(--line); }
+.fi { display:flex; align-items:baseline; gap:6px; padding:2px 10px; cursor:pointer; font-size:12px; border-left:3px solid transparent; }
+.fi:hover, .oi:hover { background:var(--tint); }
+.fi.on { background:var(--tint); border-left-color:var(--ink); font-weight:600; }
+.fi .fn { flex:none; max-width:150px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.fi .fd { flex:1; min-width:0; color:var(--faint); font-weight:400; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; }
+.fi .fs { flex:none; color:var(--mute); font-weight:400; font-variant-numeric:tabular-nums; }
+#outline { flex:1; overflow-y:auto; padding-bottom:20px; }
+.oi { display:flex; gap:2px; padding:5px 10px 5px 7px; cursor:pointer; border-left:3px solid transparent; border-bottom:1px solid var(--line); }
+.oi.on { background:var(--tint); border-left-color:var(--ink); }
+.oi .dot { margin-top:4px; }
+.oi .w { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; font-size:12px; line-height:1.35; }
+.oi.on .w { font-weight:600; }
+.oi .m { font-size:11px; color:var(--mute); margin-top:1px; }
+.oi.sup .w, .oi.sup .m { color:var(--faint); }
+/* preview strip */
+#strip { width:15px; flex:none; position:relative; border-right:1px solid var(--line); cursor:pointer; background:#fff; }
+#strip canvas { position:absolute; left:0; top:0; }
+#view { position:absolute; left:0; right:0; border:1px solid var(--ink); background:rgba(0,0,0,.07); pointer-events:none; min-height:4px; }
+/* code + notes share one scroller so the notes stay beside the code */
+#scroll { flex:1; min-width:0; overflow-y:auto; position:relative; display:flex; align-items:flex-start; background:#fff; }
+#code { flex:1; min-width:0; font:12px/18px var(--mono); padding-bottom:60vh; }
+.l { display:grid; grid-template-columns:4px 13px 42px 1fr; min-height:18px; cursor:default; }
+.l > i { background:transparent; }
+.l.lv2 > i { background:var(--you); } .l.lv1 > i { background:var(--ai); } .l.lv0 > i { background:var(--none); }
+.l > s { text-decoration:none; text-align:center; color:var(--ink); font-size:11px; }
+.l.st > s::before { content:'\21BB'; }
+.l > b { font-weight:400; color:var(--faint); text-align:right; padding-right:10px; user-select:none; }
+.l > code { font:inherit; white-space:pre-wrap; overflow-wrap:anywhere; padding-right:12px; }
+.l.o > code { color:#9a988f; } .l.os > code { color:#77756e; }
+.l.sel > b { background:var(--tint); color:var(--mute); }
+.l.cur { background:#f4f1e4; } .l.cur > b { color:var(--ink); font-weight:600; }
+.l:hover > b { color:var(--ink); }
+.ph { display:flex; align-items:baseline; gap:8px; margin-top:10px; padding:3px 12px 3px 17px; border-top:1px solid var(--line); background:var(--bg);
+  font:12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; cursor:pointer; }
+.ph .w { font-weight:600; min-width:0; }
+.ph .t { color:var(--mute); white-space:nowrap; margin-left:auto; padding-left:12px; }
+.ph.sup .w, .ph.cont .w { font-weight:400; color:var(--mute); }
+.ph.cont { margin-top:2px; padding-top:1px; padding-bottom:1px; background:none; }
+.ph.sel { background:var(--tint); border-top-color:var(--ink); }
+/* notes margin */
+#notes { width:380px; flex:none; align-self:stretch; border-left:1px solid var(--line); background:var(--bg); }
+#card { position:sticky; top:0; max-height:calc(100vh - 41px); overflow-y:auto; padding:10px 12px 24px; }
+#card h3 { font-size:13px; margin:0 0 4px; line-height:1.35; }
+#card .meta { color:var(--mute); font-size:12px; margin-bottom:2px; }
+#card h4 { font-size:11px; font-weight:600; color:var(--mute); margin:14px 0 5px; padding-top:8px; border-top:1px solid var(--line); }
+.note { border-left:3px solid var(--none); padding:1px 0 1px 8px; margin:0 0 11px; }
+.note .k { font-weight:600; }
+.note .s { color:var(--mute); font-size:12px; }
+.note .y { margin:2px 0; }
+.tag { display:inline-block; font-size:11px; line-height:1.3; border:1px solid var(--ink); border-radius:3px; padding:0 5px; margin:3px 4px 0 0; }
+.tag.old { border-color:var(--faint); color:var(--mute); border-style:dashed; }
+details { margin-top:4px; }
+summary { cursor:pointer; color:var(--mute); font-size:12px; }
+.turn { font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; background:#fff; border:1px solid var(--line); border-radius:3px; padding:6px 8px; margin:3px 0 6px; max-height:240px; overflow-y:auto; }
+.turn.ag { color:var(--mute); }
+.lab { font-size:11px; color:var(--mute); margin-top:5px; }
+.empty { color:var(--mute); padding:1px 0 1px 8px; border-left:3px solid var(--line); }
+</style>
+</head>
+<body>
+<div id="top">
+  <h1>Reader</h1>
+  <span id="fpath"></span>
+  <span id="fsum"></span>
+  <span class="legend" id="legend"></span>
+  <span>Run <span class="seg" id="run"><button data-r="a">A</button><button data-r="b">B</button></span></span>
+  <a href="scorecard.html">Scorecard</a>
+  <a href="queue.html">Queue</a>
+</div>
+<div id="main">
+  <div id="left">
+    <h2>Files</h2>
+    <input id="q" type="search" placeholder="Filter by path" autocomplete="off">
+    <div id="files"></div>
+    <h2 id="oh">Outline</h2>
+    <div id="outline"></div>
+  </div>
+  <div id="strip" title="Whole file, one mark per line. Click to scroll."><canvas></canvas><div id="view"></div></div>
+  <div id="scroll">
+    <div id="code"></div>
+    <div id="notes"><div id="card"></div></div>
+  </div>
+</div>
+<script src="data.js"></script>
+<script src="lib.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const S = {run: 'a', f: null, part: null, line: null, rows: [], info: [], heads: {}, partRows: {}, stats: null, fileLv: null};
+const QUIET = '#d3d0c5';
+const dot = (lv, t) => `<span class="dot${lv == null ? ' q' : ''}" ${lv == null ? '' : `style="background:${LEVEL_COLOR[lv]}"`} title="${esc(t || (lv == null ? 'Not scored' : LEVELS[lv]))}"></span>`;
+const hours = h => h == null ? 'time open before merge unknown' : (h < 48 ? (Math.round(h * 10) / 10) + ' hours' : Math.round(h / 24) + ' days') + ' open before merge';
+const low = k => LEVELS[k][0].toLowerCase() + LEVELS[k].slice(1);
+const nl = n => n + (n === 1 ? ' line' : ' lines');
+const stamp = ts => ts ? new Date(ts * 1000).toISOString().slice(0, 16).replace('T', ' ') : 'unknown';
+
+$('legend').innerHTML = [2, 1, 0].map(k => `<span>${dot(k)}${LEVELS[k]}</span>`).join('') +
+  `<span title="Not scored: human-written lines, agent-written lines with no session on this computer, comments and docstrings, and support code">${dot(null)}Not scored</span>`;
+
+// ---- per-run numbers
+function compute() {
+  S.stats = new Map(); S.fileLv = new Map();
+  for (const p of partStats(S.run)) {
+    S.stats.set(p.file.path + '#' + p.idx, p);
+    const lv = S.fileLv.get(p.file.path) || [0, 0, 0];
+    p.lv.forEach((v, k) => lv[k] += v); S.fileLv.set(p.file.path, lv);
+  }
+}
+const statOf = idx => S.stats.get(S.f.path + '#' + idx);
+function partBand(idx) {   // the band most of the part's lines have, for display
+  const st = statOf(idx), p = S.f.parts[idx];
+  if (p.role !== 'behaviour') return null;
+  return st ? dominantBand(st.bands) : p[S.run].band;
+}
+
+// ---- file list
+function renderFiles() {
+  const q = $('q').value.trim().toLowerCase();
+  $('files').innerHTML = P.files.filter(f => !q || f.path.toLowerCase().includes(q)).map(f => {
+    const lv = S.fileLv.get(f.path), tot = lv ? lv[0] + lv[1] + lv[2] : 0, k = f.path.lastIndexOf('/');
+    const share = tot ? pct(lv[2] / tot) : '–';
+    const tip = f.path + (tot ? `: ${fmt(tot)} scored lines, ${share} checked by you` : ': no scored lines');
+    return `<div class="fi${S.f === f ? ' on' : ''}" data-p="${esc(f.path)}" title="${esc(tip)}"><span class="fn">${esc(f.path.slice(k + 1))}</span>` +
+      `<span class="fd">${esc(k > 0 ? f.path.slice(0, k) : '')}</span>${tot ? levelBar(lv, 30) : ''}<span class="fs">${share}</span></div>`;
+  }).join('') || '<div class="fi" style="color:var(--mute)">No file matches</div>';
+}
+$('q').addEventListener('input', renderFiles);
+$('files').addEventListener('click', e => { const el = e.target.closest('.fi[data-p]'); if (el) openFile(el.dataset.p); });
+
+// ---- open a file: code, outline, strip
+function openFile(path, partId) {
+  const f = fileByPath(path) || S.f || defaultFile();
+  S.f = f; S.part = null; S.line = null; S.gone = null;
+  renderFiles();
+  const on = $('files').querySelector('.on'); if (on) on.scrollIntoView({block: 'nearest'});
+  renderCode(); renderOutline(); renderTop();
+  $('scroll').scrollTop = 0;
+  const idx = partId ? f.parts.findIndex(p => p.id === partId) : -1;
+  if (idx >= 0 && S.heads[idx]) return selectPart(idx, null, true);
+  if (idx >= 0) S.gone = f.parts[idx];   // the linked part has no lines left in this snapshot
+  renderNotes(); drawStrip(); setHash();
+}
+function defaultFile() {
+  let best = P.files[0], n = -1;
+  for (const f of P.files) { const lv = S.fileLv.get(f.path); const t = lv ? lv[0] + lv[1] + lv[2] : 0; if (f.kind === 'core_logic' && t > n) { n = t; best = f; } }
+  return best;
+}
+function renderTop() {
+  const f = S.f, lv = S.fileLv.get(f.path) || [0, 0, 0], tot = lv[0] + lv[1] + lv[2];
+  $('fpath').textContent = f.path; $('fpath').title = f.path;
+  document.title = f.path.split('/').pop() + ' — Reader';
+  $('fsum').innerHTML = tot ? `${levelBar(lv, 90)} &nbsp;${fmt(tot)} scored lines: ` + [2, 1, 0].map(k => `${pct(lv[k] / tot)} ${low(k)}`).join(', ') + ` · ${esc(f.where || '')}`
+    : `No scored lines in this file · ${esc(f.where || '')}`;
+  document.querySelectorAll('#run button').forEach(b => b.classList.toggle('on', b.dataset.r === S.run));
+}
+function lineTitle(li) {
+  if (!li) return '';
+  if (li.other) return 'Not scored: ' + OTHER_NAME[li.other];
+  return `${LEVELS[li.level]}: ${M.bands[li.band]}` + (li.early != null ? `. Rewritten since. The earlier version was “${M.bands[li.early]}” (${low(levelOf(li.early))})` : '');
+}
+function headHtml(idx, cont) {
+  const p = S.f.parts[idx], b = partBand(idx), sup = b == null;
+  return `<div class="ph${sup ? ' sup' : ''}${cont ? ' cont' : ''}" data-p="${idx}">${dot(sup ? null : levelOf(b))}` +
+    `<span class="w">${esc(p.what)}${cont ? ' (continued)' : ''}</span><span class="t">${sup ? 'Support code, not scored' : esc(M.bands[b]) + ' · ' + LEVELS[levelOf(b)]}</span></div>`;
+}
+function renderCode() {
+  const f = S.f, out = [], seen = new Set(); let prev = -1;
+  S.info = f.src.map((_, i) => lineInfo(f, i, S.run));
+  f.src.forEach((src, i) => {
+    const li = S.info[i], c = f.cls[i];
+    if (c >= 0 && c !== prev && (src.trim() || !seen.has(c))) { out.push(headHtml(c, seen.has(c))); seen.add(c); prev = c; }
+    const cls = !li ? 'bl' : li.other ? 'o o' + li.other : 'lv' + li.level + (li.early != null ? ' st' : '');
+    out.push(`<div class="l ${cls}" data-i="${i}" title="${esc(lineTitle(li))}"><i></i><s></s><b>${i + 1}</b><code>${esc(src)}</code></div>`);
+  });
+  $('code').innerHTML = out.join('');
+  S.rows = [...$('code').querySelectorAll('.l')];
+  S.heads = {}; S.partRows = {};
+  $('code').querySelectorAll('.ph').forEach(h => { (S.heads[h.dataset.p] = S.heads[h.dataset.p] || []).push(h); });
+  f.cls.forEach((c, i) => { if (c >= 0) (S.partRows[c] = S.partRows[c] || []).push(S.rows[i]); });
+}
+function renderOutline() {
+  const f = S.f, order = Object.keys(S.partRows).map(Number).sort((a, b) => S.partRows[a][0].dataset.i - S.partRows[b][0].dataset.i);
+  $('oh').textContent = `Outline · ${order.length} part${order.length === 1 ? '' : 's'}`;
+  $('outline').innerHTML = order.map(idx => {
+    const p = f.parts[idx], st = statOf(idx), b = partBand(idx), sup = b == null;
+    const n = st ? st.lines : S.partRows[idx].filter(r => !r.classList.contains('bl')).length;
+    const meta = sup ? `${nl(n)} · support code, not scored` : `${nl(n)} · ${esc(M.bands[b])}` + (st && st.stale ? ` · ${st.stale} rewritten since` : '');
+    return `<div class="oi${sup ? ' sup' : ''}" data-p="${idx}" title="${esc(p.what)}">${dot(sup ? null : levelOf(b))}<div><div class="w">${esc(p.what)}</div><div class="m">${meta}</div></div></div>`;
+  }).join('') || '<div class="oi sup"><div class="m">No agent-written parts in this file</div></div>';
+}
+
+// ---- selection (class toggles only)
+function selectPart(idx, line, scrollTo) {
+  const old = S.part;
+  if (old !== idx) {
+    if (old != null) { (S.partRows[old] || []).forEach(r => r.classList.remove('sel')); (S.heads[old] || []).forEach(h => h.classList.remove('sel')); }
+    if (idx != null) { S.partRows[idx].forEach(r => r.classList.add('sel')); S.heads[idx].forEach(h => h.classList.add('sel')); }
+    $('outline').querySelectorAll('.oi').forEach(o => o.classList.toggle('on', +o.dataset.p === idx && idx != null));
+    S.part = idx;
+  }
+  if (line == null && idx != null) line = +(S.partRows[idx].find(r => !r.classList.contains('bl')) || S.partRows[idx][0]).dataset.i;
+  if (S.line != null) S.rows[S.line].classList.remove('cur');
+  S.line = line; S.gone = null; if (line != null) S.rows[line].classList.add('cur');
+  if (scrollTo && idx != null) $('scroll').scrollTop = S.heads[idx][0].offsetTop - 6;
+  const on = $('outline').querySelector('.on'); if (on) on.scrollIntoView({block: 'nearest'});
+  renderNotes(); drawStrip(); setHash();
+}
+function setHash() {
+  const p = S.part != null ? S.f.parts[S.part] : null;
+  history.replaceState(null, '', readerLink(S.f.path, p && p.id).replace('reader.html', ''));
+}
+$('code').addEventListener('click', e => {
+  if (String(getSelection())) return;
+  const h = e.target.closest('.ph'); if (h) return selectPart(+h.dataset.p, null, false);
+  const r = e.target.closest('.l'); if (!r) return;
+  const i = +r.dataset.i, c = S.f.cls[i];
+  selectPart(c >= 0 ? c : null, i, false);
+});
+$('outline').addEventListener('click', e => { const o = e.target.closest('.oi[data-p]'); if (o) selectPart(+o.dataset.p, null, true); });
+$('run').addEventListener('click', e => {
+  const r = e.target.dataset.r; if (!r || r === S.run) return;
+  const keep = {part: S.part, line: S.line, top: $('scroll').scrollTop};
+  S.run = r; compute(); S.part = null; S.line = null;
+  renderFiles(); renderCode(); renderOutline(); renderTop();
+  $('scroll').scrollTop = keep.top;
+  if (keep.part != null || keep.line != null) selectPart(keep.part, keep.line, false); else { renderNotes(); drawStrip(); }
+});
+
+// ---- notes margin
+function noteHtml(e, part, lines) {
+  const f = S.f, lv = levelOf(M.rank[e.kind]), t = turnOf(e), ses = (P.sessions || []).find(s => s.key === e.s);
+  const pasted = e.was || (t && t.pasted);
+  const old = AFTER.has(e.kind) ? lines.filter(i => e.t <= f.w1[i]).length : 0;
+  const oldSel = old && S.line != null && lines.includes(S.line) && e.t <= f.w1[S.line];
+  let h = `<div class="note" style="border-left-color:${LEVEL_COLOR[lv]}"><div><span class="k">${esc(KIND[e.kind] || e.kind)}</span> <span class="s">· ${LEVELS[lv]}</span></div>` +
+    `<div class="s"><span title="${esc(ses ? `${ses.product} session ${ses.prefix}, ${ses.dates}` : '')}">Session ${esc(e.s)}, turn ${e.n}</span> · ${day(e.t)}</div>` +
+    `<div class="y">${esc(e.why || 'No reason recorded')}</div>` + (BASIS[e.basis] ? `<div class="s">Known ${esc(BASIS[e.basis])}</div>` : '');
+  if (pasted) h += `<span class="tag" title="${esc((t && t.pasted) || 'The turn was a pasted AI review')}">Pasted AI review${e.was ? ` · would otherwise count as “${esc(KIND[e.was] || e.was)}”` : ''}</span>`;
+  if (old) h += `<span class="tag old" title="This evidence is from before these lines were last rewritten, so it only counts for the earlier version">Applies to an earlier version` +
+    (old < lines.length ? ` of ${old} of ${lines.length} lines` : '') + (oldSel ? ', including the selected line' : '') + `</span>`;
+  if (t) h += `<details><summary>Your turn and the agent message before it</summary>` + (t.before ? `<div class="lab">Agent, just before</div><div class="turn ag">${esc(t.before)}</div>` : '') +
+    `<div class="lab">You${t.ts ? ' · ' + stamp(t.ts) : ''}</div><div class="turn">${esc(t.text)}</div></details>`;
+  else h += `<div class="s">Turn text not available</div>`;
+  return h + '</div>';
+}
+function lineHtml(i) {
+  const f = S.f, li = S.info[i], pr = f.pr[i] ? P.prs[f.pr[i]] : null;
+  let h = `<h4>Line ${i + 1}</h4><div>${li && !li.other ? dot(li.level) : dot(null)}${esc(lineTitle(li) || 'Blank line')}</div>`;
+  if (f.w0[i]) h += `<div class="meta">Written ${stamp(f.w0[i])}` + (f.w1[i] > f.w0[i] ? `, last rewritten ${stamp(f.w1[i])}` : ', not rewritten since') + `</div>`;
+  h += f.pr[i] ? `<div class="meta">Pull request #${f.pr[i]}` + (pr ? ` · ${hours(pr.lag)} · ${pr.ai ? 'AI review detected' + (pr.ai_how ? ` (${esc(pr.ai_how)})` : '') : 'no AI review detected'}` : '') + `</div>`
+    : `<div class="meta">Not in a pull request</div>`;
+  return h;
+}
+function renderNotes() {
+  const f = S.f, card = $('card'); let h = '', anchor = null;
+  if (S.part != null) {
+    const p = f.parts[S.part], r = p[S.run], b = partBand(S.part), area = P.areas[p.area], st = statOf(S.part);
+    const lines = S.partRows[S.part].map(x => +x.dataset.i).filter(i => S.info[i] && !S.info[i].other);
+    anchor = S.heads[S.part][0];
+    h += `<h3>${esc(p.what)}</h3>` + (area ? `<div class="meta" title="${esc(area.about || '')}">Feature area: ${esc(area.name)}</div>` : '') +
+      `<div class="meta">${b == null ? dot(null) + 'Support code, not scored' : dot(levelOf(b)) + `${LEVELS[levelOf(b)]} · ${esc(M.bands[b])}`}` +
+      (st ? ` · ${st.lines} scored ${st.lines === 1 ? 'line' : 'lines'}` + (st.lv.filter(Boolean).length > 1 ? ` (${[2, 1, 0].filter(k => st.lv[k]).map(k => st.lv[k] + ' ' + low(k)).join(', ')})` : '') : '') + `</div>` +
+      `<div class="meta">Part ${esc(p.id)} · session ${esc(p.s)}${p.names && p.names.length ? ` · <span style="font-family:var(--mono);font-size:11px">${esc(p.names.slice(0, 6).join(', '))}${p.names.length > 6 ? ', …' : ''}</span>` : ''}</div>`;
+    const ev = [...r.ev].sort((x, y) => x.t - y.t);
+    h += `<h4>Evidence · ${ev.length ? ev.length + ' note' + (ev.length === 1 ? '' : 's') + ', oldest first' : 'none'}</h4>`;
+    h += ev.map(e => noteHtml(e, p, lines)).join('') || `<div class="empty">You didn’t respond to this part in any session. ` +
+      (r.told ? 'The agent described it to you in a message.' : 'The agent never described it to you.') + `</div>`;
+  } else if (S.line == null) {
+    if (S.gone) h = `<h3>${esc(S.gone.what)}</h3><div class="empty" style="margin-bottom:10px">Part ${esc(S.gone.id)} has no lines left in this snapshot of the file. Its code was later rewritten or removed.</div>`;
+    h += `<div class="empty">Select a part in the outline or click a line to see who checked it and which turns count as evidence.</div>`;
+  }
+  if (S.line != null) { h += lineHtml(S.line); anchor = anchor || S.rows[S.line]; }
+  card.innerHTML = h; card.scrollTop = 0;
+  const top = anchor ? anchor.offsetTop : 0;
+  $('notes').style.paddingTop = Math.max(0, Math.min(top, $('code').offsetHeight - card.offsetHeight)) + 'px';
+}
+
+// ---- preview strip
+let scale = 1;
+function drawStrip() {
+  const strip = $('strip'), cv = strip.querySelector('canvas'), H = strip.clientHeight, n = S.rows.length, d = window.devicePixelRatio || 1;
+  scale = Math.min(H / Math.max(n, 1), 6);
+  cv.width = 14 * d; cv.height = H * d; cv.style.width = '14px'; cv.style.height = H + 'px';
+  const g = cv.getContext('2d'); g.scale(d, d); g.clearRect(0, 0, 14, H);
+  const hh = Math.max(scale, 1);
+  S.info.forEach((li, i) => {
+    if (!li) return;
+    g.fillStyle = li.other ? QUIET : LEVEL_COLOR[li.level];
+    g.fillRect(li.other ? 6 : 4, i * scale, li.other ? 6 : 10, hh);
+  });
+  if (S.part != null) { g.fillStyle = '#1d1d1a'; S.partRows[S.part].forEach(r => g.fillRect(0, r.dataset.i * scale, 3, hh)); }
+  moveView();
+}
+function lineAt(y) {   // index of the first row whose bottom is below y (rows are in document order)
+  let lo = 0, hi = S.rows.length - 1;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (S.rows[m].offsetTop + S.rows[m].offsetHeight > y) hi = m; else lo = m + 1; }
+  return lo;
+}
+function moveView() {
+  if (!S.rows.length) return;
+  const sc = $('scroll'), a = lineAt(sc.scrollTop), b = lineAt(sc.scrollTop + sc.clientHeight - 1);
+  $('view').style.top = a * scale + 'px'; $('view').style.height = Math.max(4, (b - a + 1) * scale) + 'px';
+}
+let tick = false;
+$('scroll').addEventListener('scroll', () => { if (!tick) { tick = true; requestAnimationFrame(() => { tick = false; moveView(); }); } });
+function stripGo(e) {
+  const y = e.clientY - $('strip').getBoundingClientRect().top, i = Math.max(0, Math.min(S.rows.length - 1, Math.floor(y / scale)));
+  $('scroll').scrollTop = S.rows[i].offsetTop - $('scroll').clientHeight / 2;
+}
+$('strip').addEventListener('mousedown', e => {
+  e.preventDefault(); stripGo(e);
+  const up = () => { removeEventListener('mousemove', stripGo); removeEventListener('mouseup', up); };
+  addEventListener('mousemove', stripGo); addEventListener('mouseup', up);
+});
+addEventListener('resize', drawStrip);
+
+// ---- start: reader.html#<encoded path>::<encoded part id>
+function fromHash() {
+  const [a, b] = location.hash.slice(1).split('::'), dec = s => { try { return decodeURIComponent(s || ''); } catch (_) { return s || ''; } };
+  openFile(dec(a), dec(b));
+}
+compute();
+addEventListener('hashchange', fromHash);
+fromHash();
+</script>
+</body>
+</html>
