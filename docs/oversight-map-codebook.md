@@ -7,7 +7,9 @@ the human came to know it.
 It is separate from the rater codebook, `docs/codebook.md`. That one defines labels on a
 human turn, a delivery or an episode (M1 to M7), for human raters. This one defines labels on
 a human turn paired with a part of the code or a claim, for a model judge, and the rules that
-carry those labels onto lines of code. Where the two overlap they have not been reconciled.
+carry those labels onto lines of code. Where the two overlap they have not been reconciled:
+[oversight-reconciliation.md](oversight-reconciliation.md) says where they conflict and what each
+side has to change.
 
 The script reads each definition from here when it starts and puts it in the judge's
 instructions. When editing:
