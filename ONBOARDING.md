@@ -10,7 +10,7 @@ Before you submit anything (code, prompts, labels, documents, issues or review c
 
 Ask the PI for:
 
-- **GitHub:** collaborator access to readback-ai/comprehension-analysis. The repository is private and unreleased; don't copy or share any part of it outside Readback Labs.
+- **GitHub:** write access to readback-ai/comprehension-analysis. The code is released under the MIT License; the project's data, transcripts and unpublished findings are not part of the release and stay confidential.
 - **Docent:** access to the project's collections, for judge readings and replication runs.
 - **Rater tool:** a login, if you'll rate. Raters label in our own rater tool, which shows no judge output.
 - **Keys:** the API keys you need, for your local `.env`.

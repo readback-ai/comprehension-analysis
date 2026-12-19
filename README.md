@@ -4,8 +4,8 @@ A pipeline that reads human-agent coding transcripts from SWE-chat and measures 
 human engaged with and oversaw the agent's work (Project Elephant deliverable I6). What is
 measured and why is in [comprehension-metrics-spec.md](comprehension-metrics-spec.md).
 
-This repository is private and unreleased; see [LICENSE](LICENSE) and
-[CONTRIBUTING.md](CONTRIBUTING.md). New contributors start with [ONBOARDING.md](ONBOARDING.md).
+The code is open source under the [MIT License](LICENSE). To contribute, see
+[CONTRIBUTING.md](CONTRIBUTING.md); new contributors start with [ONBOARDING.md](ONBOARDING.md).
 
 ## Set up your environment
 
