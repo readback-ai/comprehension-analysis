@@ -32,7 +32,8 @@ SESSIONS = os.environ.get("MAP_SESSIONS", "05690291,931d6e91").split(",")
 jp.MODEL = os.environ.get("MAP_MODEL", "haiku")
 jp.OUT = OUT = SRC.parent / f"coverage-map-{jp.MODEL}-v2"
 # where a session's files live now, when the recorded path is gone: (recorded prefix, local checkout)
-CHECKOUTS = {"931d6e91": ("/Users/ronbodkin/Documents/agentReputation2026/ccode", str(SRC.parent / "checkouts" / "agent-reputation"))}
+# Set MAP_CHECKOUTS to JSON: {"<session prefix>": ["<recorded prefix>", "<local checkout>"]}
+CHECKOUTS = {k: tuple(v) for k, v in json.loads(os.environ.get("MAP_CHECKOUTS", "{}")).items()}
 RUNS = ["a", "b"]
 BANDS = ["never mentioned", "agent alone", "approved in a plan", "specified only", "reviewed the agent's report",
          "reviewer checked", "result seen", "reported a failure", "asked the agent to explain", "questioned the logic"]
