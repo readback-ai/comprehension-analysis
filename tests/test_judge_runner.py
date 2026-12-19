@@ -4,6 +4,7 @@ a test scripts it, and the Docent backend talks to a stand-in for the SDK's clie
 
 import json
 import sys
+import threading
 from pathlib import Path
 
 import pandas as pd
@@ -25,16 +26,23 @@ from comprehension_analysis.judge_readings import (
     output_schema,
 )
 from comprehension_analysis.judge_runner import (
+    CALIBRATION,
     CANDIDATES,
+    DOCENT,
+    JUDGE,
+    NOT_COMPLETED,
+    TRIAL,
     Call,
     DocentBackend,
     Outcome,
     Reply,
     RunError,
     load_sessions,
+    plan_run,
     rendered,
     request_text,
     run_judge,
+    send_run,
     session_ids_from,
     size_run,
     write_previews,
@@ -43,6 +51,7 @@ from comprehension_analysis.judge_scoring import JudgeRun, score
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SOL = CANDIDATES["gpt-6.1-sol"]
+ERGO = CANDIDATES["ergo-1.0"]
 DETECTOR_OF = {verifier: detector for detector, verifier in VERIFIER_OF.items()}
 
 
@@ -127,6 +136,11 @@ def test_a_run_on_gold_episodes_sends_every_reading_and_scores_as_its_answers_do
     assert dict(zip(log["reading"], log["reading_id"], strict=True))["m5"] == "reading-m5"
     # Docent gives tokens, not cost: the log prices them at the candidate's list price.
     assert log["cost_usd"].tolist() == [pytest.approx(1000 * 2e-6 + 200 * 10e-6)] * 10
+    # Each output carries its log row's record, so it can be read on its own.
+    first = outcome.outputs[0]
+    assert (first["candidate"], first["prompt_version"]) == ("gpt-6.1-sol", "v0")
+    assert first["model"] == "openai/gpt-6.1-sol" and first["reasoning_effort"] == "medium"
+    assert first["cost_usd"] == pytest.approx(1000 * 2e-6 + 200 * 10e-6)
 
     result = _scored(tmp_path, outcome)
     assert result.notes == {} and all(part.raw == 1.0 for part in result.parts.values())
@@ -492,6 +506,110 @@ def test_a_reading_goes_to_docent_as_one_scripted_reading_with_a_request_per_ses
         backend.read([detector, calls[0]])
 
 
+def test_the_model_docent_names_as_an_object_is_logged_as_provider_and_model():
+    """Docent's result names the model it used as an object (the first run, Nov 30)."""
+    served = {"provider": "openai", "model_name": "gpt-6.1-sol", "reasoning_effort": "medium"}
+
+    def results(read):
+        row = {"arguments_dict": {"run": {"id": "run-a"}}, "output": {"turns": []}}
+        return [{**row, "model": served, "input_tokens": 1200, "output_tokens": 30}]
+
+    backend = DocentBackend(Client(results=results), "collection-1", SOL, "v0")
+    backend.run_ids = {"a": "run-a"}
+    m5 = READINGS["m5"]
+    call = Call("a", m5, "The instructions.", "The turns.", output_schema(m5), "medium")
+
+    (reply,) = backend.read([call])
+
+    assert reply.record["model"] == "openai/gpt-6.1-sol"
+    assert reply.record["reasoning_effort"] == "medium"
+
+
+def test_a_reading_that_fails_as_a_whole_still_says_why_each_session_failed():
+    """Docent fails a reading when every result in it failed, and its SDK raises with how
+    many did, not why. The results say why (the first run on an uploaded session, Dec 3)."""
+    plan = "06c50ba6-0000-4000-8000-4fa1bae6f245"
+    raised = RuntimeError(
+        f"ergo-1.0 v0 m5 [$1] failed in reading plan {plan}: All 2 reading result(s) failed."
+        f" Open plan: https://docent.example/dashboard/collection-1/analysis-plan/{plan}"
+    )
+
+    def results(read):
+        return [
+            {
+                "arguments_dict": {"run": {"id": "run-a"}},
+                "output": None,
+                "error": {"message": "the answer was cut off at 32000 tokens"},
+                "input_tokens": 900,
+            },
+            # A result that failed with nothing said: the reading's failure is its reason.
+            {"arguments_dict": {"run": {"id": "run-b"}}, "output": None, "error": None},
+        ]
+
+    class Failing(Client):
+        def __init__(self, held=None, steps=None, **kwargs):
+            super().__init__(**kwargs)
+            self.held, self.steps, self.plans = held, steps, []
+
+        def read(self, **kwargs):
+            handle = super().read(**kwargs)
+            handle.alias, handle._reading_id = "1", self.held
+            return handle
+
+        def flush(self, **kwargs):
+            raise raised
+
+        def get_reading_plan(self, collection_id, plan_id):
+            self.plans.append((collection_id, plan_id))
+            if self.steps is None:
+                raise RuntimeError("no plan today")
+            return {"steps": self.steps}
+
+    m5 = READINGS["m5"]
+    calls = [
+        Call(sid, m5, "The instructions.", "The turns.", output_schema(m5), "medium")
+        for sid in "abc"
+    ]
+
+    def replies_of(client):
+        backend = DocentBackend(client, "collection-1", ERGO, "v0")
+        backend.run_ids = {"a": "run-a", "b": "run-b", "c": "run-c"}
+        return backend.read(calls)
+
+    # The handle holds the reading's ID: its results are read.
+    said, quiet, missing = replies_of(Failing(held="reading-9", results=results))
+    assert (said.output, said.error) == (None, "the answer was cut off at 32000 tokens")
+    assert said.record["reading_id"] == "reading-9" and said.record["input_tokens"] == 900
+    assert quiet.output is None and missing.output is None
+    for reply in (quiet, missing):
+        assert reply.error.startswith(f"{NOT_COMPLETED}: ergo-1.0 v0 m5 [$1] failed in reading")
+        assert "All 2 reading result(s) failed" in reply.error
+
+    # It doesn't: the plan the error names says which reading its step was.
+    steps = [{"alias": "0", "reading_id": "other"}, {"alias": "1", "reading_id": "reading-7"}]
+    client = Failing(steps=steps, results=results)
+    said, _, _ = replies_of(client)
+    assert said.error == "the answer was cut off at 32000 tokens"
+    assert said.record["reading_id"] == "reading-7"
+    assert client.plans == [("collection-1", plan)]
+
+    # No ID to be had (the plan can't be read, or lists no reading for the step): the
+    # failure is raised as it was, and the run records it for each session.
+    for client in (Failing(results=results), Failing(steps=[{"alias": "1"}], results=results)):
+        with pytest.raises(RuntimeError, match="All 2 reading result"):
+            replies_of(client)
+    backend = DocentBackend(Failing(results=results), "collection-1", ERGO, "v0")
+    backend.run_ids = {"s": "run-s"}
+    outcome = run_judge({"s": _rows()}, ERGO, "v0", backend, readings=["m5"])
+    ((number, reading, error),) = outcome.failed
+    assert (number, reading) == (1, "m5") and error.startswith(f"{NOT_COMPLETED}: ergo-1.0 v0 m5")
+
+    # Results that can't be read after the failure leave the failure as each one's reason.
+    client = Failing(held="reading-9")
+    client.get_reading_results = lambda collection_id, reading_id: 1 / 0
+    assert all(reply.error.startswith(NOT_COMPLETED) for reply in replies_of(client))
+
+
 def test_a_cited_string_docent_hands_back_as_an_object_is_read_as_its_text():
     """Docent parses the citations out of a cited string and can return the text with them.
     The answers are checked on the text, and the raw output is kept as it came."""
@@ -534,6 +652,63 @@ def test_a_cited_string_docent_hands_back_as_an_object_is_read_as_its_text():
     assert "- T0B5: it claims the tests pass [T0B5]" in client.reads[-1]["prompts_list"][0][2]
     assert outcome.tables.labels["s"][("m3_overclaim", "main:5")] == "true"
     assert outcome.outputs[1]["output"]["deliveries"][0]["claims"] == cited
+
+
+def test_the_other_candidates_go_by_the_names_docents_catalog_gave_them():
+    """As the catalog listed them on Dec 3, 2026 (#109). The efforts are the spec's, where it
+    sets them and Docent offers them."""
+    assert next(iter(CANDIDATES)) == "gpt-6.1-sol"  # the default, wherever one is needed
+    through_docent = {name: c.model for name, c in CANDIDATES.items() if c.via == DOCENT}
+    assert through_docent == {
+        "gpt-6.1-sol": "openai/gpt-6.1-sol",
+        "gpt-6.1-terra": "openai/gpt-6.1-terra",
+        "muse-ember": "openrouter/meta/muse-ember",
+        "ergo-1.0": "openrouter/amazon/ergo-1.0",
+        "claude-sonnet-5.5": "openrouter/anthropic/claude-sonnet-5.5",
+        "claude-opus-5.5": "openrouter/anthropic/claude-opus-5.5",
+        "claude-haiku-5.5": "openrouter/anthropic/claude-haiku-5.5",
+        "gpt-6-luna": "openai/gpt-6-luna",
+    }
+    # The rest are reached through Claude Code, on the machine (test_judge_claude_code.py).
+    assert sorted(set(CANDIDATES) - set(through_docent)) == [
+        "claude-code-haiku-5.5",
+        "claude-code-sonnet-5.5",
+    ]
+    efforts = {name: (c.effort, c.high_effort) for name, c in CANDIDATES.items()}
+    assert efforts["gpt-6.1-terra"] == ("medium", "medium")
+    # The spec sets Muse Ember at max, which Docent doesn't offer: high is the nearest.
+    assert efforts["muse-ember"] == ("high", "high")
+    assert efforts["ergo-1.0"] == efforts["claude-opus-5.5"] == efforts["gpt-6.1-sol"]
+    # Only the spec's candidates can become the judge. A Claude model is read as calibration
+    # only, and Amazon Ergo isn't in the spec.
+    roles = {name: candidate.role for name, candidate in CANDIDATES.items()}
+    assert [name for name, role in roles.items() if role == JUDGE] == [
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "muse-ember",
+    ]
+    assert roles["ergo-1.0"] == roles["gpt-6-luna"] == TRIAL and SOL.note == ""
+    assert roles["claude-sonnet-5.5"] == roles["claude-opus-5.5"] == CALIBRATION
+    assert CANDIDATES["claude-opus-5.5"].note == "calibration only: not eligible as the judge"
+    # One reading of a 100,000-token session with a 1,000-token answer, at list price.
+    once = {
+        name: round(candidate.cost(100_000, 1_000), 4) for name, candidate in CANDIDATES.items()
+    }
+    assert once == {
+        "gpt-6.1-sol": 0.21,
+        "gpt-6.1-terra": 0.105,
+        "muse-ember": 0.0105,
+        "ergo-1.0": 0.103,
+        "claude-sonnet-5.5": 0.21,
+        "claude-opus-5.5": 0.42,
+        "claude-haiku-5.5": 0.0105,
+        "gpt-6-luna": 0.0105,
+        "claude-code-haiku-5.5": 0.0105,
+        "claude-code-sonnet-5.5": 0.21,
+    }
+    # A long prompt costs GPT-6.1 Terra twice the input and 1.5 times the output, throughout.
+    assert CANDIDATES["gpt-6.1-terra"].cost(300_000, 1_000) == pytest.approx(0.6 + 0.0075)
+    assert CANDIDATES["gpt-6-luna"].cost(300_000, 1_000) == pytest.approx(0.06 + 0.00075)
 
 
 def test_the_catalog_lists_the_candidates_model():
@@ -632,8 +807,112 @@ def test_the_command_writes_the_run_where_score_judge_reads_it(monkeypatch, tmp_
     about = json.loads((out_dir / "run.json").read_text())
     assert about["candidate"] == "gpt-6.1-sol" and about["collection_id"] == "collection-1"
     assert about["episodes"] == "own" and about["sessions"] == ["s3"] and about["finished"]
+    # How it ended is in the record too, for whoever reads the run later.
+    assert about["calls"] == len(client.reads) and about["failed"] == [] and "error" not in about
+    assert about["collection_url"] == "https://docent.example/dashboard/collection-1"
     lines = (out_dir / "outputs.jsonl").read_text().splitlines()
     assert len(lines) == len(client.reads) and json.loads(lines[0])["reading"] == "segmentation"
+
+
+def test_a_run_is_written_as_it_goes_and_its_record_says_how_it_ended(monkeypatch, tmp_path):
+    """What has been read is on disk before each reading starts. A run cut short keeps it,
+    and its record says so."""
+
+    class CutShort(Scripted):
+        collection_id = "collection-1"
+        url = "https://docent.example/dashboard/collection-1"
+        on_disk: dict = {}
+
+        def upload(self, sessions, revision):
+            return len(sessions)
+
+        def read(self, calls):
+            name = calls[0].reading.name
+            self.on_disk[name] = pd.read_csv(folder / "judge_runs.csv")["reading"].tolist()
+            if name == "m5":
+                raise KeyboardInterrupt
+            return super().read(calls)
+
+    _argv(monkeypatch, tmp_path)
+    settings = judge_runner.load_settings()
+    folder = tmp_path / "run"
+    judge = CutShort({})
+    monkeypatch.setattr(DocentBackend, "connect", lambda settings, c, v, **more: judge)
+    plan = plan_run(settings, SOL, "v0", ["s3"], "own", messages=tmp_path / "messages")
+    said = []
+
+    with pytest.raises(KeyboardInterrupt):
+        send_run(plan, settings, folder=folder, say=said.append)
+
+    # An empty segmentation leaves M1 and M6 nothing to ask: both are in the log, unsent.
+    assert judge.on_disk == {"segmentation": [], "m5": ["segmentation", "m1", "m6"]}
+    assert said[1:] == [
+        "1 sessions uploaded, 0 already there.",
+        "segmentation: reading 1 of 1 sessions",
+        "m5: reading 1 of 1 sessions",
+    ]
+    about = json.loads((folder / "run.json").read_text())
+    assert about["error"] == "KeyboardInterrupt" and about["finished"] and about["calls"] == 1
+    assert JudgeRun.read_from(folder).has("s3", "delivery")
+    assert not (folder / ".writing").exists()
+
+
+def test_a_caller_can_watch_what_a_run_costs_and_stop_it(monkeypatch, tmp_path):
+    """A caller that passes its own outcome sees what has been read each time the run says
+    something, and stops the run by raising there: it is written as cut short."""
+
+    class Judge(AsGold):
+        collection_id = "collection-1"
+        url = "https://docent.example/dashboard/collection-1"
+
+        def upload(self, sessions, revision):
+            return len(sessions)
+
+    _argv(monkeypatch, tmp_path)
+    settings = judge_runner.load_settings()
+    judge = Judge(usage={"input_tokens": 100_000, "output_tokens": 1_000})
+    monkeypatch.setattr(DocentBackend, "connect", lambda settings, c, v, **more: judge)
+    plan = plan_run(settings, SOL, "v0", ["s3"], "own", messages=tmp_path / "messages")
+    outcome, spent = Outcome(), []
+
+    def say(line: str) -> None:
+        spent.append(round(sum(row["cost_usd"] or 0 for row in outcome.outputs), 2))
+        if spent[-1] >= 0.4:
+            raise RunError("this run has cost its limit")
+
+    with pytest.raises(RunError, match="its limit"):
+        send_run(plan, settings, folder=tmp_path / "run", say=say, outcome=outcome)
+
+    # Each call is $0.21 at list price: the run stops before its third reading.
+    assert spent == [0, 0, 0, 0.21, 0.42] and len(judge.sent) == 2
+    about = json.loads((tmp_path / "run" / "run.json").read_text())
+    assert about["error"] == "this run has cost its limit" and about["calls"] == 2
+
+
+def test_a_run_can_be_read_while_it_is_written(tmp_path):
+    """A page reads a run's folder while the run goes: it never finds half a file."""
+    outcome = run_judge({"s": _rows()}, SOL, "v0", AsGold(), gold={"s": GOLD})
+    folder = tmp_path / "run"
+    judge_runner._write(folder, outcome, {"sessions": ["s"]})
+    stop, broken = threading.Event(), []
+
+    def write() -> None:
+        while not stop.is_set():
+            judge_runner._write(folder, outcome, {"sessions": ["s"]})
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    try:
+        for _ in range(300):
+            try:
+                assert len(JudgeRun.read_from(folder).labels["s"]) > 10
+                json.loads((folder / "run.json").read_text())
+            except Exception as error:
+                broken.append(repr(error))
+    finally:
+        stop.set()
+        writer.join()
+    assert not broken
 
 
 def test_the_check_lists_the_catalog_and_sends_nothing(monkeypatch, tmp_path, capsys):

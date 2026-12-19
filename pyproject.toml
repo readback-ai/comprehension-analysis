@@ -26,6 +26,7 @@ calibration-shortlist = "comprehension_analysis.calibration_shortlist:main"
 pilot-draw = "comprehension_analysis.pilot_draw:main"
 score-judge = "comprehension_analysis.judge_scoring:main"
 run-judge = "comprehension_analysis.judge_runner:main"
+judge-ui = "comprehension_analysis.judge_ui.app:main"
 write-judge-prompts = "comprehension_analysis.judge_prompts:main"
 
 [dependency-groups]
@@ -48,6 +49,9 @@ addopts = "-ra"
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# explore/ holds throwaway prototypes, written without the linter. They are left as their
+# author wrote them until they are kept or dropped. Their tests still run.
+extend-exclude = ["explore"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
