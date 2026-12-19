@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Oversight metrics from human-agent coding transcripts (Project Elephant I6)."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "Proprietary. All rights reserved; see LICENSE." }
+license = { text = "MIT" }
 dependencies = [
     "docent>=0.1.88",
     "fastapi>=0.115",
