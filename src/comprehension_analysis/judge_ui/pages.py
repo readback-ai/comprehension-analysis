@@ -796,7 +796,7 @@ class Site:
     links: tuple[tuple[str, str], ...] = ()
     new_sessions: bool = False
     maps: bool = False  # whether the oversight map can be made and read here
-    # The pages as your own machine has them (front.py): they open on the upload button and
+    # The pages as your own machine has them (front.py): they open on the one button and
     # the list of projects, in a look of their own, and the study's runs have a page among
     # the others. Without it they are the study's pages, as an app that hosts them shows
     # them: the runs first.
@@ -2156,7 +2156,7 @@ MAP_STATE_WORDS = {
 # What the prototype's own notes ask of whoever tries it (explore/README.md).
 MAP_ASKS = (
     "Do the feature areas look sensible for your project?",
-    "Are the top rows of the review queue really code you haven't checked?",
+    "Under Oversight by feature, are the parts listed first really code you haven't checked?",
 )
 MAP_PRIVATE = "Don't share the folder. The summary numbers are safe to share."
 
@@ -2224,8 +2224,8 @@ def maps_page(site: Site, view: Mapping, token: str) -> str:
         " have checked. It is built from your own Claude Code sessions.</p>"
         "<p>The analysis compares your sessions with the project's code. It labels each part an"
         " agent wrote as checked by you, checked by AI only, or unchecked. The map has three"
-        " pages: a scorecard by feature area, a review queue of the code you checked least,"
-        " and a code reader with every line labeled.</p>"
+        " pages: a scorecard by feature area, oversight by feature (each area's level and its"
+        " least-checked parts), and a code reader with every line labeled.</p>"
         "<p class=note>This runs the PI's prototype (<code>explore/README.md</code>)"
         " unchanged. The analysis isn't calibrated, so its numbers are a rough estimate, not a"
         " measurement.</p>"

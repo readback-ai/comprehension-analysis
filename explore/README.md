@@ -2,7 +2,7 @@
 
 `project_map.py` reads your own local agent sessions for one project and shows
 how much of the code on `origin/main` you engaged with, and how. It writes
-three pages: an area scorecard, a review queue and a code reader.
+three pages: an area scorecard, oversight by feature and a code reader.
 
 This is prototype code. The judge's labels are uncalibrated, so treat the
 numbers as a rough picture, not a measurement.
@@ -47,7 +47,7 @@ the script against them on a small made-up project.
    cd ~/oversight-map/<project-name> && python3 -m http.server 8771 --bind 127.0.0.1
    ```
 
-   Open http://127.0.0.1:8771/scorecard.html. The review queue and the reader
+   Open http://127.0.0.1:8771/scorecard.html. Oversight by feature and the reader
    are linked from there.
 
 ## Options
@@ -83,4 +83,4 @@ the script against them on a small made-up project.
 ## Feedback that helps most
 
 - Do the feature areas look sensible for your project?
-- Are the top rows of the review queue really code you have not looked at?
+- Under Oversight by feature, are the parts listed first really code you have not looked at?

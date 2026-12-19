@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Review queue</title>
+<title>Oversight by feature</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   :root { --ink: #1f1f1c; --mute: #6b6a64; --line: #e3e1d9; --soft: #f6f5f1; --accent: #2a78d6; }
@@ -26,11 +26,16 @@
   .cols { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 32px; align-items: start; }
   .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: baseline; }
   .sw.stale { background: #fff; border: 1.5px solid var(--ink); }
-  ol.queue { list-style: none; margin: 0; padding: 0; }
+  ul.parts { list-style: none; margin: 0; padding: 0; }
+  .area, .head { display: grid; gap: 14px; }
+  .head { grid-template-columns: minmax(0, 1fr) 190px 112px; padding: 10px 0; cursor: pointer; }
+  .area { grid-template-columns: minmax(0, 1fr) 316px; align-items: end; padding: 26px 0 9px; border-bottom: 1px solid var(--ink); }
+  .area:first-child { padding-top: 12px; }
+  .area h2 { font-size: 15px; font-weight: 600; margin: 0; }
+  .area h2 span { color: var(--mute); font-weight: 400; font-size: 13px; margin-left: 8px; }
+  .area .levels { color: var(--mute); font-size: 12.5px; margin-top: 2px; }
   .row { border-bottom: 1px solid var(--line); }
-  .head { display: grid; grid-template-columns: 34px minmax(0, 1fr) 190px 112px; gap: 14px; padding: 10px 0; cursor: pointer; }
   .head:hover { background: var(--soft); }
-  .rank { color: var(--mute); text-align: right; padding-top: 1px; }
   .what { font-weight: 600; }
   .meta { color: var(--mute); font-size: 12.5px; overflow-wrap: anywhere; } .meta code { font: 12px ui-monospace, Menlo, monospace; color: var(--ink); }
   .why { font-size: 13px; margin-top: 2px; }
@@ -39,14 +44,14 @@
   .acts { font-size: 12.5px; text-align: right; padding-right: 4px; }
   .acts button { font: inherit; border: 0; background: none; padding: 0; color: var(--mute); cursor: pointer; display: block; margin: 4px 0 0 auto; }
   .acts button:hover { color: var(--ink); }
-  .ev { margin: 0 0 12px 48px; padding: 8px 12px; background: var(--soft); border-left: 2px solid var(--line); font-size: 13px; }
+  .ev { margin: 0 0 12px 14px; padding: 8px 12px; background: var(--soft); border-left: 2px solid var(--line); font-size: 13px; }
   .ev h4 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--mute); }
   .ev table { border-collapse: collapse; width: 100%; }
   .ev td { padding: 3px 12px 3px 0; vertical-align: top; border-top: 1px solid var(--line); }
   .ev tr:first-child td { border-top: 0; }
   .ev td.k { white-space: nowrap; font-weight: 600; } .ev td.w { white-space: nowrap; color: var(--mute); }
   .ev .tag { color: var(--mute); font-size: 12px; } .ev p { margin: 4px 0 0; color: var(--mute); }
-  .more { margin: 14px 0 0 48px; font: inherit; font-size: 13px; padding: 5px 12px; border: 1px solid var(--line);
+  .more { margin: 14px 0 0; font: inherit; font-size: 13px; padding: 5px 12px; border: 1px solid var(--line);
     border-radius: 5px; background: #fff; cursor: pointer; } .more:hover { background: var(--soft); }
   .empty { padding: 28px 0; color: var(--mute); }
   aside { position: sticky; top: 12px; padding-top: 12px; font-size: 13px; }
@@ -61,19 +66,19 @@
   .areas .n { color: var(--mute); } .areas .t { grid-column: 1 / -1; height: 3px; background: var(--line); border-radius: 2px; }
   .areas .t i { display: block; height: 3px; border-radius: 2px; }
   .note { color: var(--mute); font-size: 12px; margin-top: 16px; }
-  @media (max-width: 1180px) { .cols { grid-template-columns: minmax(0, 1fr) 250px; gap: 22px; } .head { grid-template-columns: 30px minmax(0, 1fr) 170px 104px; } }
+  @media (max-width: 1180px) { .cols { grid-template-columns: minmax(0, 1fr) 250px; gap: 22px; } .head { grid-template-columns: minmax(0, 1fr) 170px 104px; } .area { grid-template-columns: minmax(0, 1fr) 288px; } }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <nav class="pages"><a href="scorecard.html">Scorecard</a><a href="reader.html">Reader</a></nav>
-    <h1><span id="pname"></span><span class="snap" id="psnap"></span></h1>
-    <p>The review queue lists agent-written code with the least human review, largest first.</p>
+    <h1>Oversight by feature<span class="snap"><span id="pname"></span> <span id="psnap"></span></span></h1>
+    <p>Which feature areas have you checked? Each area shows its level of oversight. Under it are its parts at the level selected in Show, largest first.</p>
   </header>
   <div class="controls" id="controls"></div>
   <div class="cols">
-    <main><ol class="queue" id="queue"></ol><div id="foot"></div></main>
+    <main><ul class="parts" id="queue"></ul><div id="foot"></div></main>
     <aside id="side"></aside>
   </div>
 </div>
@@ -82,13 +87,14 @@
 <script>
 'use strict';
 const QUEUES = {
-  nobody: {label: 'Unchecked', level: 0, name: LEVELS[0], n: p => p.lv[0],
+  nobody: {label: 'Unchecked', level: 0, name: LEVELS[0], of: 'unchecked', n: p => p.lv[0],
     about: 'Lines that no one reviewed after the agent wrote them.'},
-  ai: {label: 'Checked by AI only', level: 1, name: LEVELS[1], n: p => p.lv[1],
+  ai: {label: 'Checked by AI only', level: 1, name: LEVELS[1], of: 'checked by AI only', n: p => p.lv[1],
     about: 'Lines an AI reviewer checked and you didn’t.'},
-  stale: {label: 'Rewritten after you checked it', level: null, name: 'Rewritten since', n: p => p.stale,
+  stale: {label: 'Rewritten after you checked it', level: null, name: 'Rewritten since', of: 'rewritten after you checked them', n: p => p.stale,
     about: 'Lines you checked in an earlier version that have changed since.'},
 };
+const LOW = ['unchecked', 'checked by AI only', 'checked by you'];   // the levels' names inside a sentence
 const KINDS = {core: ['Core logic', isCore], test: ['Tests', isTest], all: ['All', () => true]};
 const state = {run: 'a', kind: 'core', queue: 'nobody', area: null, shown: 40, open: new Set()};
 const statsCache = {};
@@ -128,7 +134,7 @@ function prPhrase(num) {
   const who = /codex/i.test(pr.ai_how || '') ? 'Codex' : 'Another AI';
   return `${who} reviewed its pull request #${num}` + (pr.lag != null ? ` (open ${hours(pr.lag)})` : '');
 }
-// One plain-words line saying why the part is in this queue.
+// One plain-words line saying why the part is at this level.
 function reason(p, run, queue) {
   if (queue === 'stale') {
     let last = 0; const early = {};
@@ -184,38 +190,62 @@ function render() {
   const q = QUEUES[state.queue], run = state.run;
   const inKind = stats(run).filter(KINDS[state.kind][1]);
   const all = inKind.filter(p => q.n(p) > 0);
-  if (state.area != null && !all.some(p => p.area === state.area)) state.area = null;   // area has nothing in this queue
-  const rows = all.filter(p => state.area == null || p.area === state.area).sort((a, b) => q.n(b) - q.n(a) || b.lines - a.lines);
+  if (state.area != null && !all.some(p => p.area === state.area)) state.area = null;   // area has nothing at this level
   const sum = (xs, f) => xs.reduce((s, x) => s + f(x), 0);
+  // Every feature area with code of this kind: all its lines by level, and how many are at this level, in how many parts.
+  const byArea = {};
+  inKind.forEach(p => {
+    const a = byArea[p.area] || (byArea[p.area] = {n: 0, parts: 0, lines: 0, lv: [0, 0, 0]});
+    a.lines += p.lines; p.lv.forEach((v, k) => a.lv[k] += v);
+    if (q.n(p) > 0) { a.n += q.n(p); a.parts++; }
+  });
+  // The area with the most lines at this level comes first (the larger area, where two have as many),
+  // and its parts in the same order.
+  const first = (x, y) => byArea[y].n - byArea[x].n || byArea[y].lines - byArea[x].lines || x - y;
+  const rows = all.filter(p => state.area == null || p.area === state.area)
+    .sort((a, b) => first(a.area, b.area) || q.n(b) - q.n(a) || b.lines - a.lines);
 
   saveHash();
   document.getElementById('controls').innerHTML =
-    seg('queue', 'Queue', Object.entries(QUEUES).map(([k, v]) => [k, v.label])) +
+    seg('queue', 'Show', Object.entries(QUEUES).map(([k, v]) => [k, v.label])) +
     seg('kind', 'Code', Object.entries(KINDS).map(([k, v]) => [k, v[0]])) +
     seg('run', 'Run', [['a', 'A'], ['b', 'B']]);
 
   const list = document.getElementById('queue');
-  list.innerHTML = rows.slice(0, state.shown).map((p, r) => {
+  const under = {};   // the parts shown so far, under their area
+  rows.slice(0, state.shown).forEach(p => (under[p.area] || (under[p.area] = [])).push(p));
+  // Every area is listed. One with nothing at this level comes last, once the parts before it are all shown.
+  const order = Object.keys(byArea).filter(a => state.area == null || String(state.area) === a)
+    .sort(first)
+    .filter(a => under[a] || (!byArea[a].n && rows.length <= state.shown));
+  const heading = a => {
+    const v = byArea[a], info = P.areas[a] || {};
+    const levels = [2, 1, 0].map(k => `${pct(v.lv[k] / (v.lines || 1))} ${LOW[k]}`).join(', ');
+    return `<li class="area"><div><h2>${esc(info.name || 'Other')}${info.about ? `<span>${esc(info.about)}</span>` : ''}</h2>
+        <div class="levels">${fmt(v.lines)} ${v.lines === 1 ? 'line' : 'lines'}: ${levels}</div></div>
+      <div class="num"><b>${fmt(v.n)}</b> <span class="of">of ${fmt(v.lines)} lines ${q.of}</span><div>${levelBar(v.lv, 170)}</div></div></li>`;
+  };
+  const part = p => {
     const k = key(p), open = state.open.has(k), n = q.n(p);
     return `<li class="row" data-key="${esc(k)}">
       <div class="head">
-        <div class="rank">${r + 1}</div>
         <div><div class="what">${esc(p.part.what)}</div>
-          <div class="meta"><code>${esc(p.file.path)}</code> ${rangeText(p)} · ${esc((P.areas[p.area] || {}).name || 'Other')}</div>
+          <div class="meta"><code>${esc(p.file.path)}</code> ${rangeText(p)}</div>
           <div class="why">${esc(reason(p, run, state.queue))}</div></div>
         <div class="num"><div class="lv">${swatch(q)}${q.name}</div>
           <b>${fmt(n)}</b> <span class="of">of ${fmt(p.lines)} lines</span><div>${levelBar(p.lv, 170)}</div></div>
         <div class="acts"><a href="${readerLink(p.file.path, p.part.id)}">Open in reader</a>
           <button aria-expanded="${open}">${open ? 'Hide evidence' : `Evidence (${p.part[run].ev.length})`}</button></div>
       </div>${open ? `<div class="ev">${evidence(p, run)}</div>` : ''}</li>`;
-  }).join('') || `<li class="empty">Nothing in this queue${state.area != null ? ' for this feature area' : ''}.</li>`;
+  };
+  list.innerHTML = order.map(a => heading(a) + (under[a] || []).map(part).join('')).join('')
+    || '<li class="empty">No agent-written lines match this filter.</li>';
   document.getElementById('foot').innerHTML = rows.length > state.shown
     ? `<button class="more" id="more">Show ${Math.min(40, rows.length - state.shown)} more (${fmt(rows.length - state.shown)} left)</button>` : '';
 
   const total = sum(rows, q.n), base = sum(inKind.filter(p => state.area == null || p.area === state.area), p => p.lines);
   const lv = [0, 1, 2].map(k => sum(inKind, p => p.lv[k])), lvTot = lv[0] + lv[1] + lv[2] || 1;
-  const byArea = {}; all.forEach(p => { const a = byArea[p.area] || (byArea[p.area] = {n: 0, parts: 0}); a.n += q.n(p); a.parts++; });
-  const areas = Object.entries(byArea).sort((a, b) => b[1].n - a[1].n), maxA = areas.length ? areas[0][1].n : 1;
+  const areas = Object.keys(byArea).filter(a => byArea[a].n).sort(first).map(a => [a, byArea[a]]), maxA = areas.length ? areas[0][1].n : 1;
   const allN = sum(all, q.n);
   document.getElementById('side').innerHTML = `
     <h3>${swatch(q)}${q.label}</h3>
@@ -234,7 +264,7 @@ function render() {
     <div class="legend">${[2, 1, 0].map(k => `<div><span><i class="sw" style="background:${LEVEL_COLOR[k]}"></i>${LEVELS[k]}</span>
       <span>${fmt(lv[k])} · ${pct(lv[k] / lvTot)}</span></div>`).join('')}</div>
     <div style="margin-top:6px">${levelBar(lv, 248)}</div>
-    <div class="note">Counts include only lines of behaviour written in agent sessions. Comments, support code and human-written lines are left out. Each row’s bar shows the same three levels for that part.</div>`;
+    <div class="note">Counts include only lines of behaviour written in agent sessions. Comments, support code and human-written lines are left out. Each bar shows the same three levels for that area or part.</div>`;
 }
 
 // Controls are kept in the URL hash so a view can be linked: #queue=ai&kind=all&run=b&area=3
@@ -246,7 +276,7 @@ const saveHash = () => history.replaceState(null, '', '#' + new URLSearchParams(
   {queue: state.queue, kind: state.kind, run: state.run}, state.area == null ? {} : {area: state.area})));
 document.getElementById('pname').textContent = P.name;
 document.getElementById('psnap').textContent = P.snapshot || '';
-document.title = 'Review queue · ' + P.name;
+document.title = 'Oversight by feature · ' + P.name;
 document.addEventListener('click', e => {
   const b = e.target.closest('.seg button');
   if (b) { state[b.dataset.k] = b.dataset.v; state.shown = 40; if (b.dataset.k !== 'run') state.open.clear(); return render(); }

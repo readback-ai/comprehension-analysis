@@ -77,7 +77,8 @@ SCRIPT = Path(__file__).resolve().parents[3] / "explore" / "project_map.py"
 CHILD = "comprehension_analysis.judge_ui.oversight_child"
 PARENT = "JUDGE_PAGES_PID"  # tells the program which process to stop with
 # The prototype's three pages, as the pages here name them, and the files they are made of.
-PAGES = {"scorecard": "Scorecard", "queue": "Review queue", "reader": "Code reader"}
+PAGES = {"scorecard": "Scorecard", "queue": "Oversight by feature", "reader": "Code reader"}
+BY_FEATURE = "By feature"  # the second of them on a project's strip, beside "Oversight map"
 SERVED = {
     "scorecard.html": "text/html; charset=utf-8",
     "queue.html": "text/html; charset=utf-8",

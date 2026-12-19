@@ -2665,8 +2665,8 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
         return sorted(found, key=lambda made: made.state != oversight.MAKING)
 
     def strip_of(shown: Shown, found: Sequence[Made] | None = None) -> dict:
-        """A project's strip under the bar: its name, and its pages side by side. The review
-        queue and the code reader are a map's own pages, so they are there once it has one.
+        """A project's strip under the bar: its name, and its pages side by side. Oversight by
+        feature and the code reader are a map's own pages, so they are there once it has one.
         `found`: the project's maps, where the caller has them already."""
         to = shown.address
         if shown.scratch:
@@ -2676,7 +2676,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             its = []
             if any(made.ready for made in found):
                 its = [
-                    ("queue", oversight.PAGES["queue"], f"{to}/queue", None),
+                    ("queue", oversight.BY_FEATURE, f"{to}/queue", None),
                     ("reader", oversight.PAGES["reader"], f"{to}/reader", None),
                 ]
             tabs = [
@@ -2685,7 +2685,9 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
                 ("sessions", "Sessions", f"{to}/sessions", shown.count),
             ]
         tag = "Sample project" if shown.sample is not None else "Uploaded" if shown.uploaded else ""
-        return {"name": shown.name, "tag": tag, "tabs": tabs}
+        # A page's title has its whole name where the strip has a shorter one.
+        titles = {"queue": oversight.PAGES["queue"]}
+        return {"name": shown.name, "tag": tag, "tabs": tabs, "titles": titles}
 
     def of_entry(entry: OwnEntry | None, groups: Sequence[Group] | None = None) -> Shown | None:
         """The project a session brought in came from, where it is one the pages show.

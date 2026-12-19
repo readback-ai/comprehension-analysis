@@ -607,7 +607,7 @@ def test_a_map_is_made_by_the_prototype_and_its_pages_are_read_here(settings, tm
     page = _text(client.get(f"/maps/{slug}"))
     assert "<h1>Oversight map of tidebot</h1>" in page and ">Complete</span>" in page
     assert f'<a class=go href="/maps/{slug}/scorecard">Open the scorecard</a>' in page
-    assert f'<a class=plain href="/maps/{slug}/queue">Review queue</a>' in page
+    assert f'<a class=plain href="/maps/{slug}/queue">Oversight by feature</a>' in page
     assert "<b>$0.75</b><span>list price for all model calls</span>" in page
     assert (
         "<b>2</b><span>sessions read</span>" in page

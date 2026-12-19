@@ -10,7 +10,7 @@ from another machine is brought in on the same page.
 
 The second step is the project's page: the one form that makes its oversight map, a model
 and a button, and then how far the making is. What is asked of fewer people is folded away
-under it. The third is the same page once the map is made: the scorecard, the review queue
+under it. The third is the same page once the map is made: the scorecard, oversight by feature
 and the code reader, as the prototype wrote them, with the list of the project's sessions
 beside them.
 
@@ -58,10 +58,10 @@ WHAT = (
 # levels are named where it is first said what a map is, each with the color the map gives it.
 STEPS = (
     (
-        "Upload sessions",
-        "Upload your sessions",
-        "A session is one Claude Code conversation saved on your computer. They are listed"
-        " on the next page.",
+        "Choose a project",
+        "Choose a project",
+        "A session is one Claude Code conversation saved on your computer. The next page"
+        " lists them by project.",
     ),
     (
         "Analyze",
@@ -78,7 +78,7 @@ STEPS = (
         " <span class='lv nobody'>unchecked</span>.",
     ),
 )
-UPLOAD = "Upload sessions"
+CHOOSE = "Choose a project"  # the first step, and the button that starts on it
 STAYS = "Data is only shared externally when you click Analyze."
 PICK = "Which project do you want to check?"
 PICK_WORDS = (
@@ -348,7 +348,7 @@ def projects_page(site: Site, view: Mapping) -> str:
             found = "No Claude Code sessions found on this computer yet."
             if view.get("upload"):
                 found += " You can still upload session files from another computer."
-        start = f'<a class="go big" href="{escape(view["choose"])}">{UP}<span>{UPLOAD}</span></a>'
+        start = f'<a class="go big" href="{escape(view["choose"])}">{CHOOSE}</a>'
     else:
         found = "Projects on this computer aren&#39;t listed here."
     sample = ""
@@ -480,7 +480,7 @@ def choose_page(site: Site, view: Mapping, token: str) -> str:
         f"{_for_researchers(site, view)}"
     )
     body = f"{bar(site, 'projects')}<main class='judge choose'>{content}</main>"
-    return document(f"{UPLOAD}: {FRONT}", body, UPLOAD_SCRIPT if files else "", front=True)
+    return document(f"{CHOOSE}: {FRONT}", body, UPLOAD_SCRIPT if files else "", front=True)
 
 
 # One project: this machine's, uploaded sessions, or the sample
@@ -674,7 +674,7 @@ STATUS_SCRIPT = """
 
 
 def project_page(site: Site, view: Mapping, token: str) -> str:
-    """One project. Its oversight map is what opens: the scorecard, the review queue and the
+    """One project. Its oversight map is what opens: the scorecard, oversight by feature and the
     code reader, as the prototype wrote them, each in a frame under the strip. Beside them is
     the list of its sessions. Where there is no map yet, the page is the one form that makes
     it; where the project is uploaded sessions whose code isn't here, the one field that says
@@ -696,7 +696,8 @@ def project_page(site: Site, view: Mapping, token: str) -> str:
     # a card on a page of the pages' own.
     asides = view.get("notices") or []
     cards = "".join(message(text, kind) for text, kind in asides)
-    title = f"{view['name']}: {dict((n, w) for n, w, _, _ in view['tabs']).get(tab, '')}"
+    words = dict((n, w) for n, w, _, _ in view["tabs"]).get(tab, "")
+    title = f"{view['name']}: {(view.get('titles') or {}).get(tab) or words}"
     ready = bool(made and made["ready"] and not made["running"])
     more = ""
     if ready:
