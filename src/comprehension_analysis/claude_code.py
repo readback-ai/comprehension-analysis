@@ -19,6 +19,10 @@ transcript file, so the rules below can be tested on small fixtures:
   the agent no work: it is kept as `local_command`, not a human turn (PI decision, Oct 27,
   #98). They are told apart by what follows, not by name, since plugins add their own:
   a prompt command's expanded text comes right after it.
+- A local command with words for the agent typed after it is a human turn all the same (PI
+  decision, Nov 19): `/compact` with instructions for the summary, `/plan` with a task. It
+  keeps the kind `slash_command`. What is typed after another local command sets something
+  (`/model opus`, `/effort high`, `/rename`, `/add-dir`), and the command stays local.
 - Tool results are not human turns, except the ones where the human gave explicit feedback
   or approval (spec §3, revised Oct 26, #92): answers to the agent's questions
   (AskUserQuestion, or Conductor's question tool), feedback the human typed when declining a
@@ -73,7 +77,8 @@ TOOL_RESULT_NOTICES = frozenset({"Tool loaded."})
 # Kinds that count as human turns: typed by the human, answers and feedback the human gave
 # through a tool result, or (plan_approval) a plan the human approved. The rest are injected
 # or not the human's. A slash command starts as `slash_command` and becomes `local_command`,
-# not a turn, once the transcript shows nothing expanded it (mark_local_commands).
+# not a turn, once the transcript shows nothing expanded it and the human typed no words for
+# the agent after it (mark_local_commands).
 HUMAN_TURN_KINDS = frozenset(
     {
         "prompt",
@@ -89,6 +94,12 @@ HUMAN_TURN_KINDS = frozenset(
 # Tool-row kinds that are human actions: the human acted through a tool's prompt without
 # words of their own. Not human turns.
 HUMAN_ACTION_KINDS = frozenset({"rejection", "chat_about_this", "empty_answer"})
+# Claude Code's own local commands that hand what the human types after them to the agent:
+# instructions for the summary, a task to plan. A plugin's command of the same name
+# (`/tools:plan`) is not one of them.
+WORDS_FOR_THE_AGENT = frozenset({"/compact", "/plan"})
+_COMMAND_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.DOTALL)
+_COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 
 # Injected wrappers recognized by their leading tag.
 _LEADING_TAG_KINDS = {
@@ -295,12 +306,27 @@ def mark_local_commands(rows: list[dict]) -> None:
     something else follows: its output, the caveat before the next local command, the next
     message (the agent's reply already under way, for a `/context` run mid-task), or nothing.
     On the pinned release this misreads 3 of 7,060 slash commands (docs/intermediate-format.md).
+
+    A local command with words for the agent typed after it stays as it is, a human turn (PI
+    decision, Nov 19): `/compact` with instructions, `/plan` with a task.
     """
     for i, row in enumerate(rows):
         following = rows[i + 1] if i + 1 < len(rows) else None
-        if row["kind"] == "slash_command" and not (following and _expands(following)):
-            row["kind"] = "local_command"
-            row["is_human_turn"] = False
+        if row["kind"] != "slash_command" or (following and _expands(following)):
+            continue
+        if _has_words_for_the_agent(row):
+            continue
+        row["kind"] = "local_command"
+        row["is_human_turn"] = False
+
+
+def _has_words_for_the_agent(row: dict) -> bool:
+    """Whether a slash command is `/compact` or `/plan` with something typed after it."""
+    text = row["text"] or ""
+    name, args = _COMMAND_NAME.search(text), _COMMAND_ARGS.search(text)
+    if not (name and args):
+        return False
+    return name.group(1).strip() in WORDS_FOR_THE_AGENT and bool(args.group(1).strip())
 
 
 def _expands(row: dict) -> bool:

@@ -99,10 +99,10 @@ def _log(*entries) -> list[tuple[int, dict]]:
     return records
 
 
-def _command(name: str) -> str:
+def _command(name: str, args: str = "") -> str:
     return (
         f"<command-name>/{name}</command-name>\n<command-message>{name}</command-message>\n"
-        "<command-args></command-args>"
+        f"<command-args>{args}</command-args>"
     )
 
 
@@ -147,6 +147,63 @@ def test_a_slash_command_is_a_human_turn_only_if_it_expands_into_instructions():
         ("local_command", False),  # /exit
     ]
     assert sum(row["is_human_turn"] for row in rows) == 3
+
+
+def test_a_local_command_with_words_for_the_agent_is_a_human_turn():
+    # What the human types after /compact or /plan goes to the agent: instructions for the
+    # summary, a task to plan. Such a command is a human turn (PI decision, Nov 19). What
+    # follows another local command sets something, and the command stays a local command.
+    output = "<local-command-stdout>Done.</local-command-stdout>"
+    older = (  # as older Claude Code versions wrote a command: the message first
+        "<command-message>compact</command-message>\n<command-name>/compact</command-name>\n"
+        "<command-args>we are still debugging the timeout</command-args>"
+    )
+    no_args = "<command-message>plan</command-message>\n<command-name>/plan</command-name>"
+    rows, _ = main_transcript_rows(
+        _log(
+            ("user", "Fix the flaky test", {}),
+            ("assistant", "Fixed: the timeout was too short.", {}),
+            ("user", CAVEAT, META),
+            ("user", _command("compact", "keep the notes on the timeout, then run the tests"), {}),
+            ("user", output, {}),
+            ("user", _command("compact"), {}),
+            ("user", output, {}),
+            ("user", _command("model", "opus"), {}),
+            ("user", output, {}),
+            ("user", _command("plan", "move the retry into the client"), {}),
+            ("user", output, {}),
+            ("assistant", "Here is the plan.", {}),
+            ("user", _command("plan"), {}),
+            ("user", output, {}),
+            ("user", _command("effort", "high"), {}),
+            ("user", output, {}),
+            ("user", older, {}),
+            ("user", output, {}),
+            ("user", no_args, {}),
+            ("user", output, {}),
+            ("user", _command("compact", " \n "), {}),
+            ("user", output, {}),
+            ("user", _command("tools:plan", "the release"), {}),  # a plugin's own command
+            ("user", output, {}),
+        )
+    )
+    commands = [
+        (row["kind"], row["is_human_turn"]) for row in rows if "command-name" in row["text"]
+    ]
+
+    assert commands == [
+        ("slash_command", True),  # /compact with instructions
+        ("local_command", False),  # /compact alone
+        ("local_command", False),  # /model opus: a setting
+        ("slash_command", True),  # /plan with a task
+        ("local_command", False),  # /plan alone
+        ("local_command", False),  # /effort high: a setting
+        ("slash_command", True),  # /compact with instructions, in the older form
+        ("local_command", False),  # /plan with no arguments recorded
+        ("local_command", False),  # /compact followed by blanks
+        ("local_command", False),  # not Claude Code's own /plan
+    ]
+    assert sum(row["is_human_turn"] for row in rows) == 4
 
 
 def test_a_log_without_message_rows_converts_to_no_rows():
