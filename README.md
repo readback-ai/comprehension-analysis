@@ -4,6 +4,10 @@ See how much of your agent-written code you have checked. Comprehension analysis
 Claude Code sessions and your project's code, then builds an oversight map. The map labels
 each part of the code as checked by you, checked by AI only, or unchecked.
 
+Coming soon: Codex and Antigravity support.
+
+![The sample oversight map: 8% of the agent-written code checked by you, 0% checked by AI only and 92% unchecked, then a row for each feature area](docs/images/sample-oversight-map.png)
+
 The same repository holds the research pipeline behind it. The pipeline reads human-agent
 coding transcripts from SWE-chat and measures how much the human engaged with and oversaw
 the agent's work (Project Elephant deliverable I6). What is measured and why is in
