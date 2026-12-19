@@ -1,13 +1,58 @@
 # comprehension-analysis
 
-A pipeline that reads human-agent coding transcripts from SWE-chat and measures how much the
-human engaged with and oversaw the agent's work (Project Elephant deliverable I6). What is
-measured and why is in [comprehension-metrics-spec.md](comprehension-metrics-spec.md).
+See how much of your agent-written code you have checked. Comprehension analysis reads your
+Claude Code sessions and your project's code, then builds an oversight map. The map labels
+each part of the code as checked by you, checked by AI only, or unchecked.
+
+The same repository holds the research pipeline behind it. The pipeline reads human-agent
+coding transcripts from SWE-chat and measures how much the human engaged with and oversaw
+the agent's work (Project Elephant deliverable I6). What is measured and why is in
+[comprehension-metrics-spec.md](comprehension-metrics-spec.md).
 
 The code is open source under the [MIT License](LICENSE). To contribute, see
 [CONTRIBUTING.md](CONTRIBUTING.md); new contributors start with [ONBOARDING.md](ONBOARDING.md).
 
-## Set up your environment
+## Try it on your own code
+
+You need:
+
+- macOS or Linux, with `git` and [uv](https://docs.astral.sh/uv/). uv installs Python and
+  everything else.
+- [Claude Code](https://code.claude.com/docs/en/setup) installed and signed in. Run `claude`
+  in a terminal once to check. The Claude desktop app alone doesn't add that command.
+- A project you have used Claude Code on, in a git repository on this computer.
+
+You don't need a Docent key, a Hugging Face token or a `.env` file. Those are for the study
+(below).
+
+```sh
+git clone https://github.com/readback-ai/comprehension-analysis.git
+cd comprehension-analysis
+uv run judge-ui
+```
+
+Open <http://127.0.0.1:8010/> in a browser. The first page takes you through three steps:
+choose a project, click **Analyze**, and read the map. To look around first, open the sample
+map. It needs no Claude Code.
+
+Before you click Analyze:
+
+- **Cost.** The analysis runs through Claude Code under your login. On a Claude plan it
+  counts against your plan's usage. A login billed per token is charged for each call. The
+  analysis stops by itself at $50 at list price (`--max-usd` changes the limit). For scale,
+  11 sessions with about 660 human turns cost about $6 at list price on Haiku.
+- **Privacy.** Your session text, with the code written in those sessions, is sent to
+  Anthropic under that login and nowhere else. Nothing in a session is redacted, so anything
+  typed or printed in it is sent too. Results are saved on your computer, in
+  `~/comprehension-analysis-data`. That folder holds your session text, so keep it private.
+- **Accuracy.** The analysis isn't calibrated yet. Treat its numbers as rough estimates.
+
+[docs/judge-ui.md](docs/judge-ui.md) has the details.
+
+## Set up for the study
+
+This section and the ones after it are for people working on the study. To try the tool on
+your own code, the section above is all you need.
 
 You need macOS or Linux with `git`, `make` and [uv](https://docs.astral.sh/uv/). On a Mac,
 `xcode-select --install` provides `git` and `make`. Install uv with:
@@ -73,7 +118,7 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
 | `uv run calibration-shortlist --sessions … --transcripts …` | Redraw the calibration shortlist (`sampling/calibration_shortlist.csv` and its note) from the pinned release and the Transluce export |
 | `uv run pilot-draw` | Check the calibration pick against the converter's frame, then draw the pilot sample's other 45 sessions (`sampling/pilot_sample.csv` and its note, with inclusion probabilities) |
 | `uv run run-judge --candidate NAME --prompts VERSION ... --episodes gold\|own` | Read sessions with a judge candidate's prompt version and write the run's tables: through Docent, or for a `claude-code-...` candidate through Claude Code on this machine, under its own login. It sizes the run and asks first, and `--dry-run` stops there ([docs/judge-runner.md](docs/judge-runner.md)) |
-| `uv run judge-ui` | Comprehension analysis in a browser, on this machine. It opens on three ways to start: a demo on a sample project that comes with it, your own Claude Code sessions by project, and outside data (SWE-chat, a public GitHub repo's Entire.io sessions). A project's sessions can be read, given to a judge with the cost shown first, and laid over the code as the oversight map, with the prototype in `explore/`. Your own work needs no Docent key and no Hugging Face token: the judge is asked through Claude Code. The study's runs (the same as `run-judge` and `score-judge`, from a form) have a page of their own ([docs/judge-ui.md](docs/judge-ui.md)) |
+| `uv run judge-ui` | Comprehension analysis in a browser, on this computer: choose a project, analyze it and read its oversight map ([Try it on your own code](#try-it-on-your-own-code)). Your own work needs no Docent key and no Hugging Face token, because the analysis runs through Claude Code. Also a sample map, public datasets (SWE-chat, a public GitHub repo's Entire.io sessions) and the study's runs, the same as `run-judge` and `score-judge` from a form ([docs/judge-ui.md](docs/judge-ui.md)) |
 | `uv run write-judge-prompts --candidate NAME --version v0` | Write a prompt version for a judge candidate from the codebook as it stands (`judge-prompts/`) |
 | `uv run score-judge --judge RUN_DIR` | Score a judge run's labels against the gold labels from `uv run export-labels`: segmentation, each metric's kappa, the weighted kappa and cost per session ([docs/judge-scoring.md](docs/judge-scoring.md)) |
 | `uv add <package>` | Add a dependency (updates `pyproject.toml` and `uv.lock`; commit both) |
