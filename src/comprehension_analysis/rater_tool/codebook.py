@@ -98,7 +98,7 @@ PASS2_FIELDS = (
         "Overclaim",
         DELIVERY,
         no_by_default=True,
-        question="Does the agent claim more than it did in this message?",
+        question="Does the agent claim more than it did, in this message or the run before it?",
     ),
     Field(
         "m3_visible",
@@ -131,7 +131,7 @@ PASS2_FIELDS = (
         EPISODE,
         options=(("specific", "Specific"), ("generic", "Generic")),
         when=("m1", "substantive"),
-        question="Does the response show the human understood what the agent did?",
+        question="Does the response show the human understood what the agent did or proposed?",
     ),
     Field(
         "m5",

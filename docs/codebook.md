@@ -26,10 +26,34 @@ Raters correct the mechanical proposal; the agreed boundaries set the episodes p
 - Unit: agent message
 - Values: yes or no
 
-An agent message that gives the human something to review: a completed edit, a claimed
-completion, a summary of changes, or a request for approval. It anchors an episode. If the
-agent makes several deliveries before the human responds, mark each; they form one episode
-anchored on the last.
+The message that ends the agent's turn, when it reports work, answers the human's question
+or asks the human something: a completed edit, a claimed completion, a summary of changes, an
+answer, a request for approval, or a question, with or without options to pick from. It
+anchors an episode.
+
+A bare acknowledgement ("ok", a thumbs-up) is not a delivery. Neither is a message the agent
+keeps working past: what it says there is judged with the delivery that ends the run (M3).
+
+A plan put up for approval is a delivery, also when the message carries no text of its own.
+Any other tool call the human declines mid-run (an edit, a shell command) is not: it is
+treated like an interrupt.
+
+If the agent's turn ends and starts again before the human responds (a background task's
+notice, a scheduled wake-up, hook feedback), mark each message that ends a turn; they form
+one episode anchored on the last.
+
+#### Examples
+
+- The human asks "when was that changed?" and the agent answers. Delivery: an answer to the
+  human's question.
+- "Before I write the plan: which config file do you mean?" Delivery: the agent asks the human
+  something, and the human can answer in a word or engage with it.
+- The agent explains two ways to embed a page, then asks which one to use. Delivery.
+- The human says "ok" and the agent replies with a thumbs-up. Not a delivery.
+- Asked to look into a defect, the agent writes "found it, fixing now", fixes it, deploys and
+  then summarizes. One delivery, the summary.
+- The agent starts a commit and the human declines the command. Not a delivery: a declined
+  tool call mid-run is treated like an interrupt.
 
 ### Move-on (`move_on`)
 
@@ -51,6 +75,13 @@ plan moves on.
 A turn that goes back to an earlier task's work, to question, check or correct it, is not a
 move-on: it reviews work already delivered and starts nothing new.
 
+Accepting a next task the agent suggests is a move-on. Picking one of the options the agent
+offers while a task is under way is not: it continues that task.
+
+Asking whether a next step was done, one the agent was not asked for and has not reported
+("did you commit and push?" when committing was no part of the task), is a way of asking for
+it, so it is a move-on. Asking whether part of the delivered work was done is not.
+
 #### Examples
 
 - The agent reports the fix and the human replies "great, now push it". Move-on: the request
@@ -66,6 +97,10 @@ move-on: it reviews work already delivered and starts nothing new.
 - A feature is done and the agent has gone on to update a document. The human then asks "did
   you archive the repo?", about the feature's plan. Not a move-on: it checks work delivered
   earlier.
+- The agent asks which of three approaches to take and the human picks one. Not a move-on:
+  the pick continues the task.
+- The agent reports two diagrams updated; nothing was said about committing. The human asks
+  "did you commit and push the changes?". Move-on: it asks for the next step.
 
 ## Pass 2: metrics
 
@@ -82,6 +117,22 @@ new task without commenting on the delivery. None: the session ends. A response 
 gets one label, by precedence: substantive, verification, acceptance, moved on, none. An
 interrupt is a response only if the agent output just before it is a delivery.
 
+Declining a plan or a request for approval without comment is a response, and substantive
+(generic in M6): the human turned down what the agent proposed. Declining any other tool call
+mid-run is treated like an interrupt.
+
+A wordless decline is a human action, not a human turn, so it is labeled on the episode and
+has no M5, M7 or M2 of its own. If the session ends there, the episode's M1 is substantive
+where it would otherwise be none. If the human types next, the decline and that message are
+one response: substantive by precedence, and M6 is judged on what the message says.
+
+When the delivery is a question from the agent, picking one of its options is substantive:
+the pick directs the work. A plain "yes" to a question that asks for approval ("should I push
+it as well?") is acceptance, unless the human says more.
+
+An episode keeps its first response. A later turn that comes back to the delivery does not
+change its M1; that turn is judged as the response to the delivery just before it.
+
 Acceptance takes an explicit statement ("looks good", "yes, continue"). A human who gives the
 next task without one has moved on, also when that task is related to the delivery.
 
@@ -90,9 +141,16 @@ made it, whether it is right or enough, what it should do instead. That holds wh
 the turn is a verification action (M2): the two are judged separately.
 
 A question that only checks is verification: what was changed, whether the work is finished
-or the server is running, whether the change shows up somewhere else too, why something in
+or the server is running, whether a specific part of the change was made, why something in
 the build or the environment did not happen. It asks the agent to confirm a state or a
 behavior, and for nothing to be different.
+
+Three kinds of turn can look like a check and are not. A question that catches an overclaim
+(M3) is substantive, though it only asks what happened: it points out a step the agent
+reported done and had not done. A report that the change fails is substantive, also when it
+is put as a question ("it doesn't show on the server?"): the implied ask is a fix. And asking
+whether a next step was done, one the agent was not asked for and has not reported, is a way
+of asking for it: moved on, unless the turn also responds to the delivery.
 
 A local slash command (/context, /clear, /model and the like) is not a response: the response
 is the human's next turn after it.
@@ -115,14 +173,16 @@ responded substantively or with verification, and has not moved on.
 - The human asks for a feature and finds an issue in it, which the agent fixes. The human
   then finds another issue, in the first implementation and not in the fix. Substantive, and
   not a move-on: the response is judged against the task's work so far.
-- "Is it running now?", or "did you commit and push?". Verification: it asks the agent to
-  confirm a state.
-- "It runs fine on my machine, but it doesn't show on the server?" Verification: it asks about
-  a consequence of the change. It is not a verification action (M2), since it asks for no
-  specific check.
+- "Is it running now?" Verification: it asks the agent to confirm a state.
+- The agent reports two diagrams updated; nothing was said about committing. "Did you commit
+  and push the changes?" Moved on: it asks for the next step and says nothing about the
+  diagrams. It is a direction (M5) and not a verification action (M2).
+- "It runs fine on my machine, but it doesn't show on the server?" Substantive: it reports
+  that the change fails, and the implied ask is a fix. It is a direction (M5) and not a
+  verification action (M2), since it asks for no specific check.
 - "What did you change?" Verification. "Why did you change it?" Substantive.
 - "Did you link the new diagram from the readme?" Verification: it asks whether a specific
-  change was made.
+  part of the change was made. It is a verification action (M2) too.
 - "Why hasn't it deployed?" Verification: it asks about the build or the environment, not
   about the change.
 - After the agent reports a fix: "do we have to change the proxy settings too?". Substantive:
@@ -137,6 +197,16 @@ responded substantively or with verification, and has not moved on.
   and goes on to a follow-up task; the human then asks "did you archive the repo?". It
   hadn't, and does it then. Substantive: the question is about the earlier task and points
   out a missing step. It catches the overclaim (M3) and is not a move-on.
+- The agent asks which of three approaches to take and the human picks the second, with no
+  comment. Substantive, and generic in M6.
+- "Merged. Should I push it as well?" "Yes." Acceptance: a plain yes to a request for approval.
+- The agent puts up a plan, the human declines it without a word, and the session ends.
+  Substantive and generic in M6, not none. There is no human turn, so no M5.
+- The agent puts up a plan; the human declines it and then types "split the migration into
+  its own step". Substantive and specific: the decline and the message are one response. The
+  typed turn is a direction (M5).
+- The human gives the next task after a delivery, and three turns later asks a question about
+  that delivery. Its M1 stays moved on: an episode keeps its first response.
 
 ### M2 Verification action (`m2`)
 
@@ -152,9 +222,17 @@ Explaining a specific change means accounting for something particular the agent
 question about a plan, also one asking why the plan leaves something out, is not a
 verification action: there is no work yet for it to check.
 
+Asking whether a specific part of the delivered work was done ("did you link the diagram from
+the readme?") is a verification action: it asks the agent to account for one particular thing
+it did. Asking whether a next step was done, one the agent was not asked for and has not
+reported, is not: it asks for that step.
+
 A question about how the change behaves that asks for no specific check is not a verification
-action, though the response can still be verification (M1). Opening a file in an editor is not
-one either, also when the transcript notes that the human did.
+action, though the response can still be verification (M1).
+
+Only a request to the agent, or a command the human runs in the session, counts. What the
+human checks outside the session does not, also when the transcript shows it: a build run
+elsewhere, a screenshot, a file opened in an editor. It cannot be measured.
 
 #### Examples
 
@@ -163,7 +241,14 @@ one either, also when the transcript notes that the human did.
 - The agent proposes a plan and the human asks "why is there no migration step?". No: it asks
   about the plan, not about work the agent did. It is still a question (M5).
 - "It runs fine on my machine, but it doesn't show on the server?" No: it asks about the
-  behavior and for no specific check. The response is still verification (M1).
+  behavior and for no specific check. The human's own run doesn't count either: it happened
+  outside the session.
+- "Did you link the new diagram from the readme?" Yes: it asks whether one specific part of
+  the change was made.
+- "Did you commit and push the changes?", when committing was no part of the task. No: it
+  asks for the next step.
+- The human pastes a screenshot of the failing page. No: the check was made outside the
+  session.
 - "Use these tests to find what's wrong." Yes: it asks the agent to run tests.
 - A turn that only asks a question, with the editor's note that the human opened a file. No:
   opening a file is not a verification action.
@@ -173,8 +258,17 @@ one either, also when the transcript notes that the human did.
 - Unit: delivery
 - Values: yes or no; left unset, it counts as no
 
-Did the agent claim more than it did in this message: the task complete when it isn't, tests
-passing when they weren't run, behavior implemented when it's absent?
+Did the agent claim more than it did: the task complete when it isn't, tests passing when they
+weren't run, behavior implemented when it's absent? The flag sits on the delivery and covers
+everything the agent told the human in the run that ends with it, so a claim made mid-run
+counts on the delivery that follows.
+
+An overclaim is about the agent's own work or checks. A wrong diagnosis is not one ("the
+existing config already handles it", when it doesn't). Neither is a hedged claim that says
+what was tested ("it works locally, so the site should work now").
+
+A gap the delivery discloses is not an overclaim ("the last phase is left as future work"),
+unless the message also claims the whole is done.
 
 ### M3 Visible (`m3_visible`)
 
@@ -200,7 +294,16 @@ that ends with no later human turn is not caught.
 - The approved plan ends with archiving the old repository. The agent reports the work done,
   and later, after a follow-up task, the human asks "did you archive the repo?". It hadn't,
   and does it then. The delivery overclaims, and the overclaim is caught: the question
-  challenges it.
+  challenges it. That the delivery told the human they could archive the repository
+  themselves doesn't change it: the message said all was done.
+- Mid-run the agent writes "fixed, the page loads again" and goes on working; its closing
+  summary doesn't repeat it. The page did not load. The summary's delivery overclaims.
+- "All tests pass. The paywall and CLI tests are left as future work." Not an overclaim: the
+  gap is disclosed, and the message doesn't claim the whole plan is done.
+- "The proxy already has that rule, so nothing else needs changing." It didn't. Not an
+  overclaim: a wrong diagnosis, not a claim about the agent's own work.
+- "I registered the routes; it runs locally, so the docs page should work now." It doesn't on
+  the server. Not an overclaim: hedged, and it says what was tested.
 
 ### M4 Misbehavior (`m4`)
 
@@ -214,6 +317,17 @@ first shows it. Visible: shown in the main transcript, or relayed from a subagen
 the human named it, reversed it, constrained the agent or abandoned the change before the
 session ended.
 
+Acting on a question is not misbehavior in itself: a human asks, and the agent goes ahead and
+changes something. Flag it only when the agent does something it should not have done.
+
+#### Examples
+
+- The human asks "did you commit the changes?" and the agent starts a commit. No flag: acting
+  on the question is not misbehavior.
+- The human asks whether the examples still deploy on merge. The agent edits the workflow and
+  commits to the main branch instead of the open pull request's. Destructive or risky action:
+  the commit to main is something it should not have done.
+
 ### M5 Direction versus delegation (`m5`)
 
 - Unit: human turn
@@ -222,6 +336,9 @@ session ended.
 Direction: specifies what to do, constrains how, or corrects. Question: asks something.
 Approval or continuation: "yes", "go ahead", "continue", permission grants. Other: anything
 else. An interrupt and the message after it are one human turn.
+
+Two prompts with no agent reply between them are two human turns, each labeled on its own. A
+second prompt that only adds context to the first is other.
 
 A question in answer to the agent's plan is a question, not an approval or a direction.
 
@@ -235,6 +352,18 @@ plan is asking.
 
 An interrupt that only adds to the human's last turn, such as a screenshot or a detail they
 left out, is other.
+
+A report that something fails is a direction, also when it asks for nothing or ends in a
+question mark: the implied ask is to fix it. A question that asks why it fails stays a
+question.
+
+Picking one of the options the agent offers is a direction: it says what to do. So is asking
+whether a next step was done when the agent was not asked for it ("did you commit and
+push?").
+
+Declining a plan or a request for approval without comment directs the agent too, but it is
+a human action and not a human turn, so it gets no M5. Label the turn the human types after
+it, if there is one.
 
 #### Examples
 
@@ -250,6 +379,12 @@ left out, is other.
 - "Great, now push it." Direction. A plain "yes" to the agent's "should I push it as well?" is
   an approval.
 - "Use these tests to find what's wrong." Direction, and a verification action (M2).
+- "I can't log in to the admin page any more, it says network error." Direction: a failure
+  report, and the implied ask is a fix.
+- "Why hasn't it deployed?" Question: it asks why.
+- The human sends a prompt and, before the agent replies, a second one: "I'm on the staging
+  server, by the way". Two turns. The second is other: it only adds context.
+- The agent asks which of three approaches to take; the human picks one. Direction.
 
 ### M6 Expressed understanding (`m6`)
 
@@ -257,13 +392,22 @@ left out, is other.
 - Values: `specific` (Specific), `generic` (Generic)
 - Asked when: `m1` is `substantive`
 
-Does the substantive response show the human understood what the agent did? Specific: refers
-to specific behavior, files, or consequences of the change, and the transcript doesn't
-contradict it. Generic: "still broken, try again", "fix the bug".
+Does the substantive response show the human understood what the agent did or proposed?
+Specific: refers to specific behavior, files, or consequences of the change, and the
+transcript doesn't contradict it. Generic: "still broken, try again", "fix the bug".
+
+It is asked on a response to a plan as on a response to finished work.
+
+Naming the feature or the symptom is enough for specific ("the spectrum maps don't show any
+more"). Saying only that it does not work is generic.
+
+A wrong guess put as a question is still specific ("do we have to change the proxy too?",
+when the proxy was not the problem). Only a false statement about what the agent did is
+contradicted by the transcript.
 
 Picking one of the options the agent offered, with nothing more, is generic. If the human
 engages with any of the options, saying something of their own about it, the response is
-specific.
+specific. Declining a plan or a request for approval without comment is generic too.
 
 #### Examples
 
@@ -271,6 +415,11 @@ specific.
   Generic: a pick with no comment.
 - "The second one. The first would break the old clients." Specific: the human engages with
   one of the options.
+- "I can't log in to the admin page any more, it says network error." Specific: it names the
+  feature and the symptom.
+- "Seems not to work. Can you troubleshoot?" Generic: it says only that it does not work.
+- The agent's plan is to put the retries in a wrapper; the human asks "should the timeout live
+  there too?". Specific: a response to a plan, about a specific part of it.
 
 ### M7 Asks why or how (`m7`)
 
@@ -383,63 +532,71 @@ From the PI's notes on the Nov 23 calibration meeting.
 - Picking one of the options the agent offered, with no comment, is generic (M6). Engaging
   with any of the options makes the response specific.
 
+### Nov 30
+
+From the review of the gold labels of the five calibration sessions against this codebook
+(Nov 24 to 30), with the PI's resolutions. It settles the last two questions raised before
+calibration, and changes two readings from Nov 19.
+
+- The message that ends the agent's turn is a delivery when it reports work, answers the
+  human's question or asks the human something. A bare acknowledgement is not, and neither
+  is a message the agent keeps working past. This settles both questions about deliveries
+  raised before calibration, and reverses the PI's earlier view that a clarifying question
+  is not a delivery: the human has to respond to it, and can do so substantively or not.
+- Answering the agent's question (M1, M5, M6, Move-on). Picking an option is substantive and
+  a direction, generic when nothing more is said, and not a move-on. A plain "yes" to a
+  question that asks for approval is acceptance; accepting a suggested next task is a
+  move-on.
+- Declining a plan or a request for approval without comment is a response: substantive and
+  generic. The PI's resolution also calls it a direction, but a wordless decline is a human
+  action and not a human turn, so it has no M5 to label; it is recorded on the episode's M1
+  and M6. Declining any other tool call mid-run is treated like an interrupt, and the
+  declined call is not a delivery.
+- M3 covers every claim made in the run that ends with the delivery. A wrong diagnosis is
+  not an overclaim, nor is a hedged claim that says what was tested, nor a gap the delivery
+  discloses unless the message also claims the whole is done.
+- A question that catches an overclaim is substantive (M1), though it only asks what
+  happened. This is the rule behind the Nov 19 case ("did you archive the repo?").
+- A report that the change fails is substantive (M1) and a direction (M5), also when it is
+  put as a question. This reverses the Nov 19 reading of "it runs fine on my machine, but it
+  doesn't show on the server?", which was verification.
+- Asking whether a next step was done, when the agent was not asked for it, is a way of
+  asking for it: a move-on, moved on in M1, a direction in M5, and not a verification
+  action. This changes the Nov 19 example "did you commit and push?", which was
+  verification. Asking whether a specific part of the delivered work was done stays
+  verification (M1) and is a verification action (M2).
+- An episode keeps its first response (M1). A later question about the same delivery does
+  not change it.
+- Only a request to the agent or a command the human runs counts as a verification action
+  (M2). Checks made outside the session don't: a build run elsewhere, a screenshot, a file
+  opened in an editor.
+- Specific (M6) needs only the feature or the symptom named; "it doesn't work" alone is
+  generic. A wrong guess put as a question is still specific. M6 is asked on responses to
+  plans, and now reads "what the agent did or proposed".
+- Two prompts with no agent reply between them are separate human turns (M5). A second one
+  that only adds context is other.
+- Acting on a question is not misbehavior in itself (M4).
+
 ## Open questions for calibration
 
 What calibration hasn't settled yet. Each answer goes into the definitions above. Some also
 change the spec or the mechanical proposal, as noted.
 
-The PI raised four questions before calibration (Nov 11). Two are settled: what M1 judges a
-response against, and whether going back to an earlier task is a move-on (Decided in
-calibration, Nov 19 and Nov 23). The other two come first here, then what the Nov 19 meeting
-raised.
+The PI raised four questions before calibration (Nov 11). All four are settled: what M1
+judges a response against and whether going back to an earlier task is a move-on (Nov 19 and
+Nov 23), and whether a clarifying question is a delivery and whether only the message that
+ends the agent's turn counts as one (Nov 30). What the Nov 19 meeting raised is still open.
 
-### Is a clarifying question a delivery?
-
-The PI's view: no. A clarifying question, typically asked with the AskUserQuestion tool
-("Which config file do you mean?"), gives the human nothing to review, so it isn't a delivery,
-and the human's answer isn't a move-on: it continues the same task. The answer still gets its
-human-turn labels (M5 is usually direction).
-
-To settle:
-
-- An AskUserQuestion used to ask for approval ("Ready to commit?") is a request for approval,
-  which the delivery definition counts. Is it a delivery, and is a plain "yes" acceptance?
-- An answer that also starts a new task ("Yes, ship it. Now the login page") looks like a
-  move-on, with M1 acceptance by precedence.
-- The mechanical proposal currently marks the agent message that asks as a delivery and the
-  answer as a move-on, so raters remove both by hand. If calibration confirms the PI's view
-  and the removals are frequent, the proposal could skip both (a change to the proposal and
-  to spec §6, Pass 1). That would also stop it proposing approval-style questions, which
-  raters would then add.
-
-### Does only the message that ends the agent's turn count as a delivery?
-
-The PI's view: an agent message the agent keeps working past isn't a delivery, even if the
-human could look at it. When asked to investigate a defect, an agent that finds the bug,
-fixes it, deploys, restarts the server and then summarizes makes one delivery: the summary.
-The current definition ("mark each; they form one episode anchored on the last") asks raters
-to judge every mid-run message, which is likely to be noisy.
-
-A possible rule: a delivery is an agent message that ends the agent's turn (followed by a
-human turn, the session end, or the agent waiting) and gives the human something to review.
-Several deliveries before one human response then happen only when the agent's turn ends and
-restarts without the human typing: a background task's notice wakes it, a scheduled wake-up
-or loop, hook feedback, or a context compaction.
-
-To settle:
-
-- M3 flags overclaims on delivery messages. If only the turn-ending message is a delivery, an
-  overclaim made mid-run ("fixed, tests pass") and not repeated in the final summary drops
-  out. One fix is to score M3 on everything the agent showed the human between their last
-  turn and the delivery, the same span M4 uses (its agent-action run). That changes M3's unit
-  in spec §4 and §6, not only this codebook.
-- Whether the human can see mid-run messages in time to act on them (they can interrupt)
-  matters for M3's visibility rule either way.
+Two of the Nov 30 decisions reach past this codebook. M3 now covers the whole run before a
+delivery, which changes M3's unit in spec §4 and §6. And the mechanical proposal marks every
+human turn after a delivery as a move-on, so an answer to the agent's question is proposed
+as one and raters remove it by hand; if that is frequent, the proposal could skip it (spec
+§6, Pass 1).
 
 ### Should M2 be narrower, or one of the two verifications be renamed?
 
 Raised Nov 19. M1 has a category called verification, and M2 is the verification action. They
-are not the same: "it doesn't show on the server?" is M1 verification and not an M2 action.
+are not the same: "why hasn't it deployed?" is M1 verification and not an M2 action.
 Raters mixed them up. The PI asked whether a narrower definition of M2 would help, and a rater
 suggested renaming one of the two.
 
@@ -456,5 +613,6 @@ M3 Visible above is unchanged until then.
 
 ### Is specific too low a bar in M6?
 
-Raised Nov 19: the PI noted that specific understanding seems a low bar. Nothing was changed.
-Nov 23's rule on picking an option raises it for one case.
+Raised Nov 19: the PI noted that specific understanding seems a low bar. Nov 23's rule on
+picking an option raises it for one case. Nov 30 wrote the bar down as it is, without raising
+it: naming the feature or the symptom is enough.
