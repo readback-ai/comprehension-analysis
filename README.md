@@ -125,6 +125,9 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
 | `uv run judge-ui` | Comprehension analysis in a browser, on this computer: choose a project, analyze it and read its oversight map ([Try it on your own code](#try-it-on-your-own-code)). Your own work needs no Docent key and no Hugging Face token, because the analysis runs through Claude Code. Also a sample map, public datasets (SWE-chat, a public GitHub repo's Entire.io sessions) and the study's runs, the same as `run-judge` and `score-judge` from a form ([docs/judge-ui.md](docs/judge-ui.md)) |
 | `uv run write-judge-prompts --candidate NAME --version v0` | Write a prompt version for a judge candidate from the codebook as it stands (`judge-prompts/`) |
 | `uv run score-judge --judge RUN_DIR` | Score a judge run's labels against the gold labels from `uv run export-labels`: segmentation, each metric's kappa, the weighted kappa and cost per session ([docs/judge-scoring.md](docs/judge-scoring.md)) |
+| `uv run --group collect collect-sessions --repos FILE` | Collect, redact and convert the Entire.io sessions of public GitHub repos SWE-chat doesn't have, into `$CA_DATA_DIR/collected/`; needs TruffleHog ([docs/ai-rnd-corpus.md](docs/ai-rnd-corpus.md)) |
+| `uv run --group collect download-sessions --list FILE` | Download the AI R&D corpus's sessions from the public GitHub repos they are in, checked against the list's hashes and redacted ([docs/ai-rnd-corpus.md](docs/ai-rnd-corpus.md)) |
+| `uv run ai-rnd-corpus` | Select the AI R&D corpus from labelled sessions and report its counts ([docs/ai-rnd-corpus.md](docs/ai-rnd-corpus.md)) |
 | `uv add <package>` | Add a dependency (updates `pyproject.toml` and `uv.lock`; commit both) |
 
 ## Where things live
