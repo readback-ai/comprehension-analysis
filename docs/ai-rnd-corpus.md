@@ -72,6 +72,8 @@ Step 3 writes `corpus.csv`, a row a session, and `corpus.md`, counts only.
 | Secrets | TruffleHog, never verifying one | The whole log |
 | Pasted images | Dropped | The whole log |
 
+The result is scanned for secrets again until none is found; a log that never comes clean isn't kept.
+
 It misses things. Names in code, tool output and commit messages can remain, as can GitHub handles,
 organisations, and names the model doesn't know, more so in languages other than English. Treat a
 redacted log as still about a person.

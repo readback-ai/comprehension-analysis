@@ -91,6 +91,23 @@ def test_a_secret_goes_wherever_it_is_also_as_a_key_and_over_several_lines():
     assert found["secret"] == 3
 
 
+def test_a_secret_the_scanner_only_sees_once_another_is_gone_goes_too():
+    second = "key_" + "c3D4" * 5
+
+    def scanner(data):
+        return [(TOKEN, "Github")] if TOKEN.encode() in data else [(second, "Other")]
+
+    data, found = Redactor(names, scanner).log(line({"text": f"{TOKEN} {second}"}))
+
+    assert (
+        read(data) == [{"text": "<TRUFFLEHOG_REDACTED_GITHUB> <TRUFFLEHOG_REDACTED_OTHER>"}]
+        and found["secret"] == 2
+    )
+    # One it goes on finding, whatever is taken out, can't be shown to be gone.
+    with pytest.raises(RedactionError):
+        Redactor(names, lambda data: [("REDACTED", "Again")]).log(line({"text": "REDACTED"}))
+
+
 def test_a_pasted_image_goes():
     image = {"type": "image", "source": {"type": "base64", "data": "AAAA"}}
     data, found = redactor().log(line({"message": {"role": "user", "content": [image]}}))

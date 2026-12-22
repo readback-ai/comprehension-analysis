@@ -69,6 +69,7 @@ NOT_PEOPLE = frozenset(
     spearman streamlit swagger tailwind terraform torch typescript vercel vite whisper
     """.split()  # noqa: SIM905
 )
+MOST_SCANS = 5
 LEAST_SECRET = 6  # characters: a shorter find would take ordinary words out with it
 
 
@@ -84,10 +85,23 @@ class Redactor:
 
     def log(self, data: bytes) -> tuple[bytes, Counter]:
         """The log redacted, and how many of each kind were taken out. A line that isn't JSON
-        is left out: it can't be read for strings, so it can't be shown to be clean."""
+        is left out: it can't be read for strings, so it can't be shown to be clean.
+
+        What comes out is scanned again: the scanner can miss a secret beside another one."""
         found: Counter = Counter()
+        secrets = self._secrets_in(data)
+        for _ in range(MOST_SCANS):
+            data = self._redacted(data, secrets, found)
+            text = data.decode("utf-8")
+            secrets = [one for one in self._secrets_in(data) if one[0] in text]
+            if not secrets:
+                return data, found
+        raise RedactionError(f"secrets were still found after {MOST_SCANS} passes")
+
+    def _secrets_in(self, data: bytes) -> list[tuple[str, str]]:
+        """The secrets to take out of the log, the longest first, with the kind of each."""
         ids = {one.decode("utf-8", errors="replace") for one in LOG_ID.findall(data)}
-        secrets = sorted(
+        return sorted(
             {
                 (form, kind)
                 for raw, kind in self._secrets(data)
@@ -96,13 +110,15 @@ class Redactor:
             },
             key=lambda one: (-len(one[0]), one),
         )
+
+    def _redacted(self, data: bytes, secrets: list, found: Counter) -> bytes:
         text = data.decode("utf-8", errors="replace")
         try:
             document = json.loads(text)
         except ValueError:
             pass
         else:
-            return _dump(self._value(document, secrets, found)), found
+            return _dump(self._value(document, secrets, found))
         lines = []
         for line in text.splitlines():
             if not line.strip():
@@ -115,7 +131,7 @@ class Redactor:
             lines.append(_dump(self._value(record, secrets, found)))
         if not lines:
             raise RedactionError("no line of the log could be read")
-        return b"\n".join(lines) + b"\n", found
+        return b"\n".join(lines) + b"\n"
 
     def _value(self, value: Any, secrets: list, found: Counter, spoken: bool = False) -> Any:
         """`value` with its strings redacted. `spoken`: whether it is something the human or
