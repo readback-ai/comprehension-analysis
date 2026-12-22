@@ -171,7 +171,13 @@ def test_a_line_that_cant_be_read_is_left_out_and_counted():
         redactor().log(b"nothing here is JSON\n")
 
 
+def test_a_missing_trufflehog_is_said_before_any_log_is_read():
+    with pytest.raises(RedactionError, match="brew install trufflehog"):
+        trufflehog_secrets("no-such-trufflehog")
+
+
 def test_trufflehog_is_never_let_verify_and_a_failure_keeps_nothing(monkeypatch):
+    monkeypatch.setattr(redact.shutil, "which", lambda command: command)
     asked = []
 
     class Done:

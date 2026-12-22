@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 from test_judge_own import _hub, _log, entire_repo, made_up_repos
 
+from comprehension_analysis import collect as collect_module
 from comprehension_analysis.collect import collect, download, pull_all, session_name
 from comprehension_analysis.judge_ui.github import Session
 from comprehension_analysis.redact import RedactionError, Redactor
@@ -228,3 +229,27 @@ def test_a_listed_session_that_changed_or_whose_repo_is_gone_is_told_of(served, 
         "Repo 1: 1 of 2 sessions downloaded; 1 no longer there as it was when listed."
     )
     assert said[1].startswith("Repo 2: no public repo of that name")
+
+
+@pytest.mark.parametrize(
+    ("command", "arguments"),
+    [(collect_module.main, ["--repos"]), (collect_module.main_download, ["--list"])],
+)
+def test_without_trufflehog_a_command_stops_before_it_fetches_anything(
+    command, arguments, tmp_path, monkeypatch
+):
+    given = tmp_path / "given"
+    given.write_text("repo\na-dev/moved\n")
+    monkeypatch.setattr("sys.argv", ["command", *arguments, str(given)])
+    monkeypatch.setenv("CA_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("PATH", str(tmp_path))  # nothing is installed here
+
+    def fetched(*_, **__):
+        raise AssertionError("it went on without TruffleHog")
+
+    for name in ("GitHub", "fetch_sessions_parquet", "_tokenizer"):
+        monkeypatch.setattr(collect_module, name, fetched)
+
+    with pytest.raises(SystemExit, match="brew install trufflehog"):
+        command()
+    assert not (tmp_path / "data").exists()

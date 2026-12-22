@@ -304,10 +304,12 @@ def _write_manifest(rows: dict[str, dict], path: Path) -> pd.DataFrame:
 
 
 def _redactor() -> Redactor:
+    """The tools redaction needs. Made before anything is fetched: without one, a command stops."""
     from comprehension_analysis.redact import presidio_names, trufflehog_secrets
 
     try:
-        return Redactor(presidio_names(), trufflehog_secrets())
+        secrets = trufflehog_secrets()  # first: it is quick to check, and Presidio slow to load
+        return Redactor(presidio_names(), secrets)
     except RedactionError as error:
         raise SystemExit(str(error)) from error
 
@@ -316,9 +318,10 @@ def main_download() -> None:
     parser = argparse.ArgumentParser(description="Download the sessions a list names from GitHub")
     parser.add_argument("--list", type=Path, required=True, help="a CSV `ai-rnd-corpus` wrote")
     args = parser.parse_args()
+    redactor = _redactor()
     out = load_settings().data_dir / FOLDER
     listed = pd.read_csv(args.list, dtype=str, keep_default_na=False)
-    manifest = download(listed, out, GitHub(), _redactor(), encoding=_tokenizer())
+    manifest = download(listed, out, GitHub(), redactor, encoding=_tokenizer())
     here = manifest[manifest["session_id"].isin(listed["session_id"])]
     kept = int((~here["may_pass_on"].astype(str).eq("True")).sum())
     print(
@@ -337,6 +340,7 @@ def main() -> None:
         " have none: their sessions are marked, and stay on this machine",
     )
     args = parser.parse_args()
+    redactor = _redactor()
     settings = load_settings()
     october = settings.at_release(SWE_CHAT_REVISION)
     known = pd.read_parquet(fetch_sessions_parquet(october), columns=["session_id"])["session_id"]
@@ -346,7 +350,7 @@ def main() -> None:
         [repo for repo in repos if repo],
         out,
         GitHub(),
-        _redactor(),
+        redactor,
         known=set(known),
         any_license=args.any_license,
         encoding=_tokenizer(),

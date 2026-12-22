@@ -20,6 +20,7 @@ from __future__ import annotations
 import functools
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 from collections import Counter
@@ -316,7 +317,11 @@ def _name_like(found: str) -> bool:
 
 
 def trufflehog_secrets(command: str = "trufflehog") -> SecretFinder:
-    """Secrets, by TruffleHog on this machine. It is told not to verify: no find leaves it."""
+    """Secrets, by TruffleHog on this machine. It is told not to verify: no find leaves it.
+    If it isn't installed this says so now, not after the first log has been fetched."""
+    missing = "redaction needs TruffleHog on this machine: `brew install trufflehog`"
+    if shutil.which(command) is None:
+        raise RedactionError(missing)
 
     def secrets(data: bytes) -> list[tuple[str, str]]:
         with tempfile.TemporaryDirectory() as folder:
@@ -328,9 +333,7 @@ def trufflehog_secrets(command: str = "trufflehog") -> SecretFinder:
                     capture_output=True, timeout=600,
                 )  # fmt: skip
             except FileNotFoundError as error:
-                raise RedactionError(
-                    "redaction needs TruffleHog on this machine: `brew install trufflehog`"
-                ) from error
+                raise RedactionError(missing) from error
         if done.returncode != 0:  # never keep a log whose secrets weren't looked for
             raise RedactionError("TruffleHog couldn't read the log")
         out = []
