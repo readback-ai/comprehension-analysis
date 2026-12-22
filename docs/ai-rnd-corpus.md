@@ -26,7 +26,8 @@ From the labels, `src/comprehension_analysis/ai_rnd.py` makes two tiers:
   in an AI research project.
 
 A project is a research project if its description was labelled so (SWE-chat only), if a labeller
-said so when reading any of its sessions, or if at least a quarter of its labelled sessions are core.
+said so when reading any of its sessions, or if at least a quarter of its labelled sessions are core
+(cutoff agreed by the PI, Dec 22).
 
 AI engineering outside research projects is left out, even where it builds evaluations.
 
