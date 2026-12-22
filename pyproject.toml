@@ -28,6 +28,8 @@ score-judge = "comprehension_analysis.judge_scoring:main"
 run-judge = "comprehension_analysis.judge_runner:main"
 judge-ui = "comprehension_analysis.judge_ui.app:main"
 write-judge-prompts = "comprehension_analysis.judge_prompts:main"
+collect-sessions = "comprehension_analysis.collect:main"
+ai-rnd-corpus = "comprehension_analysis.ai_rnd:main"
 
 [dependency-groups]
 dev = [
@@ -35,6 +37,15 @@ dev = [
     "pytest>=8.3",
     "ruff>=0.13",
 ]
+# Redacting sessions we collect ourselves (redact.py); TruffleHog is installed apart.
+collect = [
+    "en-core-web-lg",
+    "presidio-analyzer>=2.2",
+    "spacy>=3.8",
+]
+
+[tool.uv.sources]
+en-core-web-lg = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl" }
 
 [build-system]
 requires = ["hatchling"]
