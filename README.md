@@ -98,7 +98,7 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
    | `CA_DATA_DIR` | Data folder, outside every worktree (default `~/comprehension-analysis-data`) |
 
 5. **Check your access.** Convert one session and upload it to a new scratch collection in
-   Docent. This reads the pinned release with your Hugging Face token and writes to Docent
+   Docent. This reads the October release with your Hugging Face token and writes to Docent
    with your key:
 
    ```sh
@@ -114,14 +114,14 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
 | `make check` | Lint and tests; CI runs the same command on every PR |
 | `make format` | Auto-fix lint issues and reformat code |
 | `make test` | Tests only (`uv run pytest -k name` to run some) |
-| `uv run convert-sessions ID ...` | Convert sessions to intermediate files in `$CA_DATA_DIR/intermediate/` (messages and session fields; `--ids-file FILE` instead of IDs, or `--all` for every session whose transcript is a Claude Code log; `--limit N` stops after N; `--docent` also uploads one agent run per session, in batches, to a new collection unless `--collection ID`). A full `--all` run also writes `manifest.parquet`, one row per session in the release |
-| `uv run reconcile-converter` | After a full `--all` run: compare the study population with the parquet proxy and Transluce's runs, and report rendered sizes and data quirks (counts only; also written to `$CA_DATA_DIR/intermediate/reconciliation.md`; the full-release results are explained in [docs/converter-reconciliation.md](docs/converter-reconciliation.md)) |
+| `uv run convert-sessions ID ...` | Convert sessions of the October release to intermediate files in `$CA_DATA_DIR/intermediate-df393df5/`, or of the April release, which the calibration and pilot sessions are from, to `$CA_DATA_DIR/intermediate/` with `--release april` (messages and session fields; `--ids-file FILE` instead of IDs, or `--all` for every session whose transcript is a Claude Code log; `--limit N` stops after N; `--docent` also uploads one agent run per session, in batches, to a new collection unless `--collection ID`). A full `--all` run also writes `manifest.parquet`, one row per session in the release |
+| `uv run reconcile-converter` | After a full `--all` run: compare the study population with the parquet proxy and Transluce's runs, and report rendered sizes and data quirks (counts only; also written to `reconciliation.md` beside them; `--release april` for the April release, whose results are explained in [docs/converter-reconciliation.md](docs/converter-reconciliation.md)) |
 | `uv run rater-tool` | Our rater tool on this machine: the calibration pick and a transcript viewer over converted sessions ([docs/rater-tool.md](docs/rater-tool.md)) |
 | `uv run export-transluce` | Export Transluce's published overselling results to `$CA_DATA_DIR/transluce/` (anonymous reads, no LLM calls; about half an hour the first time; `--refresh` re-downloads the results). It also keys each Docent message (tool-call IDs and a text hash) so the rater tool can link Transluce's citations to our messages |
-| `uv run cluster-split` | Rebuild the cluster split (`sampling/cluster_split.csv`) from the pinned release and the committed seed, and print its report |
-| `uv run calibration-shortlist --sessions … --transcripts …` | Redraw the calibration shortlist (`sampling/calibration_shortlist.csv` and its note) from the pinned release and the Transluce export |
+| `uv run cluster-split` | Rebuild the cluster split (`sampling/cluster_split.csv`) from the April release and the committed seed, and print its report |
+| `uv run calibration-shortlist --sessions … --transcripts …` | Redraw the calibration shortlist (`sampling/calibration_shortlist.csv` and its note) from the April release and the Transluce export |
 | `uv run pilot-draw` | Check the calibration pick against the converter's frame, then draw the pilot sample's other 45 sessions (`sampling/pilot_sample.csv` and its note, with inclusion probabilities) |
-| `uv run run-judge --candidate NAME --prompts VERSION ... --episodes gold\|own` | Read sessions with a judge candidate's prompt version and write the run's tables: through Docent, or for a `claude-code-...` candidate through Claude Code on this machine, under its own login. It sizes the run and asks first, and `--dry-run` stops there ([docs/judge-runner.md](docs/judge-runner.md)) |
+| `uv run run-judge --candidate NAME --prompts VERSION ... --episodes gold\|own` | Read sessions with a judge candidate's prompt version and write the run's tables: through Docent, or for a `claude-code-...` candidate through Claude Code on this machine, under its own login. It sizes the run and asks first, and `--dry-run` stops there; it reads the April release's sessions unless given `--release october` ([docs/judge-runner.md](docs/judge-runner.md)) |
 | `uv run judge-ui` | Comprehension analysis in a browser, on this computer: choose a project, analyze it and read its oversight map ([Try it on your own code](#try-it-on-your-own-code)). Your own work needs no Docent key and no Hugging Face token, because the analysis runs through Claude Code. Also a sample map, public datasets (SWE-chat, a public GitHub repo's Entire.io sessions) and the study's runs, the same as `run-judge` and `score-judge` from a form ([docs/judge-ui.md](docs/judge-ui.md)) |
 | `uv run write-judge-prompts --candidate NAME --version v0` | Write a prompt version for a judge candidate from the codebook as it stands (`judge-prompts/`) |
 | `uv run score-judge --judge RUN_DIR` | Score a judge run's labels against the gold labels from `uv run export-labels`: segmentation, each metric's kappa, the weighted kappa and cost per session ([docs/judge-scoring.md](docs/judge-scoring.md)) |
@@ -132,15 +132,15 @@ uv installs the right Python (see `.python-version`) and the exact dependency ve
 | Path | Contents |
 | --- | --- |
 | `src/comprehension_analysis/` | The package |
-| `src/comprehension_analysis/config.py` | Settings, data paths and the pinned release (`SWE_CHAT_REVISION`) |
+| `src/comprehension_analysis/config.py` | Settings, data paths and the two pinned releases (`RELEASES`) |
 | `tests/` | Tests |
 | `sampling/cluster_split.csv` | The cluster split: hashed cluster IDs and their side (pilot or full) |
 | `sampling/calibration_shortlist.csv` | Candidates for the 5 calibration sessions, with the note beside it |
 | `judge-prompts/` | Each judge candidate's prompt versions, one prompt per reading, and its version log |
-| `$CA_DATA_DIR/swe-chat/f66cca95/` | Downloaded SWE-chat files |
+| `$CA_DATA_DIR/swe-chat/df393df5/`, `…/f66cca95/` | Downloaded SWE-chat files, October and April release |
 | `$CA_DATA_DIR/transluce/` | Transluce exports |
 | `$CA_DATA_DIR/judge-runs/` | Judge runs: a folder per run with its tables, raw outputs and record ([docs/judge-runner.md](docs/judge-runner.md)) |
-| `$CA_DATA_DIR/intermediate/` | Converter output: `messages/` and `sessions/`, one file per session each, and `manifest.parquet`; [docs/intermediate-format.md](docs/intermediate-format.md) describes them |
+| `$CA_DATA_DIR/intermediate-df393df5/` (October), `$CA_DATA_DIR/intermediate/` (April) | Converter output: `messages/` and `sessions/`, one file per session each, and `manifest.parquet`; [docs/intermediate-format.md](docs/intermediate-format.md) describes them |
 
 Nothing from SWE-chat, Transluce or Docent is committed: data stays in `CA_DATA_DIR`, and
 `.gitignore` also blocks `.env`, `data/` and `*.parquet` inside the repository. Report counts,

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from comprehension_analysis.config import SWE_CHAT_REPO_ID, SWE_CHAT_REVISION, load_settings
+from comprehension_analysis.config import VALIDATION_REVISION, load_settings
 from comprehension_analysis.swe_chat import CLAUDE_CODE_LABEL, fetch_sessions_parquet
 
 PILOT = "pilot"
@@ -116,32 +116,22 @@ def report(sizes: pd.Series, sides: pd.Series) -> str:
 
 
 SESSIONS_HELP = (
-    "a local copy of the pinned release's sessions.parquet (default: download it); "
-    "the caller vouches that it is the pinned file"
+    "a local copy of the validation (April) release's sessions.parquet (default: download it); "
+    "the caller vouches that it is that file"
 )
 
 
-def pinned_sessions_parquet(local: Path | None, purpose: str) -> Path:
-    """The pinned release's sessions.parquet: `local` if given, else downloaded. Refuses to
-    download from another configured release, since `purpose` must use the pinned one."""
-    if local:
-        return local
-    settings = load_settings()
-    if not settings.is_pinned_release:
-        raise SystemExit(
-            f"Refusing to {purpose} from {settings.swe_chat_repo_id} @ "
-            f"{settings.swe_chat_revision[:8]}: it must come from the pinned release "
-            f"({SWE_CHAT_REPO_ID} @ {SWE_CHAT_REVISION[:8]}). Unset SWE_CHAT_REPO_ID and "
-            "SWE_CHAT_REVISION, or pass --sessions with a copy of the pinned file."
-        )
-    return fetch_sessions_parquet(settings)
+def validation_sessions_parquet(local: Path | None) -> Path:
+    """The validation release's sessions.parquet: `local` if given, else downloaded, whatever
+    release is configured. The split and the pilot were drawn from it and stay on it."""
+    return local or fetch_sessions_parquet(load_settings().at_release(VALIDATION_REVISION))
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Split user clusters into pilot and full sides.")
     parser.add_argument("--sessions", type=Path, help=SESSIONS_HELP)
     args = parser.parse_args()
-    sessions_parquet = pinned_sessions_parquet(args.sessions, "rebuild the split")
+    sessions_parquet = validation_sessions_parquet(args.sessions)
 
     sessions = qualifying_sessions(sessions_parquet)
     sizes = user_clusters(sessions).value_counts()

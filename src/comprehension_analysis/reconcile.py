@@ -14,6 +14,7 @@ two prompts) and with Transluce's Claude Code runs, and reports the rendered siz
 
 from __future__ import annotations
 
+import argparse
 import json
 from collections import Counter
 from pathlib import Path
@@ -21,7 +22,7 @@ from pathlib import Path
 import pandas as pd
 
 from comprehension_analysis.claude_code import CLAUDE_CODE_FORMAT, MAIN_TRANSCRIPT
-from comprehension_analysis.config import load_settings
+from comprehension_analysis.config import add_release_option, settings_for
 from comprehension_analysis.converter import NO_TRANSCRIPT
 from comprehension_analysis.swe_chat import CLAUDE_CODE_LABEL, fetch_sessions_parquet
 
@@ -244,7 +245,9 @@ def _markdown(frame: pd.DataFrame) -> str:
 
 
 def main() -> None:
-    settings = load_settings()
+    parser = argparse.ArgumentParser(description="Reconcile a full converter run. Counts only.")
+    add_release_option(parser)
+    settings = settings_for(parser.parse_args().release)
     manifest_path = settings.intermediate_dir / "manifest.parquet"
     if not manifest_path.exists():
         raise SystemExit("No manifest yet: run `uv run convert-sessions --all` first.")

@@ -1,11 +1,14 @@
 # Intermediate format
 
 The converter (`uv run convert-sessions`) writes two Parquet files per session, outside git:
-`$CA_DATA_DIR/intermediate/messages/<session_id>.parquet`, where each row is one message, and
-`$CA_DATA_DIR/intermediate/sessions/<session_id>.parquet`, one row of session fields. Metrics and statistics read these files; the Docent adapter renders them as agent
+`messages/<session_id>.parquet`, where each row is one message, and
+`sessions/<session_id>.parquet`, one row of session fields. They are in
+`$CA_DATA_DIR/intermediate-df393df5/` for the October release and in
+`$CA_DATA_DIR/intermediate/` for the April one (`--release april`): the same session can differ
+between the two. Metrics and statistics read these files; the Docent adapter renders them as agent
 runs, one Docent message per row at the same position.
 
-The source is the session's raw Claude Code transcript (`transcripts/*.jsonl`) in the pinned
+The source is the session's raw Claude Code transcript in either pinned
 SWE-chat release. `src/comprehension_analysis/claude_code.py` holds the rules.
 
 ## Rows
@@ -98,7 +101,7 @@ since plugins add their own commands (PI decision, Oct 27, #98). If the next row
 expansion (`skill_body`, or `injected` other than a `<local-command-caveat>`), it is a prompt
 command; anything else makes it a local command: its output (`command_output`), the caveat of
 the next local command, the next message (for a `/context` run while the agent works, the
-agent's reply that was already under way) or nothing. On the pinned release this reads 3 of
+agent's reply that was already under way) or nothing. On the April release this reads 3 of
 7,060 slash commands wrongly: two `/context` runs followed at once by injected text (a hook's
 feedback, Claude Code's "Continue from where you left off.") count as prompt commands, and one
 plugin command whose setup step failed, printing an error before its expansion, counts as local.
@@ -107,7 +110,7 @@ A local command is a human turn all the same when the human typed words for the 
 it (PI decision, Nov 19), and it keeps the kind `slash_command`. This one is told by name:
 `/compact` and `/plan` are Claude Code's own commands that hand what follows them to the
 agent, as instructions for the summary or as a task to plan. Over all converted sessions of
-the pinned release, 129 of the 4,593 local commands have something typed after them. 29 are
+the April release, 129 of the 4,593 local commands have something typed after them. 29 are
 `/compact` or `/plan` and are human turns; in 5 of them the text after `/plan` is only `off`
 or `close`. The other 100 set something (`/model opus`, `/plugin install`, `/effort high`,
 `/clear new`, `/rename`, `/add-dir`, `/fast on`) and stay local commands.

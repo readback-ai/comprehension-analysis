@@ -38,7 +38,11 @@ from comprehension_analysis.claude_code import (
     session_rows,
     transcript_format,
 )
-from comprehension_analysis.config import Settings, load_settings
+from comprehension_analysis.config import (
+    Settings,
+    add_release_option,
+    settings_for,
+)
 from comprehension_analysis.session_fields import SESSION_COLUMNS, commit_links, session_fields
 from comprehension_analysis.swe_chat import fetch_sessions_parquet
 
@@ -243,9 +247,10 @@ def main() -> None:
     parser.add_argument("--docent", action="store_true", help="also upload to Docent")
     parser.add_argument("--collection", help="Docent collection ID (default: a new one)")
     parser.add_argument("--batch", type=int, default=100, help="runs per Docent upload")
+    add_release_option(parser)
     args = parser.parse_args()
 
-    settings = load_settings()
+    settings = settings_for(args.release)
     release = release_sessions(settings).set_index("session_id")
     session_ids = list(args.session_ids)
     if args.ids_file:

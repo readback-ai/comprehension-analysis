@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from test_judge_readings import GOLD, _rows
 from test_judge_runner import AsGold, Client, Scripted, _full
 
-from comprehension_analysis.config import SWE_CHAT_REVISION, load_settings
+from comprehension_analysis.config import VALIDATION_REVISION, load_settings
 from comprehension_analysis.judge_runner import (
     CANDIDATES,
     NOT_COMPLETED,
@@ -105,7 +105,7 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.setattr(runs, "PILOT_SAMPLE", sample)
     monkeypatch.setattr(runs, "QUEUE", tmp_path / "rating_queue.csv")  # not seeded here
     environ = {"CA_DATA_DIR": str(data), "DOCENT_API_KEY": KEY, "HF_TOKEN": "a-hub-token"}
-    return load_settings(env_file=tmp_path / "no.env", environ=environ)
+    return load_settings(env_file=tmp_path / "no.env", environ=environ).for_validation()
 
 
 def _converter(
@@ -1320,7 +1320,7 @@ def test_listed_sessions_a_run_cant_read_are_converted_again_from_the_list(setti
 
 
 def test_without_a_newer_release_there_are_no_new_sessions(settings):
-    for release in (None, SWE_CHAT_REVISION):
+    for release in (None, VALIDATION_REVISION):
         client, _ = _client(settings, new_release=release, own=False)
         form = _text(client.get("/new"))
         assert "New sessions" not in form and "From the study" not in form
@@ -1360,9 +1360,11 @@ def test_the_converter_is_pointed_at_the_new_sessions_release_and_folder(
     assert ran["listed"] == ["new-a", "new-b"] and "new-a" not in " ".join(ran["command"])
     assert ran["env"]["SWE_CHAT_REVISION"] == NEWER
     assert ran["env"]["CA_DATA_DIR"] == str(settings.data_dir / "new-sessions" / NEWER[:8])
-    # The calibration sessions go where they always did: this machine's own settings.
+    # The calibration sessions go where they always did, from the release they were drawn from.
+    monkeypatch.setattr(pool_module, "load_settings", lambda: settings)
     pool_module.run_converter(["cal-one"])
-    assert ran["env"] is None
+    assert ran["env"]["SWE_CHAT_REVISION"] == VALIDATION_REVISION
+    assert ran["env"]["CA_DATA_DIR"] == str(settings.data_dir)
 
 
 def test_what_the_releases_hold_is_read_with_the_converters_own_readers(
@@ -1385,7 +1387,7 @@ def test_what_the_releases_hold_is_read_with_the_converters_own_readers(
     def fetch(of):
         """The sessions table of the release asked for: the study's, or the newer one's."""
         asked.append((of.swe_chat_revision, of.data_dir))
-        study = of.swe_chat_revision == SWE_CHAT_REVISION
+        study = of.swe_chat_revision == VALIDATION_REVISION
         rows = {
             "session_id": STUDY[:2] if study else ["new-a", "new-b"],
             "content_hash": ["hash-one", "hash-two"] if study else ["hash-of-new-a", None],
@@ -1399,9 +1401,9 @@ def test_what_the_releases_hold_is_read_with_the_converters_own_readers(
 
     assert pool_module.release_sessions_of(pool.settings) == {"new-a": "hash-of-new-a", "new-b": ""}
     assert pool_module.checkpoint_sessions(pool.settings) == {"0123456789ab": ["new-a", "new-b"]}
-    # The study's release is the one the code pins, read into the study's own data folder.
+    # The study's samples are on the validation release, read into its own data folder.
     assert pool_module.study_sessions(settings) == (set(STUDY[:2]), {"hash-one", "hash-two"})
-    assert asked[-1] == (SWE_CHAT_REVISION, settings.data_dir)
+    assert asked[-1] == (VALIDATION_REVISION, settings.data_dir)
     assert asked[0] == (NEWER, settings.data_dir / "new-sessions" / NEWER[:8])
 
     # A release whose table has no hashes: sessions are told apart by ID alone.

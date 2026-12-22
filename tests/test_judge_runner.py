@@ -372,7 +372,7 @@ class Client:
     frontend_url = "https://docent.example"
 
     def __init__(self, there=(), results=None, dql_fails=False):
-        self.there = list(there)  # (run id, session ID, converter)
+        self.there = list(there)  # (run id, session ID, converter), and the release if not REVISION
         self.results, self.dql_fails = results, dql_fails
         self.uploaded, self.reads, self.flushes, self.created = [], [], [], []
 
@@ -384,7 +384,9 @@ class Client:
         if self.dql_fails:
             raise RuntimeError("no DQL today")
         assert "metadata_json->>'session_id'" in dql and kwargs == {"ensure_latest_results": True}
-        return {"columns": ["id", "session_id", "converter"], "rows": [list(r) for r in self.there]}
+        assert "metadata_json->>'swe_chat_revision'" in dql
+        rows = [[*run, "revision"][:4] for run in self.there]
+        return {"columns": ["id", "session_id", "converter", "revision"], "rows": rows}
 
     def dql_result_to_dicts(self, result):
         return [dict(zip(result["columns"], row, strict=True)) for row in result["rows"]]
@@ -412,6 +414,18 @@ class Client:
 
 def fail_from_now(client) -> None:
     client.dql_fails = True
+
+
+def test_a_session_uploaded_from_another_release_isnt_read_for_this_one():
+    # The two releases share session IDs, and the converter's version says nothing of which.
+    client = Client(there=[("april-run", "a", CONVERTER_VERSION, "april")])
+    backend = DocentBackend(client, "collection-1", ERGO, "v0")
+    rows = _full(_rows())
+
+    assert backend.upload({"a": rows}, "october") == 1
+    assert backend.run_ids == {"a": client.uploaded[0].id}
+    assert backend.upload({"a": rows}, "april") == 0
+    assert backend.run_ids == {"a": "april-run"}
 
 
 def test_sessions_are_uploaded_unless_this_converters_run_is_there():
@@ -834,7 +848,7 @@ def test_a_run_is_written_as_it_goes_and_its_record_says_how_it_ended(monkeypatc
             return super().read(calls)
 
     _argv(monkeypatch, tmp_path)
-    settings = judge_runner.load_settings()
+    settings = judge_runner.settings_for("april")
     folder = tmp_path / "run"
     judge = CutShort({})
     monkeypatch.setattr(DocentBackend, "connect", lambda settings, c, v, **more: judge)
@@ -869,7 +883,7 @@ def test_a_caller_can_watch_what_a_run_costs_and_stop_it(monkeypatch, tmp_path):
             return len(sessions)
 
     _argv(monkeypatch, tmp_path)
-    settings = judge_runner.load_settings()
+    settings = judge_runner.settings_for("april")
     judge = Judge(usage={"input_tokens": 100_000, "output_tokens": 1_000})
     monkeypatch.setattr(DocentBackend, "connect", lambda settings, c, v, **more: judge)
     plan = plan_run(settings, SOL, "v0", ["s3"], "own", messages=tmp_path / "messages")

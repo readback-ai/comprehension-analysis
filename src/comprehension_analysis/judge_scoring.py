@@ -837,7 +837,7 @@ def main() -> None:
     )
     parser.add_argument("--json", type=Path, help="also write the figures to this file")
     args = parser.parse_args()
-    settings = load_settings()
+    settings = load_settings().for_validation()
     gold_dir = args.gold or settings.data_dir / "labels" / "export"
     messages = args.messages or settings.intermediate_dir / "messages"
 

@@ -88,7 +88,7 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.setattr(runs, "PILOT_SAMPLE", sample)
     monkeypatch.setattr(runs, "QUEUE", tmp_path / "rating_queue.csv")  # not seeded here
     environ = {"CA_DATA_DIR": str(data), "DOCENT_API_KEY": KEY, "HF_TOKEN": "a-hub-token"}
-    return load_settings(env_file=tmp_path / "no.env", environ=environ)
+    return load_settings(env_file=tmp_path / "no.env", environ=environ).for_validation()
 
 
 def _own(settings, **more) -> OwnSessions:
