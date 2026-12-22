@@ -264,7 +264,7 @@ def main() -> None:
     parser.add_argument("--queue", type=Path, default=QUEUE_FILE, help="the rating queue CSV")
     parser.add_argument("--out", type=Path, help="where to write the tables")
     args = parser.parse_args()
-    settings = load_settings()
+    settings = load_settings().for_validation()
     labels = args.labels or settings.data_dir / "labels" / "labels.sqlite"
     if not labels.exists():
         parser.error(f"no label database at {labels}")

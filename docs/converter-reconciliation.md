@@ -1,6 +1,6 @@
 # Converter reconciliation: full release
 
-The Claude Code converter run over the whole pinned SWE-chat release (revision
+The Claude Code converter run over the whole April SWE-chat release (revision
 `f66cca95b14caaa4177f7ed5eaa424608dadcffa`), reconciled against the parquet proxy and
 Transluce's runs, as spec §3 asks. Counts only. Converter version
 `comprehension-analysis/claude-code-v4`: the 2026-10-29 run of v2 with the two later rules on
@@ -12,8 +12,8 @@ turns include the human's input inside tool results (#92).
 Reproduce with:
 
 ```sh
-uv run convert-sessions --all
-uv run reconcile-converter
+uv run convert-sessions --release april --all
+uv run reconcile-converter --release april
 ```
 
 The second command prints the raw report, which is also written to

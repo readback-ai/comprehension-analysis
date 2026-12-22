@@ -452,7 +452,8 @@ a PR or a chat, and don't share a screenshot of it.
 ## New sessions
 
 The calibration sessions are five sessions of the study's release, there to try the judge
-against the raters. **Public datasets** has new sessions: sessions of a newer SWE-chat release
+against the raters. Here that is the April 2026 release, which every session a rater may be
+asked to label comes from. **Public datasets** has new sessions: sessions of a newer SWE-chat release
 that the study's release doesn't hold. The release is SWE-chat v2 (October 2026) unless the
 page is started with another (`--new-release COMMIT`).
 

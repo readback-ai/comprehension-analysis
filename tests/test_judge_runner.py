@@ -834,7 +834,7 @@ def test_a_run_is_written_as_it_goes_and_its_record_says_how_it_ended(monkeypatc
             return super().read(calls)
 
     _argv(monkeypatch, tmp_path)
-    settings = judge_runner.load_settings()
+    settings = judge_runner.settings_for("april")
     folder = tmp_path / "run"
     judge = CutShort({})
     monkeypatch.setattr(DocentBackend, "connect", lambda settings, c, v, **more: judge)
@@ -869,7 +869,7 @@ def test_a_caller_can_watch_what_a_run_costs_and_stop_it(monkeypatch, tmp_path):
             return len(sessions)
 
     _argv(monkeypatch, tmp_path)
-    settings = judge_runner.load_settings()
+    settings = judge_runner.settings_for("april")
     judge = Judge(usage={"input_tokens": 100_000, "output_tokens": 1_000})
     monkeypatch.setattr(DocentBackend, "connect", lambda settings, c, v, **more: judge)
     plan = plan_run(settings, SOL, "v0", ["s3"], "own", messages=tmp_path / "messages")

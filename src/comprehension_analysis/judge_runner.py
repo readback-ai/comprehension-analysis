@@ -49,7 +49,7 @@ from typing import Any, Protocol
 import pandas as pd
 
 from comprehension_analysis.claude_code import mark_local_commands
-from comprehension_analysis.config import Settings, load_settings
+from comprehension_analysis.config import Settings, add_release_option, settings_for
 from comprehension_analysis.docent_runs import CONVERTER_VERSION, agent_run
 from comprehension_analysis.judge_prompts import PromptError, instructions, version_hash
 from comprehension_analysis.judge_readings import (
@@ -1186,9 +1186,12 @@ def main() -> None:
         " signed in, and stop",
     )
     parser.add_argument("--yes", action="store_true", help="don't ask before sending")
+    add_release_option(parser, default="april")
     args = parser.parse_args()
+    if args.release != "april" and (args.calibration or args.episodes == "gold"):
+        parser.error("the calibration sessions and the gold labels are on the april release")
 
-    settings = load_settings()
+    settings = settings_for(args.release)
     candidate = CANDIDATES[args.candidate]
     try:
         if args.check and candidate.via == CLAUDE_CODE:

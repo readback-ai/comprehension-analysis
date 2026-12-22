@@ -222,7 +222,7 @@ def main() -> None:
 
     import uvicorn
 
-    settings = load_settings()
+    settings = load_settings().for_validation()
     try:
         app = create_app(
             settings.intermediate_dir,

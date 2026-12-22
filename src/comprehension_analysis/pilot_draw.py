@@ -37,9 +37,9 @@ from comprehension_analysis.cluster_split import (
     PILOT,
     SESSIONS_HELP,
     SPLIT_FILE,
-    pinned_sessions_parquet,
     qualifying_sessions,
     user_clusters,
+    validation_sessions_parquet,
 )
 from comprehension_analysis.config import load_settings
 from comprehension_analysis.reconcile import FRAME_CUT_TOKENS, load_session_fields
@@ -487,11 +487,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Draw the pilot sample's 45 sessions.")
     parser.add_argument("--sessions", type=Path, help=SESSIONS_HELP)
     args = parser.parse_args()
-    settings = load_settings()
-    sessions_parquet = pinned_sessions_parquet(args.sessions, "draw the pilot")
+    settings = load_settings().for_validation()
+    sessions_parquet = validation_sessions_parquet(args.sessions)
     manifest_path = settings.intermediate_dir / "manifest.parquet"
     if not manifest_path.exists():
-        raise SystemExit("No manifest yet: run `uv run convert-sessions --all` first.")
+        raise SystemExit(
+            "No manifest yet: run `uv run convert-sessions --release april --all` first."
+        )
     labels_path = settings.transluce_dir / "overselling_labels.parquet"
     if not labels_path.exists():
         raise SystemExit(f"{labels_path} not found; run `uv run export-transluce` first")

@@ -8,13 +8,14 @@ comes next.
 
 ## Run it
 
-The tool reads the converter's intermediate files under `$CA_DATA_DIR/intermediate/`, so
-convert the sessions first. A full `uv run convert-sessions --all` covers every session; for
-just the calibration shortlist:
+The tool reads the converter's intermediate files for the April release, which the calibration
+and pilot sessions are from, under `$CA_DATA_DIR/intermediate/`, so convert the sessions first.
+A full `uv run convert-sessions --release april --all` covers every session; for just the
+calibration shortlist:
 
 ```sh
 cut -d, -f1 sampling/calibration_shortlist.csv | tail -n +2 > /tmp/shortlist_ids.txt
-uv run convert-sessions --ids-file /tmp/shortlist_ids.txt
+uv run convert-sessions --release april --ids-file /tmp/shortlist_ids.txt
 ```
 
 Then, from the repository root (your worktree):

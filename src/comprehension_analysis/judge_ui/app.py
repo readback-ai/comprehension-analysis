@@ -77,7 +77,7 @@ from fastapi.responses import (
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from comprehension_analysis.config import SWE_CHAT_REVISION, Settings, load_settings
+from comprehension_analysis.config import VALIDATION_REVISION, Settings, load_settings
 from comprehension_analysis.judge_claude_code import PLAN, SIGNED_IN, Login
 from comprehension_analysis.judge_prompts import PromptError, version_hash
 from comprehension_analysis.judge_readings import READINGS
@@ -3669,7 +3669,7 @@ def create_app(
     # Only this machine's own address is answered, so a page on another site can't reach the
     # app by pointing a name of its own at 127.0.0.1.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(hosts))
-    if pool is None and new_release and new_release != SWE_CHAT_REVISION:
+    if pool is None and new_release and new_release != VALIDATION_REVISION:
         pool = Pool(settings, new_release)
     uploads = settings.data_dir / UPLOADS  # the logs uploaded to the pages (local.py)
     place = Place(

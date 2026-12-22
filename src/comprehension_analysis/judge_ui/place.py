@@ -203,7 +203,9 @@ class Place:
         sample: Sample | None = None,
         front: bool = False,
     ) -> None:
-        self.settings = settings
+        # The study's pages show the calibration sessions beside the raters' labels, so they
+        # read the release those were drawn from. The newer one is the pool's.
+        self.settings = settings.for_validation()
         self.max_usd = max_usd
         self.jobs = jobs or Jobs()
         self.convert = convert  # converts the calibration sessions; None: not from here

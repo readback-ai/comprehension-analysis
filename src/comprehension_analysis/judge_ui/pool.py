@@ -41,13 +41,18 @@ from pathlib import Path
 import pandas as pd
 import pyarrow.parquet as pq
 
-from comprehension_analysis.config import SWE_CHAT_REPO_ID, SWE_CHAT_REVISION, Settings
+from comprehension_analysis.config import (
+    SWE_CHAT_REVISION,
+    VALIDATION_REVISION,
+    Settings,
+    load_settings,
+)
 from comprehension_analysis.judge_runner import RunError, load_sessions
 from comprehension_analysis.judge_ui.runs import tool_rows
 
 # SWE-chat v2, published Oct 2, 2026: the release new sessions come from unless the page is
 # started with another (`judge-ui --new-release`).
-NEW_RELEASE = "df393df57195593d4227aefc31f691f01d4b81a5"
+NEW_RELEASE = SWE_CHAT_REVISION
 FOLDER = "new-sessions"  # in the data folder: a folder per release
 LIST_FILE = "new-sessions.json"
 MOST_DRAWN = 20  # in one draw
@@ -88,17 +93,17 @@ class NoSuchProject(PoolError):
 
 def run_converter(session_ids: Sequence[str], settings: Settings | None = None) -> tuple[bool, str]:
     """Convert sessions with the current converter, in a process of its own: from the release
-    and into the data folder `settings` names, or this machine's usual ones. Returns whether
+    and into the data folder `settings` names, or the validation release's on this machine,
+    which the calibration sessions are read from. Returns whether
     it finished cleanly and what it printed: counts, and a session that failed by its place
     in the list, never an ID."""
-    environ = None
-    if settings is not None:
-        environ = {
-            **os.environ,
-            "CA_DATA_DIR": str(settings.data_dir),
-            "SWE_CHAT_REPO_ID": settings.swe_chat_repo_id,
-            "SWE_CHAT_REVISION": settings.swe_chat_revision,
-        }
+    settings = settings or load_settings().for_validation()
+    environ = {
+        **os.environ,
+        "CA_DATA_DIR": str(settings.data_dir),
+        "SWE_CHAT_REPO_ID": settings.swe_chat_repo_id,
+        "SWE_CHAT_REVISION": settings.swe_chat_revision,
+    }
     with tempfile.TemporaryDirectory() as scratch:
         listed = Path(scratch) / "sessions.txt"
         listed.write_text("\n".join(session_ids), encoding="utf-8")
@@ -196,9 +201,7 @@ def study_sessions(settings: Settings) -> tuple[set[str], set[str]]:
     and the hashes of their content."""
     from comprehension_analysis.swe_chat import fetch_sessions_parquet
 
-    study = replace(
-        settings, swe_chat_repo_id=SWE_CHAT_REPO_ID, swe_chat_revision=SWE_CHAT_REVISION
-    )
+    study = settings.at_release(VALIDATION_REVISION)
     return _study_in(fetch_sessions_parquet(study))
 
 
@@ -214,9 +217,7 @@ def study_sessions_here(settings: Settings) -> tuple[set[str], set[str]] | None:
     the study's release has no rater's work on it to keep apart."""
     from comprehension_analysis.swe_chat import SESSIONS_FILE
 
-    study = replace(
-        settings, swe_chat_repo_id=SWE_CHAT_REPO_ID, swe_chat_revision=SWE_CHAT_REVISION
-    )
+    study = settings.at_release(VALIDATION_REVISION)
     path = study.swe_chat_dir / SESSIONS_FILE
     try:
         return _study_in(path) if path.is_file() else None
