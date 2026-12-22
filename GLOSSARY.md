@@ -44,7 +44,7 @@ Every Claude Code session in the pinned SWE-chat release that has at least one h
 _Avoid_: Dataset, corpus
 
 **Sampling frame**:
-The qualifying Claude Code sessions in the April release that Transluce labeled for overselling and that fit in one judge call; the pilot sample is drawn from it. The full sample is drawn from the October release instead, in a frame still to be set.
+The qualifying Claude Code sessions that both the pilot sample and the full sample are drawn from. The first one, of April sessions that Transluce labeled for overselling and that fit in one judge call, is being replaced by one on the October release.
 _Avoid_: Population, pool
 
 **Full sample**:
