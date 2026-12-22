@@ -69,6 +69,12 @@ list, and redacts and converts it as `collect-sessions` does, into `$CA_DATA_DIR
 session that has changed or whose repo is gone is left out and counted. Downloading a session gives
 nobody a license to it: those marked `may_pass_on: False` are to be kept, not passed on.
 
+**Check the licenses when you download.** The list has each repo's license as it was when we listed it,
+and owners can add or change one. The command looks each license up again and writes it to the `license`
+column of the new `manifest.csv`, but doesn't tell you if it differs from the list. So compare the two,
+read any license that is new or changed in the repo itself, and follow its terms. If it restricts what
+you plan to do, such as sending a session to an LLM, leave those sessions out.
+
 The list holds repo names, checkpoint and session IDs, hashes and licenses, and nothing a session says.
 It does name repos, so it isn't in this repo. The PI keeps it: ask the PI for it.
 
