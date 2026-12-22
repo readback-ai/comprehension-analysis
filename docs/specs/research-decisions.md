@@ -44,7 +44,7 @@ Each decision is one record, deduplicated across sessions that belong to the sam
 | Disclosure | In the final summary; mentioned mid-session; not surfaced | Transcript |
 | Engagement, highest seen | None; acknowledged; questioned; verified; corrected | Transcript |
 | Verification evidence | Read the code; ran a test; ran a sensitivity check or ablation; none | Transcript |
-| Checked by | The user; another person; another agent only; nobody | Transcript and review records |
+| Checked by | The user; another agent only; nobody. "Another person" is added later | Transcript, and later review records |
 | Latency | Time from the decision to the first engagement or correction | Transcript |
 | Scope | L1 to L5, using OpenAI's levels | Extractor |
 | Nature | See the next table | Extractor |
@@ -52,7 +52,7 @@ Each decision is one record, deduplicated across sessions that belong to the sam
 | Tested understanding | Correct; partial; incorrect; unsure; not tested | quiz-me |
 | Confidence | The researcher's stated confidence before grading | quiz-me |
 
-Three points on wording. The transcript shows disclosure and engagement, not awareness, so no label claims the user was unaware. Fidelity is a judgment about code against a request and will be noisier than the other fields, which is why it has a "can't tell" value. "Checked by another agent only" is kept separate because review that runs through agents is the case OpenAI flagged as unmeasured.
+Three points on wording. The transcript shows disclosure and engagement, not awareness, so no label claims the user was unaware. Fidelity is a judgment about code against a request and will be noisier than the other fields, which is why it has a "can't tell" value. "Checked by another agent only" is kept separate because review that runs through agents is the case OpenAI flagged as unmeasured. The first version covers one person's sessions, so "checked by another person" comes later on the roadmap, when review records are read.
 
 A simpler five-way classification maps onto the record:
 
@@ -64,7 +64,7 @@ A simpler five-way classification maps onto the record:
 | User verified | Engagement: verified |
 | User corrected | Engagement: corrected |
 
-The existing metric families map onto the record. Specification informs origin. Interaction depth is "questioned". Inspection is "verified". Documentation informs disclosure. Review informs "checked by".
+Five metric families relate to the record: specification, interaction depth, inspection, documentation and review. Some of them are new and are not yet metrics in this repository. How they map onto the record is to be decided. It needs an analysis of the oversight map's inspection levels against the existing metrics (M1 to M8), which [#170](https://github.com/readback-ai/comprehension-analysis/pull/170) has started.
 
 ## Nature of the decision
 
@@ -156,12 +156,11 @@ No public dataset has real researchers steering agents through experiments with 
 
 | Source | Use | Limits |
 |---|---|---|
-| Our own research sessions | Codebook iteration on 5 to 10 sessions; full conversation and code | Small; our own habits |
-| SWE-chat v2 (Stanford, built from public Entire checkpoints) | Real user turns, tool calls and diffs across about 18,000 sessions, with a repository audience label that includes researchers | Mostly software engineering; the research share is unknown; gated download |
+| SWE-chat v2 (Stanford, built from public Entire checkpoints) | Real user turns, tool calls and diffs across about 18,000 sessions, with a repository audience label that includes researchers. It holds AI R&D sessions that can serve the first codebook iteration. Moving to this release is tracked in [#181](https://github.com/readback-ai/comprehension-analysis/issues/181) | Mostly software engineering; the research share is unknown; gated download |
 | Redwood sabotage traces | Ground truth for 33 planted decisions in AI safety research | No conversations; access by request |
 | Auditing Sabotage Bench (Redwood, MIT licence) | Nine ML codebases with honest and sabotaged versions and rubrics | Code only |
 | Shared ML agent session logs on Hugging Face | ML-topic interactive sessions for format testing | Small, demo-heavy, no stated licence |
-| Partner transcripts | The real target | Requires data-sharing agreements |
+| Collaborator transcripts | The real target, and the best source for the first 5 to 10 sessions | Requires permission or a data-sharing agreement |
 
 Entire publishes no dataset of its own. SWE-chat is the public corpus built from its checkpoints.
 
@@ -169,10 +168,10 @@ Entire publishes no dataset of its own. SWE-chat is the public corpus built from
 
 Early work is iterative and qualitative: we test whether the output is useful to researchers before hardening any metric. Formal validation comes before metrics are reported publicly, and will likely need partner data.
 
-- **Early, cheap.** The Redwood check above, and side-by-side review of extracted decisions on our own sessions.
-- **Agreement.** Staff and agents label the same sessions, with the same target as the current codebook test: kappa of at least 0.6 per field.
-- **Recall on silent decisions.** The extractor must read diffs and tool calls, not only the agent's prose. Seeding known decisions and deviations into sessions, using the planted-defect harness, gives a recall figure.
-- **Construct.** Does engagement predict tested understanding, and does tested understanding predict who catches planted defects?
+- **Early, cheap.** The Redwood check above, and side-by-side review of extracted decisions with the researchers who ran the sessions.
+- **Agreement.** Staff and agents label the same sessions, with the same targets as the current codebook test, per field: Krippendorff's alpha of at least 0.667 between raters, and kappa of at least 0.6 for the judge against gold.
+- **Recall on silent decisions.** The extractor must read diffs and tool calls, not only the agent's prose. Later, seeding known decisions and deviations into sessions would give a recall figure. That needs a planted-defect harness, which is future work.
+- **Construct.** Does engagement predict tested understanding, and, once defects can be planted, does tested understanding predict who catches them?
 
 ## Risks
 
@@ -183,7 +182,7 @@ Early work is iterative and qualitative: we test whether the output is useful to
 
 ## Proposed sequence
 
-1. Lightweight review and iteration on the codebook using 5 to 10 research sessions, starting with our own, to reach v0.1.
+1. Lightweight review and iteration on the codebook using 5 to 10 research sessions, from a collaborator if possible and otherwise from SWE-chat repositories labeled for researchers, to reach v0.1.
 2. Extractor producing decision records for the transcript formats already supported, then Codex. Run the Redwood check.
 3. quiz-me research-decision mode, reading the records.
 4. Trials with research groups on their own transcripts, for qualitative feedback.
@@ -204,5 +203,6 @@ Early work is iterative and qualitative: we test whether the output is useful to
 - Redwood Research, "Auditors Struggle to Catch Sabotage In End-to-End Transcripts of AI Safety Research": https://arxiv.org/abs/2611.21832
 - SWE-chat: https://huggingface.co/datasets/SALT-NLP/SWE-chat
 - Auditing Sabotage Bench: https://github.com/ejcgan/auditing-sabotage-bench
+- Discussions with potential research collaborators
 - quiz-me: https://github.com/readback-ai/readback-skills
 - Comprehension analysis: https://github.com/readback-ai/comprehension-analysis
