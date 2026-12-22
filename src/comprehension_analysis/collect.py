@@ -20,6 +20,13 @@ the others too, marked `may_pass_on: False`: their sessions are for reading on t
 for a public release, a shared collection or anyone else's.
 
 It prints counts only.
+
+    uv run --group collect download-sessions --list FILE
+
+gets just the sessions a list names (`ai-rnd-corpus` writes one), from the repos they are in, to
+the same place and redacted the same way. That is how someone else gets the corpus's sessions:
+we pass on where they are, not the sessions. One whose log is no longer what it was when it was
+listed is left out and counted.
 """
 
 from __future__ import annotations
@@ -52,6 +59,7 @@ from comprehension_analysis.judge_ui.github import (
     Repo,
     Session,
 )
+from comprehension_analysis.judge_ui.own import own_ids
 from comprehension_analysis.redact import RedactionError, Redactor
 from comprehension_analysis.session_fields import session_fields
 from comprehension_analysis.swe_chat import fetch_sessions_parquet
@@ -77,14 +85,17 @@ MANIFEST_COLUMNS = [
     "in_population",
     "failure",
 ]
+NOT_REDACTED = "not redacted, so not kept"
 FULL = "left for another pull"  # how the puller says it stopped at its limits
 
 
-def pull_all(github: GitHub, repo: Repo, scratch: Path) -> tuple[list[Session], list[str]]:
-    """Every session of `repo`, the fullest copy of each, and what was left out. Pulls are
-    kept within the puller's limits: a batch that doesn't fit is pulled a checkpoint at a
-    time."""
-    ids = github.checkpoint_ids(repo, scratch)
+def pull_all(
+    github: GitHub, repo: Repo, scratch: Path, ids: list[str] | None = None
+) -> tuple[list[Session], list[str]]:
+    """Every session of `repo`, or of its checkpoints `ids`, the fullest copy of each, and what
+    was left out. Pulls are kept within the puller's limits: a batch that doesn't fit is pulled
+    a checkpoint at a time."""
+    ids = github.checkpoint_ids(repo, scratch) if ids is None else ids
     batches = [ids[at : at + MOST_CHECKPOINTS] for at in range(0, len(ids), MOST_CHECKPOINTS)]
     best: dict[str, Session] = {}
     notes: list[str] = []
@@ -129,14 +140,9 @@ def collect(
 ) -> pd.DataFrame:
     """Collect `repos` into `out` and return the manifest. `known`: the session IDs SWE-chat
     has, which are left out. Repos are told of by their place in the list."""
-    if _inside_git_work_tree(out.resolve()):
-        raise SystemExit(f"Refusing to write into {out}: it is inside a git working tree.")
     known = {bare(one) for one in known}
     path = out / "manifest.csv"
-    rows = {}
-    if path.exists():  # a repo collected again replaces its sessions; the others stay
-        kept = pd.read_csv(path, keep_default_na=False)
-        rows = {row["session_id"]: row for row in kept.to_dict("records")}
+    rows = _read_manifest(out)  # a repo collected again replaces its sessions; the others stay
     for place, name in enumerate(repos, 1):
         try:
             repo = github.look(name)
@@ -154,11 +160,17 @@ def collect(
         except GitHubError as error:
             say(f"Repo {place}: {error}.")
             continue
-        new = [s for s in sessions if bare(s.session_id) not in known]
+        # A log can carry a session SWE-chat has under another ID, or under none in Entire's
+        # metadata: one that was resumed. Asked of the log as it is, before redaction.
+        new = [
+            s
+            for s in sessions
+            if known.isdisjoint({bare(s.session_id), *own_ids(s.data, most=len(s.data))})
+        ]
         done = Counter()
         for session in new:
             row = _keep(repo, session, out, redactor, encoding)
-            rows[row["session_id"]] = row
+            _record(rows, row)
             done["converted" if row["converted"] else "kept"] += not row["failure"]
             done["failed"] += bool(row["failure"])
             _write_manifest(rows, path)
@@ -167,6 +179,47 @@ def collect(
             f"{done['failed']} failed; {len(sessions) - len(new)} already in SWE-chat, "
             f"{len(notes)} notes from the pull."
         )
+    return _write_manifest(rows, path)
+
+
+def download(
+    listed: pd.DataFrame,
+    out: Path,
+    github: GitHub,
+    redactor: Redactor,
+    *,
+    encoding: object = None,
+    say: Callable[[str], None] = print,
+) -> pd.DataFrame:
+    """Get the sessions of `listed` (repo, checkpoint, place, session_id, raw_sha256) from
+    GitHub into `out`, and return the manifest. A session is taken only if its log still has the
+    hash it was listed with."""
+    path = out / "manifest.csv"
+    rows = _read_manifest(out)
+    for place, (name, wanted) in enumerate(listed.groupby("repo", sort=False), 1):
+        try:
+            repo = github.look(name)
+            if repo.public is not True:
+                raise GitHubError("left out, GitHub didn't say that it is public")
+            ids = list(dict.fromkeys(wanted["checkpoint"].astype(str)))
+            sessions, _ = pull_all(github, repo, out / "scratch", ids)
+        except GitHubError as error:
+            say(f"Repo {place}: {error}.")
+            continue
+        hashes = set(wanted["raw_sha256"])
+        same = [s for s in sessions if hashlib.sha256(s.data).hexdigest() in hashes]
+        failed = 0
+        for session in same:
+            row = _keep(repo, session, out, redactor, encoding)
+            _record(rows, row)
+            failed += bool(row["failure"])
+            _write_manifest(rows, path)
+        said = f"Repo {place}: {len(same) - failed} of {len(wanted)} sessions downloaded"
+        if len(same) < len(wanted):
+            said += f"; {len(wanted) - len(same)} no longer there as it was when listed"
+        if failed:
+            said += f"; {failed} failed"
+        say(f"{said}.")
     return _write_manifest(rows, path)
 
 
@@ -198,6 +251,8 @@ def _keep(repo: Repo, session: Session, out: Path, redactor: Redactor, encoding:
         data, found = redactor.log(session.data)
         row["redactions"] = json.dumps({k: n for k, n in sorted(found.items()) if n})
         log.parent.mkdir(parents=True, exist_ok=True)
+        for stale in (out / "intermediate").glob(f"*/{name}.parquet"):
+            stale.unlink()  # made from the log this one replaces
         log.write_bytes(data)
         row["transcript_format"] = transcript_format(log)
         if row["transcript_format"] != CLAUDE_CODE_FORMAT:
@@ -213,10 +268,30 @@ def _keep(repo: Repo, session: Session, out: Path, redactor: Redactor, encoding:
         )
         row["converted"], row["in_population"] = True, bool(fields["in_population"])
     except RedactionError as error:
-        row["failure"] = f"not redacted, so not kept: {error}"
+        row["failure"] = f"{NOT_REDACTED}: {error}"
     except Exception as error:  # the log is kept, redacted; the row says it didn't convert
         row["failure"] = type(error).__name__
     return row
+
+
+def _record(rows: dict[str, dict], row: dict) -> None:
+    """Put a session's row in the manifest. One that couldn't be redacted wrote no file, so if
+    an earlier copy is here, its row stays with it."""
+    name = row["session_id"]
+    if row["failure"].startswith(NOT_REDACTED) and name in rows:
+        return
+    rows[name] = row
+
+
+def _read_manifest(out: Path) -> dict[str, dict]:
+    """The rows of what is in `out` already, by session."""
+    if _inside_git_work_tree(out.resolve()):
+        raise SystemExit(f"Refusing to write into {out}: it is inside a git working tree.")
+    path = out / "manifest.csv"
+    if not path.exists():
+        return {}
+    kept = pd.read_csv(path, keep_default_na=False)
+    return {row["session_id"]: row for row in kept.to_dict("records")}
 
 
 def _write_manifest(rows: dict[str, dict], path: Path) -> pd.DataFrame:
@@ -226,6 +301,30 @@ def _write_manifest(rows: dict[str, dict], path: Path) -> pd.DataFrame:
     frame.to_csv(partial, index=False)
     partial.replace(path)
     return frame
+
+
+def _redactor() -> Redactor:
+    from comprehension_analysis.redact import presidio_names, trufflehog_secrets
+
+    try:
+        return Redactor(presidio_names(), trufflehog_secrets())
+    except RedactionError as error:
+        raise SystemExit(str(error)) from error
+
+
+def main_download() -> None:
+    parser = argparse.ArgumentParser(description="Download the sessions a list names from GitHub")
+    parser.add_argument("--list", type=Path, required=True, help="a CSV `ai-rnd-corpus` wrote")
+    args = parser.parse_args()
+    out = load_settings().data_dir / FOLDER
+    listed = pd.read_csv(args.list, dtype=str, keep_default_na=False)
+    manifest = download(listed, out, GitHub(), _redactor(), encoding=_tokenizer())
+    here = manifest[manifest["session_id"].isin(listed["session_id"])]
+    kept = int((~here["may_pass_on"].astype(str).eq("True")).sum())
+    print(
+        f"{len(here):,} of the {len(listed):,} listed sessions are in {out}. {kept:,} are from "
+        "repos with no license to pass them on: keep those to yourself."
+    )
 
 
 def main() -> None:
@@ -238,22 +337,16 @@ def main() -> None:
         " have none: their sessions are marked, and stay on this machine",
     )
     args = parser.parse_args()
-    from comprehension_analysis.redact import presidio_names, trufflehog_secrets
-
     settings = load_settings()
     october = settings.at_release(SWE_CHAT_REVISION)
     known = pd.read_parquet(fetch_sessions_parquet(october), columns=["session_id"])["session_id"]
     repos = [line.split("\t")[0].strip() for line in args.repos.read_text().splitlines()]
     out = settings.data_dir / FOLDER
-    try:
-        redactor = Redactor(presidio_names(), trufflehog_secrets())
-    except RedactionError as error:
-        raise SystemExit(str(error)) from error
     manifest = collect(
         [repo for repo in repos if repo],
         out,
         GitHub(),
-        redactor,
+        _redactor(),
         known=set(known),
         any_license=args.any_license,
         encoding=_tokenizer(),

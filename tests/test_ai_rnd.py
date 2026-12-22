@@ -13,6 +13,7 @@ from comprehension_analysis.ai_rnd import (
     ONE_R,
     SUPPORT,
     SWE_CHAT,
+    download_list,
     join,
     report,
     select,
@@ -155,3 +156,69 @@ def test_the_report_counts_and_names_nobody():
     assert "2 Claude Code sessions aren't converted" in text
     for name in ("session-", "secret-project", "other-project", "hash"):
         assert name not in text
+
+
+def test_a_labellers_yes_to_a_project_covers_all_of_it():
+    labels = _labels(
+        ("read", "p", "mixed", "I", None),
+        ("other", "p", "mixed", "E", None),
+        ("elsewhere", "q", "mixed", "E", None),
+    )
+    labels.loc[labels["session_id"] == "read", "in_project"] = "yes"
+    assert _why(labels) == {"read": SUPPORT, "other": IN_PROJECT}
+
+
+def _manifest(*rows) -> pd.DataFrame:
+    """Rows of (session, whether its license lets it be passed on, failure)."""
+    return pd.DataFrame(
+        [
+            {
+                "session_id": session,
+                "repo": "a-dev/tool",
+                "checkpoint": "abcdefabcdef",
+                "place": "0",
+                "raw_sha256": "0" * 64,
+                "license": "MIT" if free else "",
+                "may_pass_on": free,
+                "failure": failure,
+            }
+            for session, free, failure in rows
+        ]
+    )
+
+
+def test_a_corpus_with_only_github_sessions_converted_is_reported():
+    labels = _labels(("a", "p", "mixed", "R", None)).assign(source=GITHUB)
+    fields = pd.DataFrame(
+        [
+            {
+                "session_id": "a",
+                "in_population": True,
+                "human_turns": 2,
+                "agent_actions": 3,
+                "rendered_tokens": 10,
+                "started_at": "2026-10-01T00:00:00Z",
+                "models": "m",
+            }
+        ]
+    )
+    corpus = join(select(labels), {GITHUB: fields}, _manifest(("a", True, "")))
+    text = report(corpus, pd.Series({"another": 1}))
+    assert "2 human turns" in text and "user clusters" not in text
+
+
+def test_the_download_list_points_to_every_outside_session_and_holds_no_content():
+    labels = pd.concat(
+        [
+            _labels(("free", "p", "mixed", "R", None), ("not", "p", "mixed", "R", None)).assign(
+                source=GITHUB
+            ),
+            _labels(("swe", "q", "mixed", "R", None)),
+        ],
+        ignore_index=True,
+    )
+    listed = download_list(select(labels), _manifest(("free", True, ""), ("not", False, "")))
+    assert listed["session_id"].tolist() == ["free", "not"]
+    assert listed.columns.tolist() == [
+        "repo", "checkpoint", "place", "session_id", "raw_sha256", "agent", "license", "tier",
+    ]  # fmt: skip

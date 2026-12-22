@@ -202,3 +202,15 @@ def test_a_find_that_isnt_a_name_is_left():
         "Qwen",
     ]
     assert [one for one in kept + left if redact._name_like(one)] == kept
+
+
+def test_a_later_find_with_escaped_characters_is_not_taken_for_gone():
+    first, second = "first-secret", "second\nsecret\\here"
+
+    def scan(data):  # gives secrets as the strings they are, not as JSON writes them
+        return [(first, "One")] if first.encode() in data else [(second, "Two")]
+
+    data = line({"type": "tool_result", "output": f"{first} and {second}"})
+    with_marker_left = Redactor(names, scan)
+    out, found = with_marker_left.log(data)
+    assert second not in read(out)[0]["output"] and found["secret"] == 2

@@ -16,11 +16,12 @@ in a project that isn't; N, neither; U, can't tell.
 - **Adjacent**: the rest of what is close to AI research, so that a thin corpus is less thin.
   In order: a labeller said R; a labeller said I; or it is any other session with a human
   prompt in an AI research project. A project is one if it was labelled so from its
-  description, if a labeller said so of the session, or if at least a quarter of its labelled
-  sessions are core.
+  description, if a labeller said so when reading any of its sessions, or if at least a
+  quarter of its labelled sessions are core.
 
-It writes `corpus.csv` (session IDs: it stays outside git) and `corpus.md` (counts only) beside
-the labels.
+It writes `corpus.csv` (session IDs: it stays outside git), `corpus.md` (counts only) and
+`download_list.csv` (where the other repos' sessions are, for `download-sessions`) beside the
+labels.
 """
 
 from __future__ import annotations
@@ -42,6 +43,9 @@ SWE_CHAT, GITHUB = "swe-chat", "github"  # where a session is from
 CORE, ADJACENT = "core", "adjacent"
 RESEARCH_SHARE = 0.25  # of a project's labelled sessions, for it to be a research project
 
+LIST_COLUMNS = ["repo", "checkpoint", "place", "session_id", "raw_sha256", "agent", "license"]
+LIST_COLUMNS += ["tier"]
+
 ALL_R = "every labeller said research"
 ONE_R = "one of two labellers said research"
 SUPPORT = "support work in a research project"
@@ -54,11 +58,13 @@ def select(labels: pd.DataFrame) -> pd.DataFrame:
     first, second = labels["label_1"], labels["label_2"]
     either = lambda label: (first == label) | (second == label)  # noqa: E731
     core = (first == "R") & (second.isna() | (second == "R"))
-    share = core.groupby([labels["source"], labels["project"]]).transform("mean")
+    projects = [labels["source"], labels["project"]]
+    share = core.groupby(projects).transform("mean")
+    said_so = (labels["in_project"] == "yes").groupby(projects).transform("any")
     project = (
         (labels["project_label"] == "research")
         & (labels["source"] == SWE_CHAT)  # the outside repos' own labels were a first guess
-        | (labels["in_project"] == "yes")
+        | said_so
         | (share >= RESEARCH_SHARE)
     )
     why = pd.Series(None, index=labels.index, dtype="object")
@@ -103,6 +109,14 @@ def join(
     return out
 
 
+def download_list(corpus: pd.DataFrame, manifest: pd.DataFrame) -> pd.DataFrame:
+    """Where each of the corpus's sessions from other repos is on GitHub, for `download-sessions`:
+    pointers and hashes, and nothing of what a session says."""
+    held = manifest[manifest["failure"].fillna("") == ""].drop(columns="agent", errors="ignore")
+    outside = corpus[corpus["source"] == GITHUB]
+    return outside.merge(held, on="session_id", validate="1:1")[LIST_COLUMNS]
+
+
 def report(corpus: pd.DataFrame, clusters: pd.Series | None = None) -> str:
     """What the corpus holds, as Markdown. Counts only: no session, project or user."""
     usable = corpus[corpus["in_population"]]
@@ -141,10 +155,11 @@ def report(corpus: pd.DataFrame, clusters: pd.Series | None = None) -> str:
         if clusters is not None:
             held = usable.loc[usable["source"] == SWE_CHAT, "session_id"].map(clusters)
             counts = held.value_counts()
-            out.append(
-                f"- The SWE-chat ones are from {len(counts):,} user clusters; the largest holds "
-                f"{counts.iloc[0] / len(held):.0%} of them."
-            )
+            if len(counts):  # none where only the other repos' sessions are converted
+                out.append(
+                    f"- The SWE-chat ones are from {len(counts):,} user clusters; the largest "
+                    f"holds {counts.iloc[0] / len(held):.0%} of them."
+                )
     absent = int(((corpus["source"] == GITHUB) & ~corpus["collected"]).sum())
     if absent:
         out += ["", f"{absent:,} sessions of other GitHub repos aren't collected on this machine."]
@@ -199,6 +214,8 @@ def main() -> None:
         if manifest_path.exists()
         else pd.DataFrame(columns=["session_id", "may_pass_on", "failure"])
     )
+    if len(manifest):
+        download_list(corpus, manifest).to_csv(folder / "download_list.csv", index=False)
     corpus = join(corpus, fields, manifest)
     release = pd.read_parquet(
         fetch_sessions_parquet(settings), columns=["session_id", "user_id", "owner_id"]

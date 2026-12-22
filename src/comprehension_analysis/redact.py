@@ -92,7 +92,9 @@ class Redactor:
         secrets = self._secrets_in(data)
         for _ in range(MOST_SCANS):
             data = self._redacted(data, secrets, found)
-            text = data.decode("utf-8")
+            # A find counts as left if the log has it as JSON writes it or as a string it holds:
+            # the scanner gives either, and a line end or a backslash differs between them.
+            text = "\n".join([data.decode("utf-8"), *_strings(data)])
             secrets = [one for one in self._secrets_in(data) if one[0] in text]
             if not secrets:
                 return data, found
@@ -220,6 +222,23 @@ def _forms(raw: str) -> set[str]:
         return {raw, json.loads(f'"{raw}"')}
     except ValueError:
         return {raw}
+
+
+def _strings(data: bytes) -> Iterable[str]:
+    """Every string of a log this module wrote, keys too, as what it stands for."""
+    try:
+        left = [json.loads(data)]
+    except ValueError:
+        left = [json.loads(line) for line in data.decode("utf-8").split("\n") if line]
+    while left:
+        value = left.pop()
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            yield from value
+            left += value.values()
+        elif isinstance(value, list):
+            left += value
 
 
 def _dump(value: Any) -> bytes:

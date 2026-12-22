@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from test_judge_own import _hub, _log, entire_repo, made_up_repos
 
-from comprehension_analysis.collect import collect, pull_all, session_name
+from comprehension_analysis.collect import collect, download, pull_all, session_name
 from comprehension_analysis.judge_ui.github import Session
 from comprehension_analysis.redact import RedactionError, Redactor
 
@@ -136,3 +138,93 @@ def test_a_repo_with_no_checkpoints_has_none(tmp_path):
     entire_repo(tmp_path, "a-dev/empty", {}, {})
     hub = _hub(tmp_path / "served")
     assert hub.checkpoint_ids(hub.look("a-dev/empty"), tmp_path / "s") == []
+
+
+def test_a_log_that_carries_a_swe_chat_session_under_another_id_is_left(served, tmp_path):
+    log = _log("moved-one")
+    carried = next(r["sessionId"] for r in map(json.loads, log.splitlines()) if "sessionId" in r)
+    hub = _hub(served)
+    pulled = hub.pull
+
+    def renamed(*args, **more):
+        done = pulled(*args, **more)
+        done.sessions = [
+            replace(one, session_id=f"renamed-{n}") for n, one in enumerate(done.sessions)
+        ]
+        return done
+
+    hub.pull = renamed
+    manifest = collect(
+        ["a-dev/moved"], tmp_path / "out", hub, _redactor(), known={carried}, say=lambda _: None
+    )
+    assert len(manifest) == 1
+
+
+def _files(out: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(out)): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+
+
+def test_a_session_that_fails_when_collected_again_mixes_no_versions(served, tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    _collect(["a-dev/moved"], out, served)
+    before = _files(out)
+
+    class Cant(Redactor):
+        def log(self, data):
+            raise RedactionError("the scanner stopped")
+
+    # Not redacted: nothing new was written, so what was here stays, manifest row and all.
+    manifest, said = _collect(["a-dev/moved"], out, served, Cant(None, None))
+    assert _files(out) == before and not manifest["failure"].any()
+    assert "2 failed" in said[0]
+
+    # Not converted: the log is the new one, so the old conversion goes.
+    from comprehension_analysis import collect as module
+
+    def broken(*_):
+        raise ValueError
+
+    monkeypatch.setattr(module, "convert_transcript", broken)
+    manifest, _ = _collect(["a-dev/moved"], out, served)
+    assert not manifest["converted"].any()
+    assert not list((out / "intermediate").rglob("*.parquet"))
+
+
+def _listed(manifest, **changes):
+    columns = ["repo", "checkpoint", "place", "raw_sha256"]
+    return manifest.reset_index()[["session_id", *columns]].assign(**changes)
+
+
+def test_a_list_downloads_just_its_sessions_from_where_they_are(served, tmp_path):
+    repos = ["a-dev/exporter", "a-dev/unlicensed"]
+    ours, _ = _collect(repos, tmp_path / "ours", served, any_license=True)
+    wanted = _listed(ours).groupby("repo").head(1)
+    said = []
+    theirs = download(wanted, tmp_path / "theirs", _hub(served), _redactor(), say=said.append)
+
+    assert set(theirs["session_id"]) == set(wanted["session_id"]) and len(theirs) == 2
+    # Someone who downloads a session is told on what terms they have it.
+    assert theirs.set_index("repo")["may_pass_on"].to_dict() == {
+        "a-dev/exporter": True,
+        "a-dev/unlicensed": False,
+    }
+    for name in wanted["session_id"]:
+        mine, other = (tmp_path / who / "logs" / f"{name}.jsonl" for who in ("ours", "theirs"))
+        assert mine.read_bytes() == other.read_bytes()
+    assert said == ["Repo 1: 1 of 1 sessions downloaded.", "Repo 2: 1 of 1 sessions downloaded."]
+
+
+def test_a_listed_session_that_changed_or_whose_repo_is_gone_is_told_of(served, tmp_path):
+    ours, _ = _collect(["a-dev/moved"], tmp_path / "ours", served)
+    listed = _listed(ours)
+    listed.loc[0, "raw_sha256"] = "0" * 64
+    gone = _listed(ours, repo="a-dev/gone")
+    said = []
+    theirs = download(
+        pd.concat([listed, gone]), tmp_path / "theirs", _hub(served), _redactor(), say=said.append
+    )
+    assert theirs["session_id"].tolist() == [listed.loc[1, "session_id"]]
+    assert said[0] == (
+        "Repo 1: 1 of 2 sessions downloaded; 1 no longer there as it was when listed."
+    )
+    assert said[1].startswith("Repo 2: no public repo of that name")

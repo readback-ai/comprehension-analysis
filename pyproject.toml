@@ -29,6 +29,7 @@ run-judge = "comprehension_analysis.judge_runner:main"
 judge-ui = "comprehension_analysis.judge_ui.app:main"
 write-judge-prompts = "comprehension_analysis.judge_prompts:main"
 collect-sessions = "comprehension_analysis.collect:main"
+download-sessions = "comprehension_analysis.collect:main_download"
 ai-rnd-corpus = "comprehension_analysis.ai_rnd:main"
 
 [dependency-groups]

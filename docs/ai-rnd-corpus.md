@@ -26,7 +26,7 @@ From the labels, `src/comprehension_analysis/ai_rnd.py` makes two tiers:
   in an AI research project.
 
 A project is a research project if its description was labelled so (SWE-chat only), if a labeller
-said so when reading the session, or if at least a quarter of its labelled sessions are core.
+said so when reading any of its sessions, or if at least a quarter of its labelled sessions are core.
 
 AI engineering outside research projects is left out, even where it builds evaluations.
 
@@ -49,7 +49,27 @@ It needs `$CA_DATA_DIR/ai-rnd/labels.csv`, which isn't in the repo because it na
 columns are `source`, `session_id`, `project`, `project_label`, `agent`, `prompts`, `label_1`,
 `topic_1`, `label_2`, `topic_2` and `in_project`.
 
-Step 3 writes `corpus.csv`, a row a session, and `corpus.md`, counts only.
+Step 3 writes `corpus.csv`, a row a session, `corpus.md`, counts only, and `download_list.csv`, where
+each session from the other repos is on GitHub.
+
+## Getting the other repos' sessions
+
+We don't release sessions from repos whose license doesn't let us, and that is most of them (PI
+decision, Dec 22). Instead, anyone with the download list can get the sessions from where their authors
+put them:
+
+```bash
+brew install trufflehog
+uv run --group collect download-sessions --list download_list.csv
+```
+
+It fetches each listed session from its public GitHub repo, checks its log against the hash in the
+list, and redacts and converts it as `collect-sessions` does, into `$CA_DATA_DIR/collected/`. A
+session that has changed or whose repo is gone is left out and counted. Downloading a session gives
+nobody a license to it: those marked `may_pass_on: False` are to be kept, not passed on.
+
+The list holds repo names, checkpoint and session IDs, hashes and licenses, and nothing a session says.
+It does name repos, so it isn't in this repo; ask the PI for it.
 
 ## Sessions from other repos
 
@@ -83,6 +103,8 @@ redacted log as still about a person.
 - **Labels:** made by Claude agents from excerpts. No person has checked them.
 - **Concentration:** a few projects hold most of the sessions, so results describe a few people's
   habits. Report by project or user cluster as well as in total.
+- **Other agents:** the converter reads Claude Code's logs only, so sessions of other agents are in the
+  corpus but not yet in any measurement. Support for them is planned.
 - **Coverage:** the search for other repos found only part of the public ones that use Entire.
 - **Ethics review:** nobody in these sessions agreed to be studied, and whether the outside sessions
   need review is still open (#31).
