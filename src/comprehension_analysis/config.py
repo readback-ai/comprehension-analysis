@@ -117,12 +117,15 @@ def load_settings(
                 return value
         return None
 
+    repo_id = get("SWE_CHAT_REPO_ID") or SWE_CHAT_REPO_ID
+    # The project's mirror holds the April release, so that is what it is read at.
+    pinned = SWE_CHAT_REVISION if repo_id == SWE_CHAT_REPO_ID else VALIDATION_REVISION
     return Settings(
         hf_token=get("HF_TOKEN"),
         docent_api_key=get("DOCENT_API_KEY"),
         data_dir=_resolve_data_dir(get("CA_DATA_DIR"), environ, env_file),
-        swe_chat_repo_id=get("SWE_CHAT_REPO_ID") or SWE_CHAT_REPO_ID,
-        swe_chat_revision=get("SWE_CHAT_REVISION") or SWE_CHAT_REVISION,
+        swe_chat_repo_id=repo_id,
+        swe_chat_revision=get("SWE_CHAT_REVISION") or pinned,
         env_file=env_file,
     )
 

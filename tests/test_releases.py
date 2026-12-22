@@ -109,3 +109,14 @@ def test_a_judge_isnt_compared_with_the_raters_on_another_text(asked, monkeypatc
     with pytest.raises(SystemExit):
         judge_runner.main()
     assert "on the april release" in capsys.readouterr().err
+
+
+def test_a_mirror_with_no_revision_named_is_read_at_the_release_it_holds(tmp_path):
+    # As .env.example has it: the mirror's name, and the revision left blank.
+    mirror = _settings(tmp_path, SWE_CHAT_REPO_ID="a/mirror", SWE_CHAT_REVISION="")
+    assert mirror.swe_chat_revision == VALIDATION_REVISION
+    assert mirror.for_validation() == mirror
+
+    named = _settings(tmp_path, SWE_CHAT_REPO_ID="a/mirror", SWE_CHAT_REVISION="b" * 40)
+    assert named.swe_chat_revision == "b" * 40
+    assert _settings(tmp_path).swe_chat_revision == SWE_CHAT_REVISION

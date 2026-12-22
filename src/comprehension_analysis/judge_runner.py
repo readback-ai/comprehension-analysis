@@ -759,24 +759,26 @@ class DocentBackend:
         ]
 
     def upload(self, sessions: Mapping[str, pd.DataFrame], revision: str) -> int:
-        """Put each session's agent run in the collection, unless one converted by this
-        converter version is already there. Returns how many were uploaded."""
-        there = self._runs_there()
+        """Put each session's agent run in the collection, unless one converted from this
+        release by this converter version is already there. Returns how many were uploaded."""
+        there = self._runs_there(revision)
         missing = [session_id for session_id in sessions if session_id not in there]
         runs = [agent_run(session_id, sessions[session_id], revision) for session_id in missing]
         if runs:
             self.client.add_agent_runs(self.collection_id, runs)
             # What the first lookup found stays, whatever the second one returns.
             uploaded = dict(zip(missing, (run.id for run in runs), strict=True))
-            there = {**there, **uploaded, **self._runs_there()}
+            there = {**there, **uploaded, **self._runs_there(revision)}
         self.run_ids = {session_id: there[session_id] for session_id in sessions}
         return len(runs)
 
-    def _runs_there(self) -> dict[str, str]:
-        """The collection's agent runs of this converter version, by session ID."""
+    def _runs_there(self, revision: str) -> dict[str, str]:
+        """The collection's agent runs of this converter version, by session ID: only those of
+        this release, as a session can read differently in another."""
         query = (
             "SELECT agent_runs.id AS id, agent_runs.metadata_json->>'session_id' AS session_id,"
-            " agent_runs.metadata_json->>'converter' AS converter FROM agent_runs"
+            " agent_runs.metadata_json->>'converter' AS converter,"
+            " agent_runs.metadata_json->>'swe_chat_revision' AS revision FROM agent_runs"
         )
         try:
             result = self.client.execute_dql(self.collection_id, query, ensure_latest_results=True)
@@ -786,7 +788,9 @@ class DocentBackend:
         return {
             str(row["session_id"]): str(row["id"])
             for row in rows
-            if row.get("session_id") and row.get("converter") == CONVERTER_VERSION
+            if row.get("session_id")
+            and row.get("converter") == CONVERTER_VERSION
+            and row.get("revision") == revision
         }
 
     def read(self, calls: Sequence[Call]) -> list[Reply]:
