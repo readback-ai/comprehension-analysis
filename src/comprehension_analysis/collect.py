@@ -16,8 +16,8 @@ Everything goes under `$CA_DATA_DIR/collected/`, outside git:
   hash of the log before redaction, the repo's license, and what was redacted.
 
 Only repos whose license lets their content be passed on are collected. `--any-license` takes
-the others too, marked `may_pass_on: False`: their sessions are for reading on this machine, not
-for a public release, a shared collection or anyone else's.
+the others too, marked `may_pass_on: False`: their sessions are for our own analysis, not for a
+public release, a shared collection or anyone else's (docs/ai-rnd-corpus.md).
 
 It prints counts only.
 

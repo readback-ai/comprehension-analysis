@@ -69,7 +69,7 @@ session that has changed or whose repo is gone is left out and counted. Download
 nobody a license to it: those marked `may_pass_on: False` are to be kept, not passed on.
 
 The list holds repo names, checkpoint and session IDs, hashes and licenses, and nothing a session says.
-It does name repos, so it isn't in this repo; ask the PI for it.
+It does name repos, so it isn't in this repo. The PI keeps it: ask the PI for it.
 
 ## Sessions from other repos
 
@@ -78,8 +78,12 @@ It does name repos, so it isn't in this repo; ask the PI for it.
 - **Pinned:** `collected/manifest.csv` has each session's repo, checkpoint, ref, commit and the hash
   of its log before redaction.
 - **Licensed:** by default only repos whose license lets their content be passed on are collected.
-  `--any-license` takes the others and marks them `may_pass_on: False`. Those stay on the machine
-  that collected them: not in a release, a shared Docent collection or anyone else's copy.
+  `--any-license` takes the others and marks them `may_pass_on: False`. Those aren't passed on: not in
+  a release, a shared Docent collection or anyone else's copy.
+- **Read by an LLM:** a session from a public repo may be sent to an LLM to be labeled or judged, with
+  or without a license, unless the repo's license restricts that (PI decision, Dec 22). None of the
+  corpus's does: its sessions are from repos with no license or a BSD one. `may_pass_on: False` also
+  covers licenses the collector doesn't know, so read those before sending a session.
 - **Redacted before anything is written:** see below.
 - **Converted** only if the log is Claude Code's. Other agents' logs are kept and not converted.
 
