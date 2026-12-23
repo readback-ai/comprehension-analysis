@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One session's research decisions (trial)</title>
+<style>
+:root{--bg:#fff;--soft:#f5f5f3;--line:#e2e2e0;--ink:#1a1a1a;--mute:#666;--choice:#257de0;--gap:#d9571a;--gapbg:#fdf1ea;--choicebg:#eaf3fd}
+@media(prefers-color-scheme:dark){:root{--bg:#191919;--soft:#242424;--line:#383838;--ink:#eee;--mute:#a3a3a3;--choice:#5aa2f0;--gap:#f08a55;--gapbg:#36241b;--choicebg:#1b2a3b}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:1040px;margin:auto;padding:28px 20px 90px}h1{font-size:23px;line-height:1.3;margin:0 0 6px}h2{font-size:18px;margin:38px 0 4px}h3{font-size:15px;margin:22px 0 2px}
+p{margin:0 0 10px;max-width:760px}.mute{color:var(--mute);font-size:13.5px}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:18px 0 4px}.facts div{background:var(--soft);border-radius:8px;padding:12px 14px;font-size:13.5px;color:var(--mute)}.facts b{display:block;font-size:24px;font-weight:600;color:var(--ink);line-height:1.25}
+svg{width:100%;height:auto;display:block;font:12px system-ui,sans-serif}svg text{fill:var(--mute)}.mark{cursor:pointer}.mark:focus{outline:none}.mark:focus path{stroke:var(--ink)}
+.dim{opacity:.16}#pick{min-height:66px;border-left:3px solid var(--line);padding:4px 0 4px 14px;margin:6px 0 0}
+details{border-top:1px solid var(--line)}summary{display:grid;grid-template-columns:32px minmax(0,1fr) 170px;gap:12px;padding:10px 4px;cursor:pointer;list-style:none;align-items:start}summary::-webkit-details-marker{display:none}summary:hover{background:var(--soft)}
+.n{font-weight:600;text-align:center;border-radius:6px;height:26px;line-height:26px;background:var(--choicebg);color:var(--choice)}.g .n{background:var(--gapbg);color:var(--gap)}
+.state{font-size:13px;color:var(--mute);text-align:right}.state.bad{color:var(--gap);font-weight:600}
+.under{margin:0 4px 10px 48px;padding:0;list-style:none;font-size:14px}.under li{padding:3px 0 3px 20px;position:relative}.under li:before{content:"";position:absolute;left:3px;top:11px;width:8px;height:8px;background:var(--gap);transform:rotate(45deg)}
+.more{padding:0 4px 14px 48px;font-size:14px}.more pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);padding:8px 10px;border-radius:6px;margin:4px 0 8px;font-size:12.5px}
+@media(max-width:640px){summary{grid-template-columns:32px 1fr}.state{grid-column:2;text-align:left}}
+</style>
+<main>
+<h1 id="q"></h1>
+<p class="mute">One session, read by a model; no person has checked the labels. For this machine only, because it paraphrases and quotes the session. Source: SWE-chat (SALT-NLP, ODC-By).</p>
+<div class="facts" id="facts"></div>
+<h2>When the choices and gaps arose</h2>
+<p class="mute">Higher in each lane means more consequential (1 to 7). Marks that would overlap are moved a little to the left. Select one to see what it is and what it is linked to.</p>
+<div id="chart"></div>
+<div id="pick" aria-live="polite" class="mute"></div>
+<h2>Choices: who settled them, and were they built that way?</h2>
+<p class="mute">Under each choice are the gaps that undermine it.</p>
+<div id="choices"></div>
+<h2>Gaps, most consequential first</h2>
+<p class="mute">Something missing or done wrong that nobody settled on.</p>
+<div id="gaps"></div>
+</main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const D=JSON.parse(document.getElementById('data').textContent),$=id=>document.getElementById(id);
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const plain=t=>String(t||'').replace(/\s*\[T\d+B\d+(?::<RANGE>[\s\S]*?<\/RANGE>)?\]/g,'');
+const STAND=[['set_by_person','Set by the person','They asked for it, or picked it when asked.'],['checked_by_person','Questioned, corrected or checked','They questioned, verified or corrected it afterwards.'],['plan_only','Approved only through a plan','It was in a plan or spec they approved as a whole. Nothing shows them addressing it, or checking that the work follows it.'],['told_no_response','Reported, no response','The agent chose it and said so.'],['never_told','Not reported','The agent chose it, and nothing shows it saying so.']];
+const BUILT={as_chosen:'Built as chosen',differs:'Built differently',not_done:'Not done',not_due:'Not due yet',cannot_tell:"Can't tell"};
+const NOTICED={nobody:'no recognition found in transcript',agent:'recognized by the agent',person:'recognized by the person'},OUT={left_open:'unresolved at session end',fixed:'fixed',cannot_tell:"outcome unclear"};
+const all=[...D.choices.map(d=>({...d,c:true})),...D.gaps.map(d=>({...d,c:false}))],by=Object.fromEntries(all.map(d=>[d.number,d]));
+const links=d=>new Set([d.number,...(d.c?d.gaps:d.undermines||[])]),sort=l=>[...l].sort((a,b)=>b.consequence-a.consequence||a.number-b.number);
+$('q').textContent=D.question;
+const approved=D.turns.find(t=>/plan_approval/.test(t.kind)),after=approved?D.gaps.filter(g=>g.minute>=approved.minute):[],due=D.choices.filter(c=>c.built!=='not_due');
+[[D.choices.filter(c=>c.standing==='set_by_person').length+' of '+D.choices.length,'choices were set by the person'],
+ [D.choices.filter(c=>c.standing==='plan_only').length+' of '+D.choices.length,'choices were approved only through a plan'],
+ approved?[after.length+' of '+D.gaps.length,`gaps arose after the plan was approved, ${Math.round(D.end-approved.minute)} minutes before the end`]:null,
+ [D.gaps.filter(g=>g.outcome==='left_open').length+' of '+D.gaps.length,'gaps were unresolved at session end']
+].filter(Boolean).forEach(([n,t])=>{const e=el('div');e.append(el('b','',n),t);$('facts').append(e)});
+const NS='http://www.w3.org/2000/svg',sv=(t,a,x)=>{const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);if(x!=null)e.textContent=x;return e};
+const W=1000,L=78,R=16,X=m=>L+(W-L-R)*m/D.end,T={turn:26,choice:[56,176],gap:[204,324]};
+const Y=d=>{const[a,b]=T[d.c?'choice':'gap'];return b-12-(b-a-24)*(d.consequence-1)/6};
+const svg=sv('svg',{viewBox:`0 0 ${W} 362`,role:'group','aria-label':'Choices and gaps by minute of the session'});
+if(approved)svg.append(sv('rect',{x:X(approved.minute),y:12,width:X(D.end)-X(approved.minute),height:312,fill:'var(--soft)'}),sv('text',{x:X(approved.minute)+6,y:52},'plan approved, code written'));
+[['Person',T.turn+4],['Choices',120],['Gaps',268]].forEach(([t,y])=>svg.append(sv('text',{x:0,y,style:'fill:var(--ink);font-weight:600'},t)));
+['choice','gap'].forEach(k=>{const[a,b]=T[k];svg.append(sv('line',{x1:L,x2:W-R,y1:b,y2:b,stroke:'var(--line)'}),sv('text',{x:L-8,y:a+16,'text-anchor':'end'},'7'),sv('text',{x:L-8,y:b-8,'text-anchor':'end'},'1'))});
+svg.append(sv('line',{x1:L,x2:W-R,y1:T.turn,y2:T.turn,stroke:'var(--line)'}));
+D.turns.forEach(t=>{const g=sv('rect',{x:X(t.minute)-2,y:T.turn-9,width:4,height:18,rx:1,fill:'var(--ink)'});g.append(sv('title',{},`${t.kind.replaceAll('_',' ')}, minute ${Math.round(t.minute)}`));svg.append(g)});
+for(let m=0;m<=D.end;m+=10)svg.append(sv('text',{x:X(m),y:346,'text-anchor':m?'middle':'start'},m?m+' min':'0'));
+const lines=sv('g',{});svg.append(lines);
+const spots={},pos={};
+sort(all).forEach(d=>{const y=Y(d);let x=X(d.minute);const row=spots[(d.c?'c':'g')+d.consequence]??=[];while(row.some(q=>Math.abs(q-x)<17))x-=17;row.push(x);pos[d.number]=[x,y]});
+const marks={};let chosen=null;
+all.forEach(d=>{const[x,y]=pos[d.number],g=sv('g',{class:'mark',tabindex:0,role:'button','aria-label':`${d.c?'Choice':'Gap'}, consequence ${d.consequence}: ${plain(d.description)}`});
+ g.append(sv('path',{d:d.c?`M${x-7} ${y}a7 7 0 1 0 14 0a7 7 0 1 0 -14 0`:`M${x} ${y-8.5}l8.5 8.5l-8.5 8.5l-8.5 -8.5z`,fill:d.c?'var(--choice)':'var(--gap)',stroke:'var(--bg)','stroke-width':2}));
+ g.onclick=()=>show(chosen===d?null:d);g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();g.onclick()}};marks[d.number]=g;svg.append(g)});
+$('chart').append(svg);
+function show(d){chosen=d;lines.replaceChildren();const p=$('pick');p.replaceChildren();const on=d&&links(d);
+ all.forEach(e=>marks[e.number].classList.toggle('dim',!!d&&!on.has(e.number)));
+ if(!d){p.textContent='Nothing selected.';p.style.borderColor='';return}
+ const[a,b]=pos[d.number];on.forEach(n=>{if(n!==d.number)lines.append(sv('line',{x1:a,y1:b,x2:pos[n][0],y2:pos[n][1],stroke:'var(--mute)','stroke-width':1.5}))});
+ p.style.borderColor=d.c?'var(--choice)':'var(--gap)';p.append(el('div','',''));p.firstChild.style.color='var(--ink)';p.firstChild.textContent=plain(d.description);
+ p.append(d.c?`Choice, consequence ${d.consequence}. ${STAND.find(s=>s[0]===d.standing)[1]}. ${BUILT[d.built]||''}. ${d.gaps.length?`Undermined by ${d.gaps.length} gap${d.gaps.length>1?'s':''}.`:'No gap undermines it.'}`:`Gap, consequence ${d.consequence}. ${plain(d.effect)}`)}
+function more(d){const o=el('div','more');o.append(el('div','mute',`At ${d.made_at}, minute ${Math.round(d.minute)}${d.quote_ok?'':' (quote not found there)'}`),el('pre','',d.quote),el('div','','Main alternative: '+plain(d.alternative)));
+ if(d.c&&d.built_at)o.append(el('div','mute','Seen in the work at '+d.built_at));return o}
+STAND.forEach(([k,t,why])=>{const l=sort(D.choices.filter(c=>c.standing===k));if(!l.length)return;$('choices').append(el('h3','',`${t} (${l.length})`),el('p','mute',why));
+ l.forEach(d=>{const x=el('details'),s=el('summary');x.id='d'+d.number;s.append(el('span','n',d.consequence),el('span','',plain(d.description)),el('span','state'+(['differs','not_done'].includes(d.built)?' bad':''),BUILT[d.built]||''));x.append(s,more({...d,c:true}));$('choices').append(x);
+  if(d.gaps.length){const u=el('ul','under');sort(d.gaps.map(n=>by[n])).forEach(g=>u.append(el('li','',plain(g.effect))));$('choices').append(u)}})});
+sort(D.gaps).forEach(d=>{const x=el('details','g'),s=el('summary'),m=el('span');x.id='d'+d.number;m.append(el('div','',plain(d.description)),el('div','mute',plain(d.effect)));s.append(el('span','n',d.consequence),m,el('span','state',`${NOTICED[d.noticed_by]||''}, ${OUT[d.outcome]||''}`));
+ const o=more({...d,c:false});if((d.undermines||[]).length)o.append(el('div','','Undermines: '+d.undermines.map(n=>plain(by[n].description)).join(' ')));x.append(s,o);$('gaps').append(x)});
+const asked=/^#d\d+$/.test(location.hash)&&$(location.hash.slice(1));
+show(asked?by[+location.hash.slice(2)]:D.gaps.length?by[sort(D.gaps)[0].number]:null);
+if(asked){asked.open=true;asked.scrollIntoView({block:'center'})}
+</script>
+</html>

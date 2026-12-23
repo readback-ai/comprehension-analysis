@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Research review: one project (trial)</title>
+<style>
+:root{--bg:#fff;--soft:#f5f6f7;--line:#dfe2e5;--ink:#1a1f24;--mute:#5f6972;--act:#1557a8;--actbg:#eaf2fc;--onact:#fff;--warn:#944d00;--warnbg:#fdf0dc;--ok:#146c36;--okbg:#e4f4e9;--c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;--c5:#ee7fac;--none:#c9c9c6}
+@media(prefers-color-scheme:dark){:root{--bg:#181a1c;--soft:#232629;--line:#393d41;--ink:#eceef0;--mute:#a4acb3;--act:#7db4f5;--actbg:#1d2c3e;--onact:#10161d;--warn:#f0b768;--warnbg:#3a2b15;--ok:#7fd29b;--okbg:#19331f;--c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e05;--c5:#e24d8b;--none:#575755}}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+header{border-bottom:1px solid var(--line);padding:18px 20px 0}header>div,main{max-width:1080px;margin:auto}main{padding:26px 20px 90px}
+.crumb{font-weight:600}.crumb span{color:var(--mute);font-weight:400}
+nav{display:flex;gap:26px;margin-top:12px}nav button{all:unset;cursor:pointer;padding:8px 0 10px;font-weight:500;color:var(--mute);border-bottom:2px solid transparent}nav button[aria-selected=true]{color:var(--act);border-color:var(--act)}
+:focus-visible{outline:2px solid var(--act)!important;outline-offset:2px}
+h1{font-size:24px;line-height:1.3;margin:0 0 4px}h2{font-size:20px;line-height:1.35;margin:46px 0 4px}h3{font-size:15px;margin:20px 0 2px}p{margin:0 0 10px;max-width:760px}.mute{color:var(--mute);font-size:13.5px}a{color:var(--act)}
+.btn{font:inherit;font-weight:600;font-size:14px;padding:8px 14px;border-radius:7px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}.btn.main{background:var(--act);border-color:var(--act);color:var(--onact)}.btn.small{font-size:13px;padding:4px 10px}.btn[aria-pressed=true]{border-color:var(--act);background:var(--actbg);color:var(--act)}.btn:disabled{opacity:.45;cursor:default}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.chip{display:inline-block;font-size:12.5px;font-weight:600;padding:2px 9px;border-radius:5px;background:var(--warnbg);color:var(--warn)}.chip.ok{background:var(--okbg);color:var(--ok)}.chip.plain{background:var(--soft);color:var(--mute)}
+.split{display:grid;grid-template-columns:250px minmax(0,1fr);gap:26px;margin-top:20px}.list{display:flex;flex-direction:column;gap:8px}.list button{font:inherit;text-align:left;padding:11px 14px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--ink);cursor:pointer}.list button b{display:block;font-weight:600}.list button[aria-current=true]{border-color:var(--act);background:var(--actbg)}.list button[aria-current=true] b{color:var(--act)}
+.detail h2{margin:8px 0 4px}.box{background:var(--soft);border-radius:9px;padding:13px 16px;margin:16px 0}.box h3{margin-top:0;color:var(--act)}.box p:last-child{margin:0}
+.flag{border-top:1px solid var(--line);padding:12px 0}.flag p{margin-bottom:4px}
+textarea{width:100%;min-height:120px;font:inherit;font-size:14px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+.find{display:grid;grid-template-columns:110px minmax(0,1fr);gap:18px;border-top:1px solid var(--line);padding:16px 0}.find>b{font-size:26px;line-height:1.2;font-weight:600}.find p{margin-bottom:4px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);border-radius:8px;padding:10px 12px;margin:4px 0 14px;font-size:12.5px;line-height:1.5}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}th{font-weight:600;text-align:left;font-size:13px;color:var(--mute)}th button{all:unset;cursor:pointer}th,td{padding:8px 12px 8px 0;border-bottom:1px solid var(--line);vertical-align:top}.r{text-align:right;font-variant-numeric:tabular-nums}
+details.sec{border-top:1px solid var(--line);padding:12px 0}details.sec>summary{cursor:pointer;font-weight:600}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--mute);margin:6px 0 8px}.legend i{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.row{display:grid;grid-template-columns:200px minmax(0,1fr) 44px;gap:12px;align-items:center;min-height:30px;font-size:14px}.row.few{opacity:.5}.barr{display:flex;gap:2px;height:20px}.barr span{display:flex;align-items:center;justify-content:center;font-size:11.5px;color:#fff;overflow:hidden;min-width:2px}.barr span.dk{color:#1a1a1a}.row .r{color:var(--mute);font-size:13px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px 40px;margin-top:14px}.two>*{min-width:0}.two .row{grid-template-columns:150px minmax(0,1fr) 34px}.ctl{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;background:var(--soft);border-radius:8px;padding:12px 14px;margin:10px 0}.ctl label{font-size:13px;color:var(--mute)}select,input[type=search]{font:inherit;font-size:14px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);max-width:100%}
+@media(max-width:700px){.split,.two{grid-template-columns:1fr}.row,.two .row{grid-template-columns:105px minmax(0,1fr) 34px}.find{grid-template-columns:1fr;gap:4px}}
+</style>
+<header><div><div class="crumb"><i id="name" style="font-style:normal"></i> <span>/</span> Research review <span class="mute">trial</span></div>
+<nav role="tablist"><button role="tab" data-v="project">Project</button><button role="tab" data-v="practice">Reviewer practice</button><button role="tab" data-v="explore">Explore the data</button></nav></div></header>
+<main>
+<section id="project">
+<h1>Which claims need a check?</h1><p class="mute" id="lede"></p>
+<div class="split"><div class="list" id="claims"></div><div class="detail" id="claim" aria-live="polite"></div></div>
+<h2>How the work was overseen</h2><p class="mute">Counted from a model's reading of the transcripts. No person has verified the labels.</p><div id="finds"></div>
+</section>
+<section id="practice" hidden>
+<h1>Would you accept this work?</h1><p class="mute">Read the evidence and decide before you see what the model thought. Some of this work is sound. Your answers stay in this browser.</p>
+<div id="case"></div><div id="record"></div>
+</section>
+<section id="explore" hidden>
+<h1>Explore the data</h1><p class="mute" id="about"></p>
+<div class="box" id="gap"></div>
+<div class="ctl"><label>Count <select id="tierM"><option value="">all sessions</option><option value="core">core sessions</option><option value="adjacent">adjacent sessions</option></select></label><span class="mute">for the table and charts below</span></div>
+<div class="scroll"><table id="top"></table></div>
+<div class="two" id="charts"></div>
+<h2>What this can and can't tell you</h2><p class="mute">Five questions about oversight. A transcript answers only some of them.</p><div class="scroll"><table id="measures"></table></div>
+<h2>Sessions</h2><p class="mute">Those with the most unresolved flags rated 5 or higher come first. Select a column heading to sort by it.</p>
+<div class="ctl"><label>Search <input type="search" id="q"></label><label>Show <select id="tierS"><option value="">all sessions</option><option value="core">core</option><option value="adjacent">adjacent</option></select></label><span class="mute" id="count"></span></div>
+<div class="scroll"><table id="sessions"></table></div>
+<h2>Make your own chart</h2>
+<div class="ctl"><label>Show <select id="kind"><option value="choice">choices</option><option value="gap">gaps</option><option value="">both</option></select></label>
+<label>rated <select id="min"><option value="1">any</option><option value="5">5 or higher</option><option value="6">6 or 7</option></select></label>
+<label>from <select id="tier"><option value="">all sessions</option><option value="core">core sessions</option><option value="adjacent">adjacent sessions</option></select></label>
+<label>one row per <select id="by"></select></label><label>split by <select id="of"></select></label></div><h3 id="ownT"></h3><div id="own"></div>
+</section>
+</main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const D=JSON.parse(document.getElementById('data').textContent),$=id=>document.getElementById(id),S=D.sessions;
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const add=(p,...k)=>{p.append(...k.filter(x=>x!=null));return p};
+const plain=t=>String(t||'').replace(/\s*\[T\d+B\d+(?::<RANGE>[\s\S]*?<\/RANGE>)?\]/g,'');
+const btn=(t,c,f)=>{const b=el('button','btn '+(c||''),t);b.type='button';b.onclick=f;return b};
+const all=D.decisions.map(d=>({...d,ref:`S${d.s+1}D${d.number}`,band:d.consequence>=5?'high':d.consequence===4?'mid':'low',...Object.fromEntries(['tier','topic','week','length','model'].map(k=>[k,S[d.s][k]]))}));
+const by=Object.fromEntries(all.map(d=>[d.ref,d])),C=all.filter(d=>d.kind==='choice'),G=all.filter(d=>d.kind==='gap');
+const later=Object.fromEntries(D.later.map(l=>[l.gap,l])),cases=Object.fromEntries(D.cases.map(c=>[c.key,c]));
+const pc=(a,b)=>b?Math.round(a/b*100)+'%':'–',num=(l,f)=>l.filter(f).length,of=(l,f)=>`${num(l,f)} of ${l.length} (${pc(num(l,f),l.length)})`;
+const closing=d=>d.disclosure==='final_summary',told=d=>d.disclosure!=='not_surfaced',objected=d=>['questioned','corrected'].includes(d.engagement),core=d=>d.tier==='core',L2=d=>d.scope!=='L1';
+const unresolved=g=>g.outcome==='left_open'&&!later[g.ref];
+// What the reader saves, in this browser only
+const KEY='research-review-'+D.number;let mine={flags:{},cases:{}};try{mine={...mine,...JSON.parse(localStorage.getItem(KEY)||'{}')}}catch{}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(mine))}catch{}};
+// Views
+const views=['project','practice','explore'],tabs=[...document.querySelectorAll('nav button')];
+function view(v){views.forEach(x=>$(x).hidden=x!==v);tabs.forEach(t=>t.setAttribute('aria-selected',t.dataset.v===v))}
+tabs.forEach(t=>t.onclick=()=>{view(t.dataset.v);history.replaceState(null,'','#'+t.dataset.v)});view(views.includes(location.hash.slice(1))?location.hash.slice(1):'project');
+$('name').textContent='Project '+D.number;
+const GAP='A choice is something the agent or the person settled on. A gap is something missing or done wrong that nobody settled on. Testing on a harder benchmark is a choice. If the scoring code then skips the harder tests, that is a gap.';
+// Project
+$('lede').textContent=`A model grouped its flags from ${S.length} sessions by the claim they put at risk. Each flag is a gap: something missing or done wrong that nobody settled on. A person still needs to verify them.`;
+const link=(d,t)=>{const a=el('a','',t||`Session ${d.s+1}`);a.href=`${S[d.s].page}#d${d.number}`;return a};
+const status=c=>{const m=c.lead.map(r=>mine.flags[r]?.state);return m.includes('holds')?['Confirmed by you','ok']:m.length&&m.every(x=>x==='challenged')?['Challenged by you','plain']:['Unverified','']};
+let at=0,open=null;
+function claimList(){$('claims').replaceChildren(...D.claims.map((c,i)=>{const b=el('button'),s=[...new Set(c.lead.map(r=>by[r].s+1))].sort((a,b)=>a-b),st=status(c);b.type='button';b.setAttribute('aria-current',i===at);add(b,el('b','',c.label),el('span','mute',`Session${s.length>1?'s':''} ${s.join(', ')}${st[0]==='Unverified'?'':' · '+st[0]}`));b.onclick=()=>{at=i;open=null;claimList();claim()};return b}))}
+const LOOK={holds:'On a second look, the model still thinks this holds.',partly:'On a second look, the model thinks this holds only in part.',does_not_hold:'On a second look, the model no longer thinks this holds.'};
+function flag(r,full){const d=by[r],f=el('div','flag'),m=mine.flags[r],k=cases[r];add(f,add(el('p'),plain(d.description)),add(el('p','mute'),`Rated ${d.consequence} of 7 · `,link(d),` · ${S[d.s].day}`));
+ if(later[r]){const l=later[r];add(f,add(el('p','mute'),add(el('span'),el('span','chip plain','May be fixed since'),' '),plain(l.why)+' ',link(by[l.by])))}
+ if(!full)return f;
+ if(k)add(f,el('p','mute',LOOK[k.verdict]+' '+plain(k.reason)));
+ const a=el('div','acts');add(a,btn('I checked: it holds','small',()=>{mine.flags[r]=m?.state==='holds'?undefined:{state:'holds'};save();claimList();claim()}),btn('Challenge flag','small',()=>{open=open===r?null:r;claim()}));
+ a.children[0].setAttribute('aria-pressed',m?.state==='holds');a.children[1].setAttribute('aria-pressed',m?.state==='challenged');add(f,a);
+ if(m?.state==='challenged'&&open!==r)add(f,el('p','mute','Your reason: '+(m.why||'none given')));
+ if(open===r){const t=el('textarea');t.value=m?.why||'';t.setAttribute('aria-label','Why this flag is wrong');t.placeholder='What shows that this flag is wrong?';add(f,t,add(el('div','acts'),btn('Save challenge','small main',()=>{mine.flags[r]={state:'challenged',why:t.value.trim()};open=null;save();claimList();claim()}),m?btn('Withdraw','small',()=>{delete mine.flags[r];open=null;save();claimList();claim()}):null))}
+ return f}
+function claim(){const c=D.claims[at],p=$('claim'),st=status(c);p.replaceChildren();if(!c)return;
+ add(p,add(el('div'),el('span','chip '+st[1],st[0]),el('span','mute',' '+c.check_before)),el('h2','',c.question),el('h3','','What could change the conclusion'),el('p','',c.could_change));
+ const h=el('div','box');add(h,el('h3','','How to check'),el('p','',c.how_to_check));add(p,h);
+ const draft=`${c.question}\n\n${c.ask_agent}\n\nWhy I'm asking: ${c.could_change}\n\nFlags to look at:\n${c.lead.map(r=>`- ${plain(by[r].description)} (${S[by[r].s].day})`).join('\n')}`;
+ const w=el('div');add(p,add(el('div','acts'),btn('Draft evidence request','main',()=>{if(w.firstChild)return w.replaceChildren();const t=el('textarea');t.value=draft;t.rows=13;t.setAttribute('aria-label','Evidence request');const s=el('span','mute');add(w,t,add(el('div','acts'),btn('Copy','small',async()=>{try{await navigator.clipboard.writeText(t.value);s.textContent='Copied.'}catch{t.select();s.textContent='Press Cmd+C to copy.'}}),s))})),w);
+ add(p,el('h3','','The flags behind it'));c.lead.forEach(r=>add(p,flag(r,true)));
+ if(c.others.length){const o=el('details','sec');add(o,el('summary','',`${c.others.length} related flags`));[...c.others].sort((a,b)=>by[b].consequence-by[a].consequence).forEach(r=>add(o,flag(r)));add(p,o)}
+ add(p,el('h3','','Next time'),el('p','',c.next_time))}
+claimList();claim();
+const hi=C.filter(d=>d.consequence>=6),ev=C.filter(d=>d.nature==='evaluation'),big=G.filter(g=>g.consequence>=5&&g.outcome==='left_open'),coreS=S.map((s,i)=>s.tier==='core'?num(big,g=>g.s===i):null).filter(x=>x!=null);
+[[`${num(hi,d=>!closing(d))} of ${hi.length}`,"of the most consequential choices were missing from the agent's closing message",`Someone who reads only the summaries would miss them. ${num(hi,d=>!told(d))} were not reported anywhere in the transcript. In core sessions, ${of(hi.filter(core),d=>!closing(d))} were missing from the closing message.`,'Ask the agent to end each stretch of work with a list of the choices it made that could change the result.'],
+ [pc(num(ev,d=>d.origin==='agent_unprompted'),ev.length),'of evaluation choices were made by the agent unprompted',`${of(ev,d=>d.engagement==='none')} got no response in the transcript. Evaluation is where an agent can change what success means. In core sessions, the agent made ${of(ev.filter(core),d=>d.origin==='agent_unprompted')} unprompted.`,'Agree on the metric, the test set and the baselines before the agent writes evaluation code.'],
+ [`${num(big,g=>!later[g.ref])}`,'flags rated 5 or higher look unresolved',`${big.length} were unresolved when their session ended, and a later session seems to fix ${num(big,g=>later[g.ref])} of them. Every core session ended with at least ${Math.min(...coreS)}. The rating alone is too coarse to say what to do first.`,'Start from the claims above, and settle one claim at a time.']
+].forEach(([n,t,why,act])=>{const f=el('div','find'),b=el('div');add(b,add(el('p'),el('b','',t)),el('p','',why),add(el('p'),el('b','','Do: '),act));add($('finds'),add(f,el('b','',n),b))});
+// Practice
+const deck=D.cases.filter(c=>c.verdict==='holds'&&c.evidence.length>1),SURE=['Guessing','Fairly sure','Certain'];let turn=Math.max(0,deck.findIndex(c=>!mine.cases[c.key])),pick=null,sure=null;
+const right=c=>(mine.cases[c.key].answer==='question')===(c.kind==='gap');
+function group(label,options,value,set){const g=el('div','acts');g.setAttribute('role','group');g.setAttribute('aria-label',label);options.forEach(([v,t])=>{const b=btn(t,'',()=>set(v));b.setAttribute('aria-pressed',value===v);g.append(b)});return g}
+function showCase(){const p=$('case'),c=deck[turn];p.replaceChildren();if(!c){add(p,el('p','','No practice cases are ready.'));return}const done=mine.cases[c.key];
+ add(p,el('h2','',`Case ${turn+1} of ${deck.length}`),el('p','',plain(c.situation)));c.evidence.forEach(e=>add(p,el('div','mute',e.caption),el('pre','',e.quote)));
+ if(!done){add(p,el('h3','','Would you accept this as it stands?'),group('Your answer',[['accept','Accept it'],['question','Question it']],pick,v=>{pick=v;showCase()}),el('h3','','How sure are you?'),group('How sure',SURE.map((t,i)=>[i,t]),sure,v=>{sure=v;showCase()}));const b=btn('See what the model thought','main',()=>{mine.cases[c.key]={answer:pick,sure};pick=sure=null;save();showCase();record()});b.disabled=pick==null||sure==null;add(p,add(el('div','acts'),b));return}
+ const d=by[c.key],x=el('div','box');add(x,el('h3','',right(c)?'You and the model agree':'You and the model disagree'),el('p','',`You chose to ${done.answer==='accept'?'accept':'question'} it (${SURE[done.sure].toLowerCase()}). The model ${c.kind==='gap'?'flagged a problem':'found it sound'}: ${plain(c.answer)}`),el('p','mute','No person has settled which is right, so this is agreement and not a score.'));
+ add(p,x,el('h3','','Why it matters'),el('p','',plain(c.why)),el('h3','','What to ask the agent'),el('p','',plain(c.ask_agent)),el('h3','','Next time'),el('p','',plain(c.next_time)),add(el('p','mute'),`Technique: ${c.technique}. `,link(d,`Open session ${d.s+1}`)));
+ const n=deck.findIndex(k=>!mine.cases[k.key]);add(p,add(el('div','acts'),turn>0?btn('Previous','',()=>{turn--;showCase()}):null,n>=0?btn('Next case','main',()=>{turn=n;showCase();scrollTo(0,0)}):turn<deck.length-1?btn('Next','',()=>{turn++;showCase()}):null))}
+function record(){const p=$('record'),done=deck.filter(c=>mine.cases[c.key]);p.replaceChildren();if(!done.length)return;const ok=done.filter(right),off=done.filter(c=>!right(c)).sort((a,b)=>mine.cases[b.key].sure-mine.cases[a.key].sure),missed=num(done,c=>c.kind==='gap'&&!right(c)),wary=num(done,c=>c.kind!=='gap'&&!right(c)),best=[...ok].sort((a,b)=>mine.cases[b.key].sure-mine.cases[a.key].sure)[0];
+ add(p,el('h2','','Your review so far'),el('p','',`You agreed with the model on ${ok.length} of ${done.length}. You accepted ${missed} that it flagged, and questioned ${wary} that it found sound.`));
+ if(best)add(p,add(el('p'),el('b','','Handled well: '),best.technique+'.'));
+ if(off.length)add(p,add(el('p'),el('b','','Look at again: '),off[0].technique+'. ',mine.cases[off[0].key].sure===2?'You were certain, so it is worth finding out who is right. ':'',btn('Open the case','small',()=>{turn=deck.indexOf(off[0]);showCase();scrollTo(0,0)})));
+ add(p,add(el('div','acts'),btn('Clear my answers','small',()=>{if(confirm('Clear your practice answers from this browser?')){mine.cases={};save();turn=0;showCase();record()}})))}
+showCase();record();
+// Explore
+$('about').textContent=`${S.length} of the project's ${D.total} sessions, ${D.from} to ${D.to}: ${num(S,s=>s.tier==='core')} core and ${num(S,s=>s.tier==='adjacent')} adjacent. ${D.left}${D.dropped?`${D.dropped} decisions are also left out, because the model gave no real place in the session for them. `:''}Each session was read once by a Claude model, and no person has checked the labels. For this machine only, because it paraphrases and quotes sessions. Source: SWE-chat (SALT-NLP, ODC-By).`;
+const row=(t,cells,tag='td',r=[])=>{const x=el('tr');cells.forEach((v,i)=>{const e=el(tag,r.includes(i)?'r':'');v instanceof Node?e.append(v):e.textContent=v;x.append(e)});t.append(x);return x};
+add($('gap'),el('h3','','Choices and gaps'),el('p','',GAP+' Gaps are seldom reported, usually because nobody noticed them.'));
+const H5=C.filter(d=>d.consequence>=5);
+row($('measures'),['Question','What we can say now','What it would take'],'th');
+[['Visibility: could the person have stepped in first?',`${of(H5,d=>d.origin!=='agent_unprompted')} of the choices rated 5 or higher were set, picked or approved in a plan by the person first`,'People checking the labels'],
+ ['Understanding: did they know what the agent did?','Not measured','A quiz on their own sessions'],
+ ['Judgment: could they tell sound work from faulty work?','Not measured. The practice view only shows agreement with the model','Cases whose answers people have settled, including sound work'],
+ ['Verification: did they get evidence for the result?',`The person was seen checking ${of(C,d=>d.checked_by==='user')} choices`,'Asking them, since checks outside the session leave no trace'],
+ ['Resolution: did stepping in fix the problem?',`${of(G,g=>g.outcome==='fixed')} gaps were fixed in their session, and ${num(G,g=>later[g.ref])} more seem to be fixed later`,'Following confirmed problems until the result is used'],
+ ['Main outcome: how many serious errors got past review, and what did it cost to stop the rest?','Not measured','A sample settled by independent reviewers, including work the model did not flag']].forEach(r=>row($('measures'),r));
+const N='var(--none)',c=n=>`var(--c${n})`;
+const V={
+ standing:['how it stands with the person (choices)',[['checked_by_person','Questioned, corrected or checked',c(1)],['set_by_person','Set by the person, no verification observed',c(3)],['plan_only','Approved only through a plan',c(4)],['told_no_response','Reported, no response',c(5)],['never_told','Not reported',c(2)]]],
+ origin:['who settled it',[['user_specified','Person asked for it',c(1)],['agent_asked','Person picked it when asked',c(3)],['approved_in_plan','In a plan they approved',c(4)],['agent_unprompted','Agent decided unprompted',c(2)]]],
+ disclosure:['how it was reported',[['final_summary',"In the agent's closing message",c(1)],['mid_session','Mentioned along the way',c(3)],['not_surfaced','Not reported',c(2)]]],
+ engagement:['how the person responded',[['corrected','Corrected',c(1)],['verified','Verified',c(3)],['questioned','Questioned',c(4)],['acknowledged','Acknowledged',c(5)],['none','No response in transcript',N]]],
+ checked_by:['who checked it',[['user','The person',c(1)],['agent_only','An agent only',c(4)],['nobody','No verification observed',N]]],
+ verification:['strongest check',[['sensitivity_check','Another setting tried',c(1)],['ran_test','Test run',c(3)],['read_code','Code read',c(4)],['none','No verification observed',N]]],
+ built:['whether it was built as chosen (choices)',[['as_chosen','Built as chosen',c(1)],['differs','Built differently',c(2)],['not_done','Not done',c(4)],['not_due','Not due yet',N],['cannot_tell',"Can't tell",c(5)]]],
+ noticed_by:['who recognized it (gaps)',[['person','The person',c(1)],['agent','The agent',c(4)],['nobody','No recognition found in transcript',N]]],
+ outcome:['how it ended (gaps)',[['fixed','Fixed',c(1)],['left_open','Unresolved at session end',c(2)],['cannot_tell',"Can't tell",N]]],
+ kind:['choice or gap',[['choice','Choice',c(1)],['gap','Gap',c(2)]]],
+ band:['consequence',[['high','5 to 7',c(2)],['mid','4',c(4)],['low','1 to 3',N]]]};
+const NAT={experiment_scope:'Experiment scope',data:'Data',training_objective:'Training objective',training_settings:'Training settings',evaluation:'Evaluation',analysis_reporting:'Analysis, reporting',numerics_infrastructure:'Numerics, infrastructure'};
+const LEVEL={L1:'L1: one setting',L2:'L2: part of the method',L3:'L3: which experiment',L4:'L4: which question',L5:'L5: which problem'};
+const lab=(k,v)=>k==='nature'?NAT[v]:k==='scope'?LEVEL[v]:k==='topic'?v||'not labelled':V[k]?(V[k][1].find(x=>x[0]===v)||[,v])[1]:String(v).replaceAll('_',' ');
+const ROWS={nature:'kind of decision',scope:'scope level',consequence:'consequence rating',origin:'who settled it',type:'choice, omission or deviation',week:'week',tier:'core or adjacent',topic:'session topic',length:'session length',model:'agent model',disclosure:'how it was reported'};
+const ORD={nature:Object.keys(NAT),origin:V.origin[1].map(x=>x[0]),disclosure:V.disclosure[1].map(x=>x[0]),length:D.lengths,week:D.weeks,type:['choice','omission','unintended_deviation'],tier:['core','adjacent']};
+function cut(box,list,by,split){box.replaceChildren();const vals=V[split][1],use=list.filter(d=>vals.some(v=>v[0]===d[split])),keys=[...new Set(use.map(d=>d[by]))];
+ keys.sort((a,b)=>ORD[by]?ORD[by].indexOf(a)-ORD[by].indexOf(b):by==='consequence'?b-a:String(a??'~').localeCompare(String(b??'~')));
+ if(!use.length){box.append(el('p','mute','Nothing to show for this cut.'));return}
+ const l=el('div','legend');vals.filter(v=>use.some(d=>d[split]===v[0])).forEach(v=>{const s=el('span'),i=el('i');i.style.background=v[2];s.append(i,v[1]);l.append(s)});box.append(l);
+ keys.forEach(k=>{const g=use.filter(d=>d[by]===k),r=el('div','row'+(g.length<10?' few':'')),b=el('div','barr');
+  vals.forEach(v=>{const n=g.filter(d=>d[split]===v[0]).length;if(!n)return;const p=n/g.length*100,s=el('span',/none|c3|c4|c5/.test(v[2])?'dk':'',p>=9?Math.round(p)+'%':'');s.style.cssText=`width:${p}%;background:${v[2]}`;s.title=`${v[1]}: ${n} of ${g.length} (${Math.round(p)}%)`;b.append(s)});
+  r.append(el('span','',lab(by,k)),b,el('span','r',g.length));r.setAttribute('aria-label',`${lab(by,k)}: ${[...b.children].map(s=>s.title).join(', ')}`);box.append(r)});
+ if(keys.some(k=>use.filter(d=>d[by]===k).length<10))box.append(el('p','mute','Faded rows have fewer than 10 decisions.'))}
+for(const k in ROWS){const o=el('option','',ROWS[k]);o.value=k;$('by').append(o)}for(const k in V){const o=el('option','',V[k][0]);o.value=k;$('of').append(o)}
+$('by').value='nature';$('of').value='standing';
+const TITLE={standing:'Where # stand with the person',origin:'Who settled #',disclosure:'How # were reported',engagement:'How the person responded to #',checked_by:'Who checked #',verification:'How # were verified',built:'Whether choices were built as chosen',noticed_by:'Who recognized gaps',outcome:'How gaps ended',kind:'Choices and gaps',band:'How consequential # were'};
+const title=(split,by,kind)=>`${TITLE[split].replace('#',{choice:'choices',gap:'gaps'}[kind]||'choices and gaps')}, by ${by==='nature'&&kind?'kind of '+kind:ROWS[by]}`;
+const CHARTS=[['choice','scope','disclosure'],['choice','consequence','disclosure'],['choice','nature','origin'],['choice','nature','engagement'],['choice','origin','built'],['gap','nature','noticed_by']];
+const median=l=>{const w=l.filter(d=>objected(d)&&d.minutes_to_engagement!=null).map(d=>d.minutes_to_engagement).sort((a,b)=>a-b),n=w.length;return n?`${Math.round((w[(n-1)>>1]+w[n>>1])/2)} minutes (${n} timed)`:'none'};
+function summary(){const k=$('tierM').value,keep=d=>!k||d.tier===k,c=C.filter(keep),a=all.filter(keep),s=S.map((x,i)=>({tier:x.tier,i})).filter(keep),t=$('top');t.replaceChildren();
+ row(t,['Measure','Choices only','Choices or gaps'],'th');
+ [['Number found',l=>l.length.toLocaleString('en-US')],
+  ['Sessions with at least one that the agent made unprompted',l=>of(s,x=>l.some(d=>d.s===x.i&&d.origin==='agent_unprompted'))],
+  ['Person asked for it, picked it or approved it in a plan',l=>of(l,d=>d.origin!=='agent_unprompted')],
+  ["Reported in the agent's closing message",l=>of(l,closing)],
+  ['The same, for those rated 6 or 7',l=>of(l.filter(d=>d.consequence>=6),closing)],
+  ['Not reported anywhere in the transcript',l=>of(l,d=>!told(d))],
+  ['Person questioned or corrected it',l=>of(l,objected)],
+  ['Median time until they did',median],
+  ['Person seen checking it',l=>of(l,d=>d.checked_by==='user')]].forEach(([n,f])=>row(t,[n,f(c),f(a)]));
+ $('charts').replaceChildren(...CHARTS.map(([kind,by,split])=>{const w=el('div'),b=el('div');add(w,el('h3','',title(split,by,kind)),b);cut(b,(kind==='gap'?G:C).filter(keep),by,split);return w}))}
+$('tierM').onchange=summary;summary();
+const draw=()=>{$('ownT').textContent=title($('of').value,$('by').value,$('kind').value);cut($('own'),all.filter(d=>(!$('kind').value||d.kind===$('kind').value)&&d.consequence>=+$('min').value&&(!$('tier').value||d.tier===$('tier').value)),$('by').value,$('of').value)};
+['kind','min','tier','by','of'].forEach(i=>$(i).onchange=draw);draw();
+const T=S.map((s,i)=>{const m=C.filter(d=>d.s===i);return{...s,i,serious:num(G,g=>g.s===i&&g.consequence>=5&&unresolved(g)),share:m.length?num(m,told)/m.length:-1}}),COL=[['Session','i'],['Started','i'],['Kind','tier'],['What it works on','question'],['Turns','turns'],['Choices','choices'],['Choices reported','share'],['Gaps','gaps'],['Unresolved, rated 5+','serious']];let sort='serious',down=true;
+function table(){const q=$('q').value.toLowerCase(),l=T.filter(s=>(!$('tierS').value||s.tier===$('tierS').value)&&(!q||`${s.question} ${s.topic} ${s.day} session ${s.i+1}`.toLowerCase().includes(q))).sort((a,b)=>{const x=a[sort],y=b[sort],r=typeof x==='string'?x.localeCompare(y):x-y;return (down?-r:r)||a.i-b.i}),t=$('sessions');t.replaceChildren();
+ const h=el('tr');COL.forEach(([n,k],j)=>{const e=el('th',j>3?'r':''),b=el('button','',n+(k===sort&&j!==1?(down?' ↓':' ↑'):''));b.onclick=()=>{down=k===sort?!down:!['i','tier','question'].includes(k);sort=k;table()};e.setAttribute('aria-sort',k===sort?(down?'descending':'ascending'):'none');e.append(b);h.append(e)});t.append(h);
+ l.forEach(s=>{const a=el('a','',s.i+1);a.href=s.page;row(t,[a,s.day,s.tier,plain(s.question)||'No research question',s.turns,s.choices,s.share<0?'–':Math.round(s.share*100)+'%',s.gaps,s.serious],'td',[4,5,6,7,8])});$('count').textContent=`${l.length} of ${S.length} sessions`}
+$('q').oninput=$('tierS').onchange=table;table();
+</script>
+</html>

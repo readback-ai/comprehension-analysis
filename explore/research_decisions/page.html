@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Research decisions (trial)</title>
+<style>
+:root{--bg:#fff;--soft:#f5f5f3;--line:#ddd;--ink:#1a1a1a;--mute:#666;--hot:#b3401a;--hotbg:#fbeee8;--link:#185fa5}
+@media(prefers-color-scheme:dark){:root{--bg:#191919;--soft:#242424;--line:#3a3a3a;--ink:#eee;--mute:#a0a0a0;--hot:#f0997b;--hotbg:#3a231a;--link:#85b7eb}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:1000px;margin:auto;padding:24px 20px 80px}h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:32px 0 2px}
+p{margin:0 0 10px}.mute{color:var(--mute);font-size:13px}
+.bar{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--line);padding:10px 0;display:flex;flex-wrap:wrap;gap:10px;align-items:center;z-index:1}
+select,button{font:inherit;font-size:13px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+button[aria-pressed=true]{background:var(--hotbg);border-color:var(--hot);color:var(--hot)}
+details{border-top:1px solid var(--line)}summary{display:grid;grid-template-columns:34px 1fr;gap:10px;padding:10px 4px;cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}summary:hover{background:var(--soft)}
+.n{font-weight:600;text-align:center;border-radius:6px;background:var(--soft);height:28px;line-height:28px}.n.high{background:var(--hotbg);color:var(--hot)}
+.tags{color:var(--mute);font-size:13px}.tags b{color:var(--hot);font-weight:600}
+.more{padding:0 4px 14px 48px;font-size:14px}.more pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);padding:8px 10px;border-radius:6px;margin:4px 0 10px;font-size:12.5px}
+dl{display:grid;grid-template-columns:170px 1fr;gap:3px 12px;margin:0}dt{color:var(--mute)}dd{margin:0}
+</style>
+<main>
+<h1>Research decisions</h1>
+<p class="mute">Trial output, for this machine only: it paraphrases and quotes sessions. Labels are by a model and no person has checked them. Sessions are from SWE-chat (SALT-NLP, ODC-By).</p>
+<div class="bar"><button id="open" aria-pressed="true">Consequence 5+ with no response from the person</button>
+<label class="mute">Session <select id="session"></select></label>
+<label class="mute">Kind <select id="nature"></select></label><span id="count" class="mute"></span></div>
+<div id="list"></div>
+</main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const S=JSON.parse(document.getElementById('data').textContent),$=id=>document.getElementById(id);
+const W={user_specified:'person specified',agent_asked:'agent asked, person chose',approved_in_plan:'approved as part of a plan',agent_unprompted:'agent decided unprompted',final_summary:"in the agent's closing message",mid_session:'mentioned along the way',not_surfaced:'not reported',none:'no response',acknowledged:'acknowledged',questioned:'questioned',verified:'verified',corrected:'corrected',nobody:'nobody',agent_only:'an agent only',user:'the person',as_specified:'as specified',deviated:'deviated',cannot_tell:"can't tell",not_applicable:'not applicable'};
+const w=v=>W[v]||String(v).replaceAll('_',' ');
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const opt=(s,v,t)=>{const o=el('option','',t);o.value=v;s.append(o)};
+opt($('session'),'','all');S.forEach((s,i)=>opt($('session'),i,s.label));
+opt($('nature'),'','all');[...new Set(S.flatMap(s=>s.decisions.map(d=>d.nature)))].sort().forEach(n=>opt($('nature'),n,w(n)));
+function draw(){
+  const only=$('open').getAttribute('aria-pressed')==='true',L=$('list');L.replaceChildren();let shown=0,all=0;
+  S.forEach((s,i)=>{
+    all+=s.decisions.length;if($('session').value!==''&&+$('session').value!==i)return;
+    const D=s.decisions.filter(d=>(!only||(d.consequence>=5&&d.engagement==='none'))&&(!$('nature').value||d.nature===$('nature').value)).sort((a,b)=>b.consequence-a.consequence||a.number-b.number);
+    if(!D.length)return;shown+=D.length;
+    L.append(el('h2','',s.label),el('p','mute',s.research_question));
+    D.forEach(d=>{
+      const x=el('details'),m=el('summary'),r=el('div'),t=el('div','tags');
+      m.append(el('span','n'+(d.consequence>=5?' high':''),d.consequence),r);r.append(el('div','',d.description),t);
+      [[d.origin,d.origin==='agent_unprompted'],[d.disclosure,d.disclosure==='not_surfaced'],[d.engagement,d.engagement==='none']].forEach(([v,hot],k)=>{if(k)t.append(' · ');t.append(v?el(hot?'b':'span','',w(v)):'?')});
+      if(d.type!=='choice')t.append(' · '+w(d.type));
+      const o=el('div','more');o.append(el('div','mute',`At ${d.made_at}${d.quote_ok?'':' (quote not found there)'}`),el('pre','',d.quote));
+      const g=el('dl'),add=(k,v)=>g.append(el('dt','',k),el('dd','',v));
+      add('Main alternative',d.alternative);add('Kind',w(d.nature)+', '+d.scope);
+      add('Fidelity to the request',w(d.fidelity));add('Strongest check',d.verification==='none'?'none seen':w(d.verification));add('Checked by',w(d.checked_by));
+      if((d.told_at||[]).length)add('Reported at',d.told_at.join(', '));
+      if((d.engaged_at||[]).length)add('Responded at',d.engaged_at.join(', ')+(d.minutes_to_engagement!=null?`, first after ${d.minutes_to_engagement} min`:''));
+      add('Found by a second reading',d.again?'yes, rated '+d.again.consequence:'no');
+      const q=d.second||{},diff=['origin','disclosure','engagement','checked_by'].filter(k=>q[k]&&q[k]!==d[k]);
+      if(diff.length)add('Second model differs',diff.map(k=>w(k)+': '+w(q[k])).join('; '));
+      o.append(g);x.append(m,o);L.append(x)})});
+  $('count').textContent=`${shown} of ${all} decisions`}
+$('open').onclick=e=>{const b=e.currentTarget;b.setAttribute('aria-pressed',b.getAttribute('aria-pressed')!=='true');draw()};
+$('session').onchange=$('nature').onchange=draw;draw();
+</script>
+</html>
