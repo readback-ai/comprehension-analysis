@@ -39,7 +39,7 @@ FOLDER = "research-decisions"
 MAIN, SECOND = "claude-opus-5-6", "claude-sonnet-5-6"
 HIGH = 5  # consequence from here on counts as high (trial)
 TOO_LONG = 900_000  # tokens: a longer session doesn't fit in one reading
-TO_CHECK = {"choice": 20, "gap": 10}  # how many labels a person checks (trial)
+TO_CHECK = 15  # how many a person checks of the unseen choices, and of the others (trial)
 CASES = 6  # how many cases compare summaries (trial)
 SOUND = 5  # how many sound choices to practice on (trial)
 TYPES = ["choice", "omission", "unintended_deviation"]
@@ -181,6 +181,14 @@ class Session:
             return False
         calls = json.loads(row["tool_calls"]) if _text(row["tool_calls"]) else []
         return bool(_text(row["text"])) or any(call["name"] in TO_THE_PERSON for call in calls)
+
+    def said(self, ref: str) -> str:
+        """What a block says to the other side: its prose, a question put or a plan shown. The
+        agent's reasoning and its other tool calls are left out."""
+        row = self.blocks[ref]
+        calls = json.loads(row["tool_calls"]) if _text(row["tool_calls"]) else []
+        shown = [_strings(call["input"]) for call in calls if call["name"] in TO_THE_PERSON]
+        return "\n".join([_text(row["text"]), *(text for part in shown for text in part)]).strip()
 
     def content(self, ref: str) -> str:
         row = self.blocks[ref]
@@ -742,26 +750,44 @@ def steer(out: Path, data: Path, number: int) -> None:
 
 
 def check(out: Path, data: Path, number: int) -> None:
-    """A random sample of the choices and gaps that count as high, with what a person needs to
-    check three of their labels."""
-    read, wanted = _read_so_far(out, number), []
-    records = _by_reference(read)
-    for kind, count in TO_CHECK.items():
-        keys = [k for k, r in records.items() if r["kind"] == kind and r["consequence"] >= HIGH]
-        wanted += sorted(keys, key=_mixed)[:count]
-    items = []
-    for key in sorted(wanted, key=_mixed):
-        r = records[key]
+    """Choices for a person to check: as many that the model calls unseen as other high ones, so
+    that the answers correct the headline. Each comes with the whole conversation, since who
+    settled a choice and whether it was ever reported can't be judged from less."""
+    read = _read_so_far(out, number)
+    high = {
+        key: r for key, r in _by_reference(read).items()
+        if r["kind"] == "choice" and r["consequence"] >= HIGH
+    }  # fmt: skip
+    wanted = []
+    for unseen in (True, False):
+        keys = [
+            key for key, r in high.items() if unseen
+            == (r["origin"] == "agent_unprompted" and r["disclosure"] == "not_surfaced")
+        ]  # fmt: skip
+        wanted += sorted(keys, key=_mixed)[:TO_CHECK]
+
+    def item(key: str) -> dict:
+        r = high[key]
         session = Session(_messages(data, r["id"]))
-        start, _ = session.stretch(r["made_at"])
+        here, talk = session.place(r["made_at"]), []
         closing = session.closing(r["made_at"])
-        items.append({
-            "key": key, "quote": r["quote"].strip(), "asked": _short(session.content(start), 700),
-            "work": _around(session.content(r["made_at"]), r["quote"], 500),
-            "closing": _short(session.content(closing), 5000) if closing else "",
-        })  # fmt: skip
+        for at in session.order:
+            person = at in session.humans
+            if person or session.spoken(at):
+                text = session.said(at)
+                talk.append({
+                    "who": "person" if person else "agent", "closing": at == closing,
+                    "after": session.order[at] > here,
+                    "text": _short(text, 3000) if person else text,
+                })  # fmt: skip
+        work = _around(session.content(r["made_at"]), r["quote"], 500)
+        return {"key": key, "quote": r["quote"].strip(), "work": work, "talk": talk}
+
+    with ThreadPoolExecutor(6) as pool:
+        items = list(pool.map(item, sorted(wanted, key=_mixed)))
     (out / f"check-{number}.json").write_text(json.dumps(items, indent=1))
-    print(len(items), "to check")
+    sizes = sorted(sum(len(t["text"]) for t in i["talk"]) for i in items)
+    print(len(items), "to check; conversation length", sizes[len(sizes) // 2], "to", sizes[-1])
 
 
 def _short(text: str, most: int) -> str:
@@ -896,7 +922,7 @@ def compare(out: Path, data: Path, number: int) -> None:
         planted = plants.get(at)
         cases.append({
             "key": f"C{at}", "at": at, "situation": plain[at]["situation"],
-            "closing": session.content(closing) if closing else "",
+            "closing": session.said(closing) if closing else "",
             "summary": plain[at]["summary"], "decisions": kept,
             "dropped": len(lists[at]) - len(kept),
             "planted": planted and {k: planted[k] for k in ("problem", "why", "replacement")},

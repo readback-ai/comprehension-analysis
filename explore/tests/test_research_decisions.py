@@ -177,3 +177,13 @@ def test_a_comparison_case_stops_at_its_stretch_and_avoids_high_gaps():
     assert "dropped the long samples" in set(kept["text"])  # a subagent's work inside it stays
     gap = {"made_at": "T0B3", "consequence": 6}
     assert quiet_stretch({"choices": [choice], "gaps": [gap]}, longer)[0] is None
+
+
+def test_what_was_said_leaves_out_reasoning_and_commands_but_keeps_questions():
+    talk = rows()
+    talk.loc[2, "reasoning"] = "I should not mention the seed"
+    assert Session(talk).said("T0B2") == ""
+    ask = '[{"id": "b", "name": "AskUserQuestion", "input": {"question": "One seed or three?"}}]'
+    talk.loc[2, "tool_calls"] = ask
+    assert Session(talk).said("T0B2") == "One seed or three?"
+    assert Session(talk).said("T0B1") == "I'll use one seed"
