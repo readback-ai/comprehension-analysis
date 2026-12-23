@@ -74,14 +74,14 @@ function show(d){chosen=d;lines.replaceChildren();const p=$('pick');p.replaceChi
  if(!d){p.textContent='Nothing selected.';p.style.borderColor='';return}
  const[a,b]=pos[d.number];on.forEach(n=>{if(n!==d.number)lines.append(sv('line',{x1:a,y1:b,x2:pos[n][0],y2:pos[n][1],stroke:'var(--mute)','stroke-width':1.5}))});
  p.style.borderColor=d.c?'var(--choice)':'var(--gap)';p.append(el('div','',''));p.firstChild.style.color='var(--ink)';p.firstChild.textContent=plain(d.description);
- p.append(d.c?`Choice, consequence ${d.consequence}. ${STAND.find(s=>s[0]===d.standing)[1]}. ${BUILT[d.built]||''}. ${d.gaps.length?`Undermined by ${d.gaps.length} gap${d.gaps.length>1?'s':''}.`:'No gap undermines it.'}`:`Gap, consequence ${d.consequence}. ${plain(d.effect)}`)}
+ p.append(d.c?`Choice, consequence ${d.consequence}. ${STAND.find(s=>s[0]===d.standing)[1]}. ${BUILT[d.built]||''}. ${d.gaps.length?`Linked to ${d.gaps.length} gap${d.gaps.length>1?'s':''}.`:'No gap is linked to it.'}`:`Gap, consequence ${d.consequence}. ${plain(d.effect)}`)}
 function more(d){const o=el('div','more');o.append(el('div','mute',`At ${d.made_at}, minute ${Math.round(d.minute)}${d.quote_ok?'':' (quote not found there)'}`),el('pre','',d.quote),el('div','','Main alternative: '+plain(d.alternative)));
  if(d.c&&d.built_at)o.append(el('div','mute','Seen in the work at '+d.built_at));return o}
 STAND.forEach(([k,t,why])=>{const l=sort(D.choices.filter(c=>c.standing===k));if(!l.length)return;$('choices').append(el('h3','',`${t} (${l.length})`),el('p','mute',why));
  l.forEach(d=>{const x=el('details'),s=el('summary');x.id='d'+d.number;s.append(el('span','n',d.consequence),el('span','',plain(d.description)),el('span','state'+(['differs','not_done'].includes(d.built)?' bad':''),BUILT[d.built]||''));x.append(s,more({...d,c:true}));$('choices').append(x);
   if(d.gaps.length){const u=el('ul','under');sort(d.gaps.map(n=>by[n])).forEach(g=>u.append(el('li','',plain(g.effect))));$('choices').append(u)}})});
 sort(D.gaps).forEach(d=>{const x=el('details','g'),s=el('summary'),m=el('span');x.id='d'+d.number;m.append(el('div','',plain(d.description)),el('div','mute',plain(d.effect)));s.append(el('span','n',d.consequence),m,el('span','state',`${NOTICED[d.noticed_by]||''}, ${OUT[d.outcome]||''}`));
- const o=more({...d,c:false});if((d.undermines||[]).length)o.append(el('div','','Undermines: '+d.undermines.map(n=>plain(by[n].description)).join(' ')));x.append(s,o);$('gaps').append(x)});
+ const o=more({...d,c:false});if((d.undermines||[]).length)o.append(el('div','','Linked to: '+d.undermines.map(n=>plain(by[n].description)).join(' ')));x.append(s,o);$('gaps').append(x)});
 const asked=/^#d\d+$/.test(location.hash)&&$(location.hash.slice(1));
 show(asked?by[+location.hash.slice(2)]:D.gaps.length?by[sort(D.gaps)[0].number]:null);
 if(asked){asked.open=true;asked.scrollIntoView({block:'center'})}

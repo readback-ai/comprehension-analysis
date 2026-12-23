@@ -976,6 +976,8 @@ def overview(out: Path, data: Path, number: int) -> None:
     """A project's sessions together, and a page for each."""
     read = _read_so_far(out, number)
     grouped = json.loads((out / f"claims-{number}.json").read_text())
+    for item in grouped["claims"] + grouped["addressed_later"]:  # the judge cites as it writes
+        item.update({key: _plain(text) for key, text in item.items() if isinstance(text, str)})
     cases = json.loads((out / f"practice-{number}.json").read_text())
     cases.sort(key=lambda case: _mixed(case["key"]))
     total = pd.read_csv(data / "ai-rnd" / "project_key.csv").set_index("number").loc[number]
