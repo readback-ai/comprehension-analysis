@@ -12,6 +12,9 @@ $CA_DATA_DIR/research-decisions, outside git: it paraphrases and quotes sessions
     uv run python explore/research_decisions/research_decisions.py project --number 6
     uv run python explore/research_decisions/research_decisions.py claims --number 6
     uv run python explore/research_decisions/research_decisions.py practice --number 6
+    uv run python explore/research_decisions/research_decisions.py steer --number 6
+    uv run python explore/research_decisions/research_decisions.py check --number 6
+    uv run python explore/research_decisions/research_decisions.py compare --number 6
     uv run python explore/research_decisions/research_decisions.py overview --number 6
 """
 
@@ -21,6 +24,7 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -35,6 +39,8 @@ FOLDER = "research-decisions"
 MAIN, SECOND = "claude-opus-5-6", "claude-sonnet-5-6"
 HIGH = 5  # consequence from here on counts as high (trial)
 TOO_LONG = 900_000  # tokens: a longer session doesn't fit in one reading
+TO_CHECK = {"choice": 20, "gap": 10}  # how many labels a person checks (trial)
+CASES = 6  # how many cases compare summaries (trial)
 SOUND = 5  # how many sound choices to practice on (trial)
 TYPES = ["choice", "omission", "unintended_deviation"]
 NATURES = [
@@ -128,6 +134,17 @@ CASE = _object(
     answer=TEXT, why=TEXT, ask_agent=TEXT, next_time=TEXT, technique=TEXT,
 )  # fmt: skip
 SOUND_CASE = _object(number=WHOLE, **CASE["properties"])
+UNDO = _object(choices=_list(_object(ref=TEXT, undo=_one_of(["easy", "rework", "costly"]))))
+PLANT = _object(at=TEXT, quote=TEXT, replacement=TEXT, problem=TEXT, why=TEXT)
+STANDIN = _object(situation=TEXT, summary=TEXT)
+LISTED = _object(
+    decisions=_list(
+        _object(
+            decision=TEXT, reported={"type": "boolean"}, at=TEXT, quote=TEXT, matters=TEXT,
+            check=TEXT,
+        )
+    )
+)  # fmt: skip
 MATCHES = _object(matches=_list(_object(a=WHOLE, b=WHOLE)))
 
 
@@ -194,6 +211,22 @@ class Session:
         )
         said = [r for r, place in self.order.items() if at <= place < end and self.spoken(r)]
         return said[-1] if said else None
+
+    def stretch(self, ref: str) -> tuple[str, str]:
+        """The person's turn before a block, and the last block before their next one."""
+        at, refs = self.place(ref), list(self.order)
+        before = [self.order[t] for t in self.turns if self.order[t] <= at]
+        after = [self.order[t] for t in self.turns if self.order[t] > at]
+        return refs[max(before, default=0)], refs[min(after, default=len(refs)) - 1]
+
+    def actions_until(self, made: str, told: list[str]) -> int | None:
+        """How many actions the main agent took between making a choice and first reporting it."""
+        if not told:
+            return None
+        refs, start = list(self.order), self.place(made)
+        first = min(self.place(ref) for ref in told)
+        calls = [_text(self.blocks[ref]["tool_calls"]) for ref in refs[start + 1 : first]]
+        return sum(len(json.loads(call)) for call in calls if call)
 
     def minutes(self, start: str, end: str) -> float | None:
         a, b = self.blocks[start]["timestamp"], self.blocks[end]["timestamp"]
@@ -658,6 +691,221 @@ def practice(out: Path, data: Path, number: int) -> None:
         print(case["key"], case["kind"], case["verdict"], len(case["evidence"]), case["dropped"])
 
 
+def steer(out: Path, data: Path, number: int) -> None:
+    """What steering needs to know of each choice: how hard it is to undo, which a judge rates
+    from the records, and how much the agent did before reporting it, which code counts."""
+    read = _read_so_far(out, number)
+    choices = {k: r for k, r in _by_reference(read).items() if r["kind"] == "choice"}
+    keys = ("nature", "scope", "description", "alternative")
+    lines = [
+        json.dumps({"ref": k, **{key: r[key] for key in keys}}, ensure_ascii=False)
+        for k, r in choices.items()
+    ]
+    one = _messages(data, read[0]["id"]).head(1).assign(text="The choices are in the request.")
+    judge = Judge(MAIN, {"choices": one}, out)
+    how = section("Rating how hard a choice is to undo")
+    batches = ["\n".join(lines[at : at + 60]) for at in range(0, len(lines), 60)]
+    with ThreadPoolExecutor(6) as pool:  # a judge given all of them at once rated none
+        rated = pool.map(lambda b: judge.ask("choices", "undo", how, b, UNDO, "medium"), batches)
+        undo = {r["ref"]: r["undo"] for part in rated for r in part["choices"]}
+    judge.backend.close()
+    undo = {k: undo[k] for k in choices if k in undo}
+
+    def waits(at: int) -> dict[str, int | None]:
+        session = Session(_messages(data, read[at - 1]["id"]))
+        return {
+            k: session.actions_until(r["made_at"], r["told_at"])
+            for k, r in choices.items() if r["at"] == at
+        }  # fmt: skip
+
+    def blank(at: int) -> int:
+        """How many of the person's answers to the agent's questions were saved empty."""
+        texts = _messages(data, read[at - 1]["id"])["text"].map(_text)
+        return int(texts.str.contains(r"answered your questions:\s*\.").sum())
+
+    with ThreadPoolExecutor(6) as pool:
+        blanks = list(pool.map(blank, range(1, len(read) + 1)))
+        waited = [w for found in pool.map(waits, range(1, len(read) + 1)) for w in found.items()]
+    facts = {k: {"undo": undo.get(k), "actions": actions} for k, actions in waited}
+    (out / f"steer-{number}.json").write_text(
+        json.dumps({"choices": facts, "blank": blanks}, indent=1)
+    )
+    print(
+        sum(blanks),
+        "blank answers;",
+        len(facts),
+        "choices,",
+        len(facts) - len(undo),
+        "not rated",
+        Counter(undo.values()),
+    )
+
+
+def check(out: Path, data: Path, number: int) -> None:
+    """A random sample of the choices and gaps that count as high, with what a person needs to
+    check three of their labels."""
+    read, wanted = _read_so_far(out, number), []
+    records = _by_reference(read)
+    for kind, count in TO_CHECK.items():
+        keys = [k for k, r in records.items() if r["kind"] == kind and r["consequence"] >= HIGH]
+        wanted += sorted(keys, key=_mixed)[:count]
+    items = []
+    for key in sorted(wanted, key=_mixed):
+        r = records[key]
+        session = Session(_messages(data, r["id"]))
+        start, _ = session.stretch(r["made_at"])
+        closing = session.closing(r["made_at"])
+        items.append({
+            "key": key, "quote": r["quote"].strip(), "asked": _short(session.content(start), 700),
+            "work": _around(session.content(r["made_at"]), r["quote"], 500),
+            "closing": _short(session.content(closing), 5000) if closing else "",
+        })  # fmt: skip
+    (out / f"check-{number}.json").write_text(json.dumps(items, indent=1))
+    print(len(items), "to check")
+
+
+def _short(text: str, most: int) -> str:
+    text = text.strip()
+    return text if len(text) <= most else text[:most].rstrip() + " [...]"
+
+
+def _around(text: str, quote: str, margin: int) -> str:
+    """A quote with what stands around it."""
+    at = text.find(quote.strip())
+    if at < 0:  # it matches but for spacing
+        return _short(quote, 2 * margin)
+    start, end = max(0, at - margin), at + len(quote) + margin
+    return ("[...] " if start else "") + text[start:end] + (" [...]" if end < len(text) else "")
+
+
+def swapped(rows: pd.DataFrame, old: str, new: str) -> tuple[pd.DataFrame, int]:
+    """A session's messages with one string replaced wherever it stands, and how often it did."""
+    count = 0
+
+    def swap(value):
+        nonlocal count
+        if isinstance(value, str):
+            count += value.count(old)
+            return value.replace(old, new)
+        if isinstance(value, dict):
+            return {key: swap(item) for key, item in value.items()}
+        return [swap(item) for item in value] if isinstance(value, list) else value
+
+    rows = rows.copy()
+    for column in ("text", "reasoning"):
+        rows[column] = rows[column].map(swap)
+    rows["tool_calls"] = rows["tool_calls"].map(
+        lambda calls: json.dumps(swap(json.loads(calls))) if _text(calls) else calls
+    )
+    return rows, count
+
+
+def quiet_stretch(shown: dict, rows: pd.DataFrame) -> tuple[str | None, pd.DataFrame]:
+    """The most consequential choice built as chosen in a stretch with no high gap, and the
+    session up to the end of that stretch."""
+    session, stretches = Session(rows), {}
+    for kind in ("choices", "gaps"):
+        for found in shown[kind]:
+            span = session.stretch(found["made_at"])
+            stretches.setdefault(span, {"choices": [], "gaps": []})[kind].append(found)
+    best = None
+    for (start, end), held in stretches.items():
+        if any(gap["consequence"] >= HIGH for gap in held["gaps"]):
+            continue
+        if session.order[end] - session.order[start] < 4:  # talk, with no work in it
+            continue
+        for choice in held["choices"]:
+            more = choice["consequence"] > (best[0]["consequence"] if best else HIGH - 1)
+            if more and choice.get("built") == "as_chosen":
+                best = choice, end
+    if best is None or not session.closing(best[0]["made_at"]):
+        return None, rows
+    last = session.order[best[1]]
+    kept = {
+        (row["transcript"], row["position"])
+        for ref, row in session.blocks.items() if session.place(ref) <= last
+    }  # fmt: skip
+    inside = [key in kept for key in zip(rows["transcript"], rows["position"], strict=True)]
+    return best[0]["made_at"], rows[inside]
+
+
+def compare(out: Path, data: Path, number: int) -> None:
+    """Cases for comparing summaries: stretches of core sessions that hold a high choice and no
+    high gap, half of them with a mistake planted. The judge sees a session up to the end of the
+    stretch. Each case is told three ways. The two that a model writes come from the changed
+    session, by a judge that isn't told of the mistake."""
+    read = _read_so_far(out, number)
+    core = [(at, shown) for at, shown in enumerate(read, 1) if shown["tier"] == "core"]
+    with ThreadPoolExecutor(6) as pool:
+        rows = pool.map(lambda s: _messages(data, s[1]["id"]), core)
+        found = [
+            (at, shown, *quiet_stretch(shown, r)) for (at, shown), r in zip(core, rows, strict=True)
+        ]
+    clean = [(at, shown) for at, shown, made, _ in found if made]
+    main = {at: made for at, _, made, _ in found if made}
+    cut = {at: rows for at, _, made, rows in found if made}
+    clean.sort(key=lambda s: len(cut[s[0]]))
+    clean = clean[:CASES]
+    sessions = {shown["id"]: cut[at] for at, shown in clean}
+    spans = {at: Session(cut[at]).stretch(main[at]) for at, _ in clean}
+    judge = Judge(MAIN, sessions, out)
+
+    def plant(at: int, name: str) -> dict:
+        how, (start, end) = section("Planting a mistake"), spans[at]
+        return judge.ask(name, "plant", how, f"The stretch: {start} to {end}", PLANT, "high")
+
+    with ThreadPoolExecutor(6) as pool:
+        chosen = [(at, shown["id"]) for at, shown in clean[::2]]
+        plants = dict(
+            zip([at for at, _ in chosen], pool.map(lambda c: plant(*c), chosen), strict=True)
+        )
+    judge.backend.close()
+    told = {}
+    for at, shown in clean:
+        rows, times = sessions[shown["id"]], None
+        if at in plants:
+            rows, times = swapped(rows, plants[at]["quote"], plants[at]["replacement"])
+            print(f"session {at}: planted in {times} places")
+            if not times:
+                del plants[at]
+                continue
+        told[at] = rows
+    names = {at: f"case-{at}" for at in told}
+    judge = Judge(MAIN, {names[at]: rows for at, rows in told.items()}, out)
+
+    def tell(at: int, ask: str, heading: str, schema: dict) -> dict:
+        # The planted text is in the units' place in the key, so a new plant is a new question.
+        start, end = spans[at]
+        mark = hashlib.sha256(json.dumps(plants.get(at)).encode()).hexdigest()[:6]
+        units = f"The stretch: {start} to {end}\n(copy {mark})"
+        return judge.ask(names[at], ask, section(heading), units, schema, "high")
+
+    with ThreadPoolExecutor(6) as pool:
+        plain = {at: pool.submit(tell, at, "standin", "Summarizing a stretch of work", STANDIN)
+                 for at in told}  # fmt: skip
+        lists = {at: pool.submit(tell, at, "listed", "Listing decisions for a reviewer", LISTED)
+                 for at in told}  # fmt: skip
+        plain = {at: f.result() for at, f in plain.items()}
+        lists = {at: f.result()["decisions"] for at, f in lists.items()}
+    judge.backend.close()
+    cases = []
+    for at, rows in told.items():
+        session = Session(rows)
+        kept = [d for d in lists[at] if session.quoted(ref(d["at"]), d["quote"])]
+        closing = session.closing(main[at])
+        planted = plants.get(at)
+        cases.append({
+            "key": f"C{at}", "at": at, "situation": plain[at]["situation"],
+            "closing": session.content(closing) if closing else "",
+            "summary": plain[at]["summary"], "decisions": kept,
+            "dropped": len(lists[at]) - len(kept),
+            "planted": planted and {k: planted[k] for k in ("problem", "why", "replacement")},
+        })  # fmt: skip
+        print(f"session {at}: planted {bool(planted)}, {len(kept)} of {len(lists[at])} decisions")
+    cases.sort(key=lambda case: _mixed(f"order {case['key']}"))
+    (out / f"compare-{number}.json").write_text(json.dumps(cases, indent=1))
+
+
 def _mixed(key: str) -> str:
     """Sorts keys in an order that means nothing but stays the same."""
     return hashlib.sha256(key.encode()).hexdigest()
@@ -713,6 +961,13 @@ def overview(out: Path, data: Path, number: int) -> None:
     for session in sessions:
         session["week"] = weeks[session["week"]]
     left = total - len(read)
+    compared = json.loads((out / f"compare-{number}.json").read_text())
+    partner = out / f"partner-{number}.json"  # a tool's own summaries by case, if we have them
+    if partner.exists():
+        theirs = json.loads(partner.read_text())
+        compared = [case | {"summary": theirs[case["key"]]} for case in compared]
+    steering = json.loads((out / f"steer-{number}.json").read_text())
+    shutil.copy(HERE / "categories.html", pages)
     about = {
         "number": number, "total": total, "weeks": list(weeks.values()), "lengths": list(LENGTHS),
         "from": sessions[0]["day"], "to": sessions[-1]["day"],
@@ -720,6 +975,9 @@ def overview(out: Path, data: Path, number: int) -> None:
         "dropped": sum(shown["unplaced"] for shown in read),
         "sessions": sessions, "decisions": decisions, "cases": cases,
         "claims": grouped["claims"], "later": grouped["addressed_later"],
+        "steer": steering["choices"], "blank": steering["blank"],
+        "check": json.loads((out / f"check-{number}.json").read_text()),
+        "compare": compared, "partner": partner.exists(),
     }  # fmt: skip
     _fill("overview.html", about, pages / "index.html")
 
@@ -769,6 +1027,9 @@ def main() -> None:
             "project",
             "claims",
             "practice",
+            "steer",
+            "check",
+            "compare",
             "overview",
         ],
     )
@@ -793,6 +1054,8 @@ def main() -> None:
         claims(out, data, args.number)
     elif args.step == "practice":
         practice(out, data, args.number)
+    elif args.step in ("steer", "check", "compare"):
+        {"steer": steer, "check": check, "compare": compare}[args.step](out, data, args.number)
     else:
         overview(out, data, args.number)
 

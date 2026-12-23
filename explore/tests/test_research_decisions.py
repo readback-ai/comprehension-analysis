@@ -7,7 +7,16 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "research_decisions"))
-from research_decisions import Session, kappa, listed, record, section, standing  # noqa: E402
+from research_decisions import (  # noqa: E402
+    Session,
+    kappa,
+    listed,
+    quiet_stretch,
+    record,
+    section,
+    standing,
+    swapped,
+)
 
 
 def rows():
@@ -130,3 +139,41 @@ def test_transcripts_are_numbered_in_the_order_they_started():
     assert session.content("T0B0").strip() == "dropped the long samples"
     assert session.humans == ["T1B0", "T1B4"]
     assert not session.spoken("T0B0") and session.spoken("T1B1")
+
+
+def test_actions_before_a_choice_is_reported():
+    session = Session(rows())
+    assert session.actions_until("T0B1", ["T0B3"]) == 1  # the training run comes between
+    assert session.actions_until("T0B2", ["T0B3"]) == 0
+    assert session.actions_until("T0B3", ["T0B1"]) == 0  # said before it was done
+    assert session.actions_until("T0B2", []) is None
+
+
+def test_a_stretch_runs_from_one_turn_to_the_next():
+    session = Session(rows())
+    assert session.stretch("T0B2") == ("T0B0", "T0B3")
+    assert session.stretch("T0B5") == ("T0B4", "T0B5")
+
+
+def test_a_planted_change_reaches_commands_and_leaves_the_original_alone():
+    before = rows()
+    after, times = swapped(before, "--seed 0", "--seed 1")
+    assert times == 1
+    assert "--seed 1" in Session(after).content("T0B2")
+    assert "--seed 0" in Session(before).content("T0B2")
+    assert swapped(before, "not there", "x")[1] == 0
+
+
+def test_a_comparison_case_stops_at_its_stretch_and_avoids_high_gaps():
+    longer = rows()
+    longer.loc[longer["position"].eq(4) & longer["transcript"].eq("main"), "position"] = 5
+    longer.loc[longer["text"].eq("B still wins"), "position"] = 6
+    extra = longer.iloc[[1]].assign(position=4, text="Checking", timestamp=longer.timestamp[3])
+    longer = pd.concat([longer, extra]).sort_values(["transcript", "position"])
+    choice = {"made_at": "T0B2", "consequence": 5, "built": "as_chosen"}
+    made, kept = quiet_stretch({"choices": [choice], "gaps": []}, longer)
+    assert made == "T0B2"
+    assert "B still wins" not in set(kept["text"])
+    assert "dropped the long samples" in set(kept["text"])  # a subagent's work inside it stays
+    gap = {"made_at": "T0B3", "consequence": 6}
+    assert quiet_stretch({"choices": [choice], "gaps": [gap]}, longer)[0] is None
