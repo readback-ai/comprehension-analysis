@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Research oversight: demo</title>
+<style>
+:root{color-scheme:light dark;--line:color-mix(in srgb,currentColor 18%,transparent)}
+body{font:16px/1.5 system-ui,sans-serif;max-width:680px;margin:48px auto;padding:0 20px}
+h1{font-size:26px;margin:0 0 8px}a.card{display:block;border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:14px 0;color:inherit;text-decoration:none}
+a.card:hover{border-color:currentColor}.card b{font-size:18px}.card span,footer{display:block;opacity:.75;font-size:14px}footer{margin-top:32px;border-top:1px solid var(--line);padding-top:14px}
+</style>
+<h1>Research oversight: demo</h1>
+<p>What an AI agent decided in two research projects, what it told the researcher, and what was left unresolved.</p>
+<div id="list"></div>
+<footer>Preliminary findings. A model wrote the labels, and no person has confirmed them. Names of tools and organizations are changed, and links, paths and ids are removed. Based on sessions from <a href="https://huggingface.co/datasets/SALT-NLP/SWE-chat">SWE-chat</a> (SALT-NLP, <a href="https://arxiv.org/abs/2604.20779">arXiv 2604.20779</a>), used under <a href="https://opendatacommons.org/licenses/by/1-0/">ODC-By 1.0</a>.</footer>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+for(const p of JSON.parse(document.getElementById('data').textContent)){const a=document.createElement('a'),b=document.createElement('b'),d=document.createElement('div'),s=document.createElement('span');a.className='card';a.href=`project-${p.number}/index.html`;b.textContent=`Project ${p.number}`;d.textContent=p.about;s.textContent=`${p.sessions} sessions, ${p.from} to ${p.to}`;a.append(b,d,s);document.getElementById('list').append(a)}
+</script>

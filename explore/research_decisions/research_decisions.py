@@ -972,8 +972,8 @@ LEFT = "outside these dates, started by a script, too long or failed"
 LENGTHS = {"1 to 2 turns": 2, "3 to 5 turns": 5, "6 to 10 turns": 10, "over 10 turns": 10**9}
 
 
-def overview(out: Path, data: Path, number: int) -> None:
-    """A project's sessions together, and a page for each."""
+def _together(out: Path, data: Path, number: int) -> tuple[list[dict], dict]:
+    """A project's sessions, and what its pages show of them."""
     read = _read_so_far(out, number)
     grouped = json.loads((out / f"claims-{number}.json").read_text())
     for item in grouped["claims"] + grouped["addressed_later"]:  # the judge cites as it writes
@@ -982,11 +982,8 @@ def overview(out: Path, data: Path, number: int) -> None:
     cases.sort(key=lambda case: _mixed(case["key"]))
     total = pd.read_csv(data / "ai-rnd" / "project_key.csv").set_index("number").loc[number]
     total = int(total["core"] + total["adjacent"])
-    pages = out / "view" / f"project-{number}"
-    pages.mkdir(parents=True, exist_ok=True)
     sessions, decisions = [], []
     for at, shown in enumerate(read):
-        _fill("sample.html", shown, pages / f"session-{at + 1}.html", quiet=True)
         day = pd.Timestamp(shown["started_at"])
         monday = (day - pd.Timedelta(days=day.weekday())).normalize()
         turns = int(shown["human_turns"])
@@ -1019,8 +1016,7 @@ def overview(out: Path, data: Path, number: int) -> None:
     steering = json.loads((out / f"steer-{number}.json").read_text())
     intro = out / f"about-{number}.json"  # what the project is, and an example worth showing
     intro = json.loads(intro.read_text()) if intro.exists() else {}
-    shutil.copy(HERE / "categories.html", pages)
-    about = {
+    return read, {
         "number": number, "total": total, "weeks": list(weeks.values()), "lengths": list(LENGTHS),
         "from": sessions[0]["day"], "to": sessions[-1]["day"],
         "left": f"{left} are left out: {LEFT}. " if left else "",
@@ -1031,7 +1027,99 @@ def overview(out: Path, data: Path, number: int) -> None:
         "check": json.loads((out / f"check-{number}.json").read_text()),
         "compare": compared, "partner": partner.exists(), "intro": intro,
     }  # fmt: skip
+
+
+def overview(out: Path, data: Path, number: int) -> None:
+    """A project's sessions together, and a page for each."""
+    read, about = _together(out, data, number)
+    pages = out / "view" / f"project-{number}"
+    pages.mkdir(parents=True, exist_ok=True)
+    for at, shown in enumerate(read):
+        _fill("sample.html", shown, pages / f"session-{at + 1}.html", quiet=True)
+    shutil.copy(HERE / "categories.html", pages)
     _fill("overview.html", about, pages / "index.html")
+
+
+# What can lead back to a person or a repo, whatever its name
+TRACES = [
+    (r"https?://(?!localhost)[^\s\"'<>)\]`,]+", "[link]"),
+    (r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b", "[email]"),
+    (r"(?:/(?:Users|home|workspaces?|root|mnt)|~)/[^\s\"'<>)\]`,]+", "[path]"),
+    (r"\b(?=\w*\d)(?=\w*[a-f])[0-9a-f]{7,64}\b", "[id]"),
+    (r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", "[id]"),
+]
+WITHHELD = "Details withheld from this demo."
+
+
+def anonymous(value, names: dict[str, str]):
+    """The same value with names replaced, and links, paths and ids taken out of every text."""
+    if isinstance(value, dict):
+        return {key: anonymous(item, names) for key, item in value.items()}
+    if isinstance(value, list):
+        return [anonymous(item, names) for item in value]
+    if not isinstance(value, str):
+        return value
+    text = re.sub(r"/workspaces?/[\w.-]+/", "", _plain(value))  # a path inside the repo can stay
+    for pattern, instead in reversed(TRACES):
+        text = re.sub(pattern, instead, text)
+    for name, instead in names.items():  # but not inside a longer word
+        for old, new in ((name, instead), (name.lower(), instead.lower()),
+                         (name.upper(), instead.upper())):  # fmt: skip
+            text = re.sub(rf"(?<![A-Za-z]){re.escape(old)}(?![a-z])", new, text)
+    return re.sub(r"\n\s*\[path\]\s*$", "", text)
+
+
+def traces(shown: dict, names: dict[str, str]) -> list[str]:
+    """What anonymous() should have caught, and any name in any form, even inside a word."""
+    text = json.dumps(shown, ensure_ascii=False)
+    found = [match.group() for pattern, _ in TRACES for match in re.finditer(pattern, text)]
+    whole = [
+        name for name in names if re.search(rf"(?<![a-z]){re.escape(name)}(?![a-z])", text, re.I)
+    ]
+    return found + whole
+
+
+def demo(out: Path, data: Path, number: int) -> None:
+    """A project's pages to show others: no sessions' own pages, names or ids. Read it all before
+    you share it. The names to replace are kept with the data, not here."""
+    hide = json.loads((out / f"demo-names-{number}.json").read_text())
+    _, about = _together(out, data, number)
+    about |= {"demo": True, "checks": len(about["check"]), "check": []}
+    closed = {at - 1 for at in hide["withhold"]}  # sessions whose text stays out altogether
+    for at, session in enumerate(about["sessions"]):
+        session.pop("page")
+        if at in closed:
+            session["question"] = WITHHELD
+    for found in about["decisions"]:
+        if found["s"] in closed:
+            found.update({key: WITHHELD for key in ("description", "effect") if found.get(key)})
+    mine = tuple(f"S{at + 1}D" for at in closed)
+    about["cases"] = [case for case in about["cases"] if not case["key"].startswith(mine)]
+    about["compare"] = [case for case in about["compare"] if case["at"] - 1 not in closed]
+    for kind in ("cases", "compare"):  # single cases that say too much about the person or repo
+        about[kind] = [case for case in about[kind] if case["key"] not in hide["drop"]]
+    about["later"] = [
+        fix
+        | ({"why": WITHHELD} if fix["gap"].startswith(mine) or fix["by"].startswith(mine) else {})
+        for fix in about["later"]
+    ]
+    for case in about["cases"]:
+        for shown in case["evidence"]:
+            shown.pop("at", None)
+    about = anonymous(about, hide["names"])
+    if left := traces(about, hide["names"]):
+        raise SystemExit(
+            f"Not written: {len(left)} traces are left, such as {sorted(set(left))[:8]}"
+        )
+    pages = out / "demo" / f"project-{number}"
+    pages.mkdir(parents=True, exist_ok=True)
+    shutil.copy(HERE / "categories.html", pages)
+    _fill("overview.html", about, pages / "index.html")
+    card = {key: about[key] for key in ("number", "from", "to")}
+    card |= {"about": about["intro"].get("about", ""), "sessions": len(about["sessions"])}
+    (pages / "card.json").write_text(json.dumps(card))
+    cards = [json.loads(path.read_text()) for path in (out / "demo").glob("project-*/card.json")]
+    _fill("demo.html", sorted(cards, key=lambda card: -card["number"]), out / "demo" / "index.html")
 
 
 def _fill(template: str, shown, path: Path, quiet: bool = False) -> None:
@@ -1083,6 +1171,7 @@ def main() -> None:
             "check",
             "compare",
             "overview",
+            "demo",
         ],
     )
     parser.add_argument("--sessions", type=int, help="only the first N picked")
@@ -1110,7 +1199,7 @@ def main() -> None:
     elif args.step in ("steer", "check", "compare"):
         {"steer": steer, "check": check, "compare": compare}[args.step](out, data, args.number)
     else:
-        overview(out, data, args.number)
+        {"overview": overview, "demo": demo}[args.step](out, data, args.number)
 
 
 if __name__ == "__main__":

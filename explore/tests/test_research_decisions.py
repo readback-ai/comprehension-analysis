@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "research_decisions"))
 from research_decisions import (  # noqa: E402
     Judge,
     Session,
+    anonymous,
     kappa,
     launched,
     listed,
@@ -20,6 +21,7 @@ from research_decisions import (  # noqa: E402
     section,
     standing,
     swapped,
+    traces,
 )
 
 
@@ -208,3 +210,19 @@ def test_a_judge_that_closes_leaves_the_folders_of_the_others(tmp_path, monkeypa
     assert not first.backend.folder.exists()
     assert prompt.exists()
     second.backend.close()
+
+
+def test_a_demo_shows_no_names_links_paths_or_ids():
+    names = {"Fable": "Quill"}
+    said = {
+        "a": ["Fable uses FABLE_URL and ~/.fable/fable.db", "fabled, at 20260802"],
+        "b": "See https://github.com/x/y/pull/6, /home/ann/plans/z.md and 4262dae by ann@x.org",
+        "n": 3,
+    }
+    shown = anonymous(said, names)
+    assert shown == {
+        "a": ["Quill uses QUILL_URL and [path]", "fabled, at 20260802"],
+        "b": "See [link], [path] and [id] by [email]",
+        "n": 3,
+    }
+    assert traces(said, names) and not traces(shown, names)
