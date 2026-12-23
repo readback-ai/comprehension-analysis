@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "research_decisions"))
 from research_decisions import (  # noqa: E402
     Session,
     kappa,
+    launched,
     listed,
     quiet_stretch,
     record,
@@ -187,3 +188,10 @@ def test_what_was_said_leaves_out_reasoning_and_commands_but_keeps_questions():
     talk.loc[2, "tool_calls"] = ask
     assert Session(talk).said("T0B2") == "One seed or three?"
     assert Session(talk).said("T0B1") == "I'll use one seed"
+
+
+def test_a_script_started_the_one_message_sessions_that_open_alike():
+    same = "Write the missing turns of this conversation, and keep to the format below. Part "
+    openings = {"a": same + "1", "b": same + "2", "c": same + "3", "d": "Fix the loss", "e": ""}
+    assert launched(openings) == {"a", "b", "c"}
+    assert launched({"a": same, "b": same}) == set()

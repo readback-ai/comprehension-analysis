@@ -539,15 +539,31 @@ def sample(out: Path, data: Path, number: int) -> None:
     _fill("sample.html", shown, out / "sample.html")
 
 
-def project(out: Path, data: Path, number: int, count: int | None) -> None:
+def launched(openings: dict[str, str]) -> set[str]:
+    """Sessions a script started, given how each one-message session opens: three or more that
+    begin with the same words."""
+    starts = {name: text.strip()[:60] for name, text in openings.items()}
+    common = {text for text, n in Counter(starts.values()).items() if n >= 3 and text}
+    return {name for name, text in starts.items() if text in common}
+
+
+def project(out: Path, data: Path, number: int, count: int | None, since: str | None) -> None:
     """Every session of one project that fits in a reading, the shortest first: each is read
     once, with no second reading and no second model."""
     corpus = pd.read_csv(data / "ai-rnd" / "corpus.csv")
     numbers = pd.read_csv(data / "ai-rnd" / "project_key.csv")[["number", "source", "project"]]
     corpus = corpus.merge(numbers, on=["source", "project"])
     ours = corpus[(corpus["number"] == number) & corpus["in_population"].astype(bool)]
+    ours = ours[ours["started_at"] >= (since or "")]
+    openings = {}
+    for name in ours.loc[ours["human_turns"] <= 1, "session_id"]:
+        session = Session(_messages(data, name))
+        openings[name] = session.content(next(iter(session.humans))) if session.humans else ""
+    ours = ours[~ours["session_id"].isin(launched(openings))]
     fits = ours[ours["rendered_tokens"] <= TOO_LONG].sort_values("rendered_tokens").head(count)
-    print(f"{len(ours)} sessions, {len(fits)} to read", flush=True)
+    print(
+        f"{len(ours)} sessions, {len(fits)} to read, {len(launched(openings))} scripted", flush=True
+    )
     folder = out / f"project-{number}"
     folder.mkdir(exist_ok=True)
     sessions = {name: _messages(data, name) for name in fits["session_id"]}
@@ -947,6 +963,7 @@ KEPT = [
     "engagement", "verification", "checked_by", "fidelity", "built", "noticed_by", "outcome",
     "undermines", "minutes_to_engagement", "description", "effect",
 ]  # fmt: skip
+LEFT = "outside these dates, started by a script, too long or failed"
 LENGTHS = {"1 to 2 turns": 2, "3 to 5 turns": 5, "6 to 10 turns": 10, "over 10 turns": 10**9}
 
 
@@ -993,17 +1010,19 @@ def overview(out: Path, data: Path, number: int) -> None:
         theirs = json.loads(partner.read_text())
         compared = [case | {"summary": theirs[case["key"]]} for case in compared]
     steering = json.loads((out / f"steer-{number}.json").read_text())
+    intro = out / f"about-{number}.json"  # what the project is, and an example worth showing
+    intro = json.loads(intro.read_text()) if intro.exists() else {}
     shutil.copy(HERE / "categories.html", pages)
     about = {
         "number": number, "total": total, "weeks": list(weeks.values()), "lengths": list(LENGTHS),
         "from": sessions[0]["day"], "to": sessions[-1]["day"],
-        "left": f"{left} are left out: too long, failed or not read yet. " if left else "",
+        "left": f"{left} are left out: {LEFT}. " if left else "",
         "dropped": sum(shown["unplaced"] for shown in read),
         "sessions": sessions, "decisions": decisions, "cases": cases,
         "claims": grouped["claims"], "later": grouped["addressed_later"],
         "steer": steering["choices"], "blank": steering["blank"],
         "check": json.loads((out / f"check-{number}.json").read_text()),
-        "compare": compared, "partner": partner.exists(),
+        "compare": compared, "partner": partner.exists(), "intro": intro,
     }  # fmt: skip
     _fill("overview.html", about, pages / "index.html")
 
@@ -1061,6 +1080,7 @@ def main() -> None:
     )
     parser.add_argument("--sessions", type=int, help="only the first N picked")
     parser.add_argument("--number", type=int, default=5, help="which session, or project")
+    parser.add_argument("--since", help="only sessions of the project that began on or after this")
     args = parser.parse_args()
     data = load_settings().data_dir
     out = data / FOLDER
@@ -1075,7 +1095,7 @@ def main() -> None:
     elif args.step == "sample":
         sample(out, data, args.number)
     elif args.step == "project":
-        project(out, data, args.number, args.sessions)
+        project(out, data, args.number, args.sessions, args.since)
     elif args.step == "claims":
         claims(out, data, args.number)
     elif args.step == "practice":
