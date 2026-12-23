@@ -6,8 +6,11 @@ from pathlib import Path
 
 import pandas as pd
 
+from comprehension_analysis import judge_claude_code
+
 sys.path.insert(0, str(Path(__file__).parents[1] / "research_decisions"))
 from research_decisions import (  # noqa: E402
+    Judge,
     Session,
     kappa,
     launched,
@@ -195,3 +198,13 @@ def test_a_script_started_the_one_message_sessions_that_open_alike():
     openings = {"a": same + "1", "b": same + "2", "c": same + "3", "d": "Fix the loss", "e": ""}
     assert launched(openings) == {"a", "b", "c"}
     assert launched({"a": same, "b": same}) == set()
+
+
+def test_a_judge_that_closes_leaves_the_folders_of_the_others(tmp_path, monkeypatch):
+    monkeypatch.setattr(judge_claude_code, "system_prompt", lambda *_: "the session")
+    first, second = (Judge("claude-x", {"session": rows()}, tmp_path) for _ in range(2))
+    prompt = second.backend.prompts["session"]
+    first.backend.close()
+    assert not first.backend.folder.exists()
+    assert prompt.exists()
+    second.backend.close()

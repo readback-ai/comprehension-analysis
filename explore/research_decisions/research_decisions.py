@@ -25,6 +25,7 @@ import hashlib
 import json
 import re
 import shutil
+import tempfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -306,7 +307,9 @@ def standing(row: dict) -> str:
 
 class Judge:
     """One model, through Claude Code on this machine. Answers are kept, so a rerun with the
-    same instructions asks nothing twice."""
+    same instructions asks nothing twice. They are kept by session name, so a name must say
+    which project it is of when it isn't a session's own. The folder is this judge's alone:
+    closing it deletes the folder, and other steps may be running."""
 
     def __init__(self, model: str, sessions: dict[str, pd.DataFrame], out: Path) -> None:
         from comprehension_analysis.judge_claude_code import ClaudeCodeBackend
@@ -316,7 +319,8 @@ class Judge:
         candidate = replace(some, name=model, model=f"anthropic/{model}")
         self.model, self.kept = model, out / "answers"
         self.kept.mkdir(parents=True, exist_ok=True)
-        folder = out / "prompts" / model
+        (out / "prompts").mkdir(exist_ok=True)
+        folder = Path(tempfile.mkdtemp(prefix=f"{model}-", dir=out / "prompts"))
         self.backend = ClaudeCodeBackend(candidate, "poc", folder, max_new_tokens=64_000)
         self.backend.upload(sessions, SWE_CHAT_REVISION)
 
@@ -640,8 +644,9 @@ def claims(out: Path, data: Path, number: int) -> None:
                 text = f"{found['description']} {_plain(found.get('effect', ''))}"
                 lines.append(f"{key} ({', '.join(about)}): {text}")
     one = _messages(data, read[0]["id"]).head(1).assign(text="\n".join(lines))
-    judge = Judge(MAIN, {"records": one}, out)
-    found = judge.ask("records", "claims", section("Grouping by claim at risk"), "", CLAIMS, "high")
+    name = f"records-{number}"
+    judge = Judge(MAIN, {name: one}, out)
+    found = judge.ask(name, "claims", section("Grouping by claim at risk"), "", CLAIMS, "high")
     judge.backend.close()
     gaps = {key for key, r in records.items() if r["kind"] == "gap"}
     for claim in found["claims"]:
@@ -912,7 +917,7 @@ def compare(out: Path, data: Path, number: int) -> None:
                 del plants[at]
                 continue
         told[at] = rows
-    names = {at: f"case-{at}" for at in told}
+    names = {at: f"case-{number}-{at}" for at in told}
     judge = Judge(MAIN, {names[at]: rows for at, rows in told.items()}, out)
 
     def tell(at: int, ask: str, heading: str, schema: dict) -> dict:
