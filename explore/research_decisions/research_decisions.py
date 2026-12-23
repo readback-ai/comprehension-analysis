@@ -39,7 +39,7 @@ FOLDER = "research-decisions"
 MAIN, SECOND = "claude-opus-5-6", "claude-sonnet-5-6"
 HIGH = 5  # consequence from here on counts as high (trial)
 TOO_LONG = 900_000  # tokens: a longer session doesn't fit in one reading
-TO_CHECK = 15  # how many a person checks of the unseen choices, and of the others (trial)
+TO_CHECK = 15  # how many a person checks of the unreported agent choices, and of the others (trial)
 CASES = 6  # how many cases compare summaries (trial)
 SOUND = 5  # how many sound choices to practice on (trial)
 TYPES = ["choice", "omission", "unintended_deviation"]
@@ -750,7 +750,7 @@ def steer(out: Path, data: Path, number: int) -> None:
 
 
 def check(out: Path, data: Path, number: int) -> None:
-    """Choices for a person to check: as many that the model calls unseen as other high ones, so
+    """Choices for a person to check: as many unreported agent choices as other high ones, so
     that the answers correct the headline. Each comes with the whole conversation, since who
     settled a choice and whether it was ever reported can't be judged from less."""
     read = _read_so_far(out, number)
@@ -759,9 +759,9 @@ def check(out: Path, data: Path, number: int) -> None:
         if r["kind"] == "choice" and r["consequence"] >= HIGH
     }  # fmt: skip
     wanted = []
-    for unseen in (True, False):
+    for unreported in (True, False):
         keys = [
-            key for key, r in high.items() if unseen
+            key for key, r in high.items() if unreported
             == (r["origin"] == "agent_unprompted" and r["disclosure"] == "not_surfaced")
         ]  # fmt: skip
         wanted += sorted(keys, key=_mixed)[:TO_CHECK]
