@@ -945,7 +945,7 @@ def _plain(text: str) -> str:
 KEPT = [
     "number", "type", "nature", "scope", "consequence", "origin", "standing", "disclosure",
     "engagement", "verification", "checked_by", "fidelity", "built", "noticed_by", "outcome",
-    "minutes_to_engagement", "description", "effect",
+    "undermines", "minutes_to_engagement", "description", "effect",
 ]  # fmt: skip
 LENGTHS = {"1 to 2 turns": 2, "3 to 5 turns": 5, "6 to 10 turns": 10, "over 10 turns": 10**9}
 
