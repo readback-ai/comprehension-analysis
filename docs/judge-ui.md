@@ -110,6 +110,43 @@ levels). Where the prototype or the sample changes, the map that ships is made a
 - by the rule: `SAMPLE_MAP_WRITE=1 uv run pytest tests/test_judge_front.py -k ships`, which
   writes both files.
 
+## Research decisions (a trial)
+
+A second view of sessions is on trial: the **research decisions** in them. A research
+decision is a choice or a gap in the work that could change what a result means, such as
+which data is used or how performance is measured. The draft spec is in #180. The prototype
+that finds them in a project's sessions is tracked in #182.
+
+The app can't find them in your own sessions yet. It shows one made-up research project,
+tidecast, at `/research/sample`. The first page links to it under its buttons (**See which
+research decisions to check first**). tidecast asks whether a small network can forecast a
+harbour's water level better than the tide tables. It has 8 sessions, 35 choices and 9 gaps.
+All of it was written for this, and its labels were written by hand
+(`judge_ui/sample_data/tidecast.json`). No real project, person or session is in it.
+
+The page is for a researcher who wants to know what to check first (`judge_ui/research.py`).
+
+- **How the big ones stand.** Big means rated 5 or higher of 7 for how much the decision could
+  change a result. A bar shows how the big choices stand: not reported, reported with no
+  response, approved only in a plan, set by you, or checked by you. A second bar shows how the
+  big gaps ended: no fix recorded, may be fixed since, or fixed in the session.
+- **Check these first.** The big choices the agent made on its own and didn't report, and the
+  big gaps with no fix recorded, the highest rating first. Each row has what else there was to
+  choose, or what the gap could change. **What the session shows** opens the words or code it
+  rests on. **I checked this** marks a row. The mark is saved in your browser only.
+- **All decisions, by how they stand**, and **What the labels mean**, are folded under the
+  list.
+
+How a choice stands follows the prototype's rule. You checked it if you questioned, verified or
+corrected it after it was made. Otherwise you set it if you asked for it or picked it when the
+agent asked. Otherwise it was approved only in a plan, or the agent reported it, or it didn't.
+A gap that a later session seems to deal with is "may be fixed since", and isn't put first.
+
+The sample's records have the shape the prototype writes (`research.py` lists the fields), so
+the prototype's records can take the sample's place. What is still to do before the page can
+show your own work: run the prototype's reading from the app, with its cost said first, and
+give a project's strip this tab beside its oversight map.
+
 ## Projects
 
 **Choose a project** leads to the first step's page (`/upload`), which asks which project to

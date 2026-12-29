@@ -20,6 +20,10 @@ a step from them. Sessions from public datasets have a page, and so does what th
 itself needs (a Docent key, its calibration sessions, the raters' labels): nobody who doesn't
 open that page is asked for any of it.
 
+One more view is on trial, on a page of its own: the research decisions in a project's
+sessions, the ones to check first at the top (research.py). The app comes with a made-up
+research project to show it on, and the first page has a line that leads there.
+
 Everything shown comes in as plain values, as in pages.py: the routes decide what there is.
 """
 
@@ -29,6 +33,7 @@ from collections.abc import Mapping
 from html import escape
 from urllib.parse import quote
 
+from comprehension_analysis.judge_ui import research
 from comprehension_analysis.judge_ui.pages import (
     FRONT,
     OUTSIDE,
@@ -338,8 +343,9 @@ def projects_page(site: Site, view: Mapping) -> str:
     first of them. `view` holds `choose` (where that button leads; empty where this
     machine's sessions aren't listed), how many sessions were `found` on the machine,
     `upload` (whether a session's file is taken from elsewhere), the `sample` project's
-    address (empty: there is none), and the `projects` someone has brought this far already,
-    each as `_project_row` reads it."""
+    address (empty: there is none), the address of the sample's `research` decisions (the
+    same), and the `projects` someone has brought this far already, each as `_project_row`
+    reads it."""
     start = ""
     if view.get("choose"):
         if view["found"]:
@@ -359,9 +365,16 @@ def projects_page(site: Site, view: Mapping) -> str:
     if rows:
         mine = f"<h2 class=shelf-title>Your projects</h2><ul class=shelf>{rows}</ul>"
     begin = f"<p class=begin>{start}{sample}</p>" if start or sample else ""
+    trial = ""
+    if view.get("research"):
+        trial = (
+            "<p class=more>Doing research with a coding agent?"
+            f' <a href="{escape(view["research"])}">{RESEARCH_TRY}</a>, on a sample project.'
+            " This view is a trial.</p>"
+        )
     content = (
         f"{_going(site, view)}<h1>{QUESTION}</h1><p class=lede>{WHAT}</p>{steps()}"
-        f"{begin}<p class=note>{found} {STAYS}</p>{mine}{_for_researchers(site, view)}"
+        f"{begin}<p class=note>{found} {STAYS}</p>{mine}{trial}{_for_researchers(site, view)}"
     )
     body = f"{bar(site, 'projects')}<main class='judge home'>{content}</main>"
     return document(FRONT, body, front=True)
@@ -1141,6 +1154,253 @@ def results_page(site: Site, view: Mapping) -> str:
         f"<p class=note>{escape(view['charged'])}</p>"
     )
     return page("Results", content, site, current="results")
+
+
+# Research decisions: a trial, on a sample project (research.py)
+
+RESEARCH = "Research decisions"  # the page's name, and its tab on a project's strip
+RESEARCH_QUESTION = "Which research decisions should you check first?"
+RESEARCH_WHAT = (
+    "Research decisions are the choices and gaps in the work that could change what a result"
+    " means. First on this list are the big choices the agent made on its own and didn't"
+    " report, and the big gaps with no fix recorded."
+)
+RESEARCH_TRY = "See which research decisions to check first"  # the first page's way in
+RESEARCH_SAMPLE = (
+    "{name} is a made-up research project with {sessions}, from {first} to {last}. In it,"
+    " “you” is the researcher. The app can't find research decisions in your own"
+    " sessions yet."
+)
+RESEARCH_SIDES = {
+    research.CHOICE: ("Big choices", "were made by the agent on its own and not reported."),
+    research.GAP: ("Big gaps", "have no fix recorded."),
+}
+RESEARCH_BIG = "Big means rated {big} or higher of {most} for how much it could change a result."
+RESEARCH_SOURCE = (
+    "All of this comes from what the sessions record. You may have checked or fixed something"
+    " elsewhere."
+)
+# What each label means, for the key under the lists: the two kinds, the rating, and then how a
+# choice stands and how a gap ended, under the names research.py gives them.
+RESEARCH_KINDS = (
+    ("Choice", "Something you or the agent settled on."),
+    ("Gap", "Something missing or done wrong that no one settled on."),
+    (
+        "Rating",
+        "How much it matters to get the decision right, from 1 to 7. At 5, another reasonable"
+        " option could change a conclusion. At 7, a wrong one could invalidate the work.",
+    ),
+)
+RESEARCH_MEANS = {
+    "checked_by_person": "You questioned, verified or corrected it after it was made.",
+    "set_by_person": "You asked for it, or picked it when the agent asked.",
+    "plan_only": (
+        "It was in a plan you approved as a whole, and the session doesn't show you addressing it."
+    ),
+    "told_no_response": "The agent chose it and said so. The session shows no answer from you.",
+    research.NEVER_TOLD: "The agent chose it, and the session doesn't show it saying so.",
+    research.OPEN: "The session ends with the gap still there, and no later session deals with it.",
+    research.MAYBE: (
+        "A later session seems to deal with it, or the session doesn't show how it ended."
+    ),
+    research.FIXED: "The session shows it fixed before it ended.",
+}
+# Marking a decision as checked, and seeing only the choices or only the gaps. What is marked
+# is kept in this browser, as far as it will keep anything.
+RESEARCH_SCRIPT = """
+(() => {
+  const list = document.querySelector('.rd-list');
+  if (!list) return;
+  const key = 'research-checked-' + list.dataset.project;
+  const items = [...list.querySelectorAll('li[data-ref]')];
+  const said = document.querySelector('.rd-count');
+  let done = [];
+  try { done = JSON.parse(localStorage.getItem(key) || '[]'); } catch (error) {}
+  if (!Array.isArray(done)) done = [];
+  const show = () => {
+    items.forEach(item => {
+      const on = done.includes(item.dataset.ref);
+      const button = item.querySelector('.rd-done');
+      item.classList.toggle('checked', on);
+      button.setAttribute('aria-pressed', on);
+      button.textContent = on ? 'Checked' : 'I checked this';
+    });
+    const count = items.filter(item => done.includes(item.dataset.ref)).length;
+    said.textContent = count + ' of ' + items.length + ' checked';
+  };
+  items.forEach(item => {
+    const button = item.querySelector('.rd-done');
+    button.hidden = false;
+    button.addEventListener('click', () => {
+      const ref = item.dataset.ref;
+      done = done.includes(ref) ? done.filter(one => one !== ref) : [...done, ref];
+      try { localStorage.setItem(key, JSON.stringify(done)); } catch (error) {}
+      show();
+    });
+  });
+  document.querySelectorAll('.rd-filter input').forEach(input => {
+    input.addEventListener('change', () => {
+      items.forEach(item => {
+        item.hidden = input.value !== 'all' && item.dataset.kind !== input.value;
+      });
+    });
+  });
+  document.querySelector('.rd-tools').hidden = false;
+  show();
+})();
+"""
+
+
+def _research_side(kind: str, side: Mapping) -> str:
+    """One kind's big decisions: how many are to check first, and how all of them stand."""
+    title, says = RESEARCH_SIDES[kind]
+    if not side["big"]:
+        return (
+            f"<section class=rd-side><h2>{title}</h2><p class=note>None in these sessions.</p>"
+            "</section>"
+        )
+    parts = "".join(
+        f'<i class="st-{key}" style="flex: {count} 0 0"></i>'
+        for key, _, count in side["parts"]
+        if count
+    )
+    label = ", ".join(f"{words}: {count}" for _, words, count in side["parts"])
+    legend = "".join(
+        f'<li><i class="st-{key}"></i>{escape(words)} <b>{count}</b></li>'
+        for key, words, count in side["parts"]
+    )
+    return (
+        f"<section class=rd-side><h2>{title}</h2>"
+        f"<p class=rd-figure><b>{side['first']} of {side['big']}</b> <span>{says}</span></p>"
+        f'<div class=rd-bar role=img aria-label="{escape(label)}">{parts}</div>'
+        f"<ul class=rd-legend>{legend}</ul></section>"
+    )
+
+
+def _research_item(item: Mapping, first: bool = False) -> str:
+    """One decision in a list. `first`: it is one to check first, so the row says who pointed
+    a gap out, shows what else there was to choose or what the gap could change, and can be
+    marked as checked."""
+    meta = (
+        f'<span class="rd-kind rd-{item["kind"]}">{item["kind_words"]}</span>'
+        f'<span class=rd-state><i class="st-{item["state"]}"></i>'
+        f"{escape(item['state_words'])}</span>"
+        f"<span>{escape(item['nature'])}</span>"
+        f"<span>Session {item['session']}, {escape(item['day'])}</span>"
+    )
+    lines = ""
+    if first and item["noticed"]:
+        lines += f"<p class=rd-why>{escape(item['noticed'])}</p>"
+    more = []
+    if item["other"]:
+        more.append(("The other option", item["other"]))
+    if item["effect"]:
+        more.append(("What it could change", item["effect"]))
+    if item["since"]:
+        more.append(("Since then", item["since"]))
+    for other in item["linked"]:
+        label = "The choice it affects" if item["kind"] == research.GAP else "A gap that affects it"
+        more.append((label, f"{other['text']} ({other['state']})"))
+    shown = more[:1] if first else []  # the line that says most stays in view
+    lines += "".join(
+        f"<p class=rd-more><b>{label}:</b> {escape(text)}</p>" for label, text in shown
+    )
+    folded = "".join(
+        f"<p class=rd-more><b>{label}:</b> {escape(text)}</p>"
+        for label, text in more
+        if (label, text) not in shown
+    )
+    quote = f"<pre>{escape(item['quote'])}</pre>" if item["quote"] else ""
+    proof = ""
+    if quote or folded:
+        proof = (
+            "<details class=rd-proof><summary>What the session shows</summary>"
+            f"{quote}{folded}</details>"
+        )
+    done = (
+        "<button type=button class='plain rd-done' hidden>I checked this</button>" if first else ""
+    )
+    return (
+        f'<li data-kind="{item["kind"]}" data-ref="{escape(item["ref"])}">'
+        f'<div class=rd-rate aria-label="Rated {item["rating"]} of {research.MOST}">'
+        f"<b>{item['rating']}</b><span>of {research.MOST}</span></div>"
+        f"<div class=rd-what><p class=rd-text>{escape(item['text'])}</p>"
+        f"<p class=rd-meta>{meta}</p>{lines}{proof}</div>{done}</li>"
+    )
+
+
+def research_page(site: Site, view: Mapping) -> str:
+    """A project's research decisions (research.view): the ones to check first, in order, how
+    the big ones stand, and every one of them under how it stands. `view` also holds the
+    page's `address` and whether this is the `sample` project."""
+    tag = "Sample project" if view.get("sample") else ""
+    tabs = [("research", RESEARCH, view["address"], None)]
+    strip = project_bar(site, {"name": view["name"], "tag": tag, "tabs": tabs}, "research")
+    notice = ""
+    if view.get("sample"):
+        words = RESEARCH_SAMPLE.format(
+            name=escape(view["name"]),
+            sessions=counted(view["sessions"], "session"),
+            first=escape(view["from"]),
+            last=escape(view["to"]),
+        )
+        notice = f"<div class=card><b>This is a sample.</b> {words}</div>"
+    sides = (
+        "<div class=rd-sides>"
+        f"{_research_side(research.CHOICE, view['choices'])}"
+        f"{_research_side(research.GAP, view['gaps'])}</div>"
+        f"<p class=note>{RESEARCH_BIG.format(big=research.BIG, most=research.MOST)}</p>"
+    )
+    check = view["check"]
+    if check:
+        kinds = [("all", "All", len(check))]
+        kinds += [
+            (kind, words, sum(item["kind"] == kind for item in check))
+            for kind, words in ((research.CHOICE, "Choices"), (research.GAP, "Gaps"))
+        ]
+        picks = "".join(
+            f"<label><input type=radio name=kind value={kind}{' checked' if kind == 'all' else ''}>"
+            f"{words} {count}</label>"
+            for kind, words, count in kinds
+        )
+        rows = "".join(_research_item(item, first=True) for item in check)
+        first = (
+            "<div class=rd-head><h2>Check these first</h2><div class=rd-tools hidden>"
+            f"<span class='seg rd-filter' role=radiogroup aria-label=Show>{picks}</span>"
+            "<span class=rd-count></span></div></div>"
+            f'<ol class=rd-list data-project="{escape(view["name"])}">{rows}</ol>'
+            "<p class=note>What you mark as checked is saved in this browser only.</p>"
+        )
+    else:
+        first = (
+            "<div class=rd-head><h2>Check these first</h2></div><p>Nothing here needs checking"
+            " first. No big choice went unreported, and no big gap is without a fix.</p>"
+        )
+    groups = ""
+    for group in view["groups"]:
+        rows = "".join(_research_item(item) for item in group["items"])
+        groups += (
+            f"<h3>{escape(group['words'])} <span class=count>{len(group['items'])}</span></h3>"
+            f"<ol class='rd-list rd-all'>{rows}</ol>"
+        )
+    everything = (
+        f"<details class=rd-fold><summary>All {counted(view['decisions'], 'decision')}, by how"
+        f" they stand</summary>{groups}</details>"
+    )
+    states = research.STANDINGS + research.ENDINGS  # in the order the lists have them
+    terms = list(RESEARCH_KINDS) + [(words, RESEARCH_MEANS[key]) for key, words in states]
+    key = "".join(f"<dt>{escape(term)}</dt><dd>{escape(words)}</dd>" for term, words in terms)
+    meanings = (
+        f"<details class=rd-fold><summary>What the labels mean</summary><dl class=rd-key>{key}</dl>"
+        "</details>"
+    )
+    content = (
+        f"<h1>{RESEARCH_QUESTION}</h1><p class=lede>{RESEARCH_WHAT}</p>{notice}{sides}{first}"
+        f"{everything}{meanings}<p class=note>{RESEARCH_SOURCE} This view is a trial, and its"
+        " labels follow a draft codebook.</p>"
+    )
+    body = f"{bar(site, 'projects')}{strip}<main class='judge research'>{content}</main>"
+    return document(f"{view['name']}: {RESEARCH}", body, RESEARCH_SCRIPT, front=True)
 
 
 def no_runs_words(sample: bool) -> str:
