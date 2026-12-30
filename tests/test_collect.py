@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -12,7 +13,7 @@ from test_judge_own import _hub, _log, entire_repo, made_up_repos
 
 from comprehension_analysis import collect as collect_module
 from comprehension_analysis.collect import collect, download, pull_all, session_name
-from comprehension_analysis.judge_ui.github import Session
+from comprehension_analysis.judge_ui.github import GitHubError, Session
 from comprehension_analysis.redact import RedactionError, Redactor
 
 
@@ -229,6 +230,70 @@ def test_a_listed_session_that_changed_or_whose_repo_is_gone_is_told_of(served, 
         "Repo 1: 1 of 2 sessions downloaded; 1 no longer there as it was when listed."
     )
     assert said[1].startswith("Repo 2: no public repo of that name")
+
+
+WENT_ON = "2026-11-20-went-on"  # the made-up session that is in two checkpoints
+
+
+def _listed_before_it_went_on(served, tmp_path) -> tuple[pd.DataFrame, bytes]:
+    """A list of a repo's sessions that has one of them as its first checkpoint holds it, and
+    that copy. The session went on, and another checkpoint on the list holds more of it."""
+    ours, _ = _collect(["a-dev/exporter"], tmp_path / "ours", served)
+    listed = _listed(ours)
+    went_on = listed["session_id"] == WENT_ON
+    assert listed.loc[went_on, "checkpoint"].item() == "bbbbbbbbbbbb"
+    assert (listed["checkpoint"] == "bbbbbbbbbbbb").sum() == 2  # the other agent's log too
+    began = b"\n".join(_log("went-on").splitlines()[:6]) + b"\n"
+    first = hashlib.sha256(began).hexdigest()
+    listed.loc[went_on, ["checkpoint", "raw_sha256"]] = ["0123456789ab", first]
+    return listed, began
+
+
+def test_a_listed_copy_is_found_where_another_listed_checkpoint_holds_more(served, tmp_path):
+    # A pull of both checkpoints keeps the fuller copy, which isn't the one listed. The
+    # listed one is still where it was, so it is the one downloaded.
+    listed, began = _listed_before_it_went_on(served, tmp_path)
+    said = []
+
+    theirs = download(listed, tmp_path / "theirs", _hub(served), _redactor(), say=said.append)
+
+    assert said == [f"Repo 1: {len(listed)} of {len(listed)} sessions downloaded."]
+    row = theirs.set_index("session_id").loc[WENT_ON]
+    assert (row["checkpoint"], row["raw_bytes"]) == ("0123456789ab", len(began))
+    assert row["raw_sha256"] == hashlib.sha256(began).hexdigest()
+    kept = (tmp_path / "theirs" / "logs" / f"{WENT_ON}.jsonl").read_bytes()
+    assert kept == _redactor().log(began)[0]  # that copy, redacted as any log is
+
+    # A copy that is in neither place is still told of as changed, and nothing stands in.
+    listed.loc[listed["session_id"] == WENT_ON, "raw_sha256"] = "0" * 64
+    said.clear()
+    again = download(listed, tmp_path / "again", _hub(served), _redactor(), say=said.append)
+    assert said == [
+        f"Repo 1: {len(listed) - 1} of {len(listed)} sessions downloaded; 1 no longer there as it"
+        " was when listed."
+    ]
+    assert WENT_ON not in set(again["session_id"])
+
+
+def test_a_listed_copy_that_cant_be_pulled_is_not_told_of_as_changed(served, tmp_path, monkeypatch):
+    # The copy may be where it was: the repo is told of with the error, as for any pull of it
+    # that fails, and is downloaded when the command is run again.
+    listed, _ = _listed_before_it_went_on(served, tmp_path)
+    hub = _hub(served)
+    pull = hub.pull
+
+    def fails_alone(repo, scratch, ids=(), latest=0):
+        if list(ids) == ["0123456789ab"]:
+            raise GitHubError("the fetch failed")
+        return pull(repo, scratch, ids, latest)
+
+    monkeypatch.setattr(hub, "pull", fails_alone)
+    said = []
+
+    theirs = download(listed, tmp_path / "theirs", hub, _redactor(), say=said.append)
+
+    assert said == ["Repo 1: the fetch failed."]
+    assert theirs.empty and not (tmp_path / "theirs" / "logs").exists()
 
 
 @pytest.mark.parametrize(

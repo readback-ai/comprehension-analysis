@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pandas as pd
 
+from comprehension_analysis import ai_rnd
 from comprehension_analysis.ai_rnd import (
     ADJACENT,
     ALL_R,
@@ -205,6 +206,32 @@ def test_a_corpus_with_only_github_sessions_converted_is_reported():
     corpus = join(select(labels), {GITHUB: fields}, _manifest(("a", True, "")))
     text = report(corpus, pd.Series({"another": 1}))
     assert "2 human turns" in text and "user clusters" not in text
+
+
+def test_the_report_is_written_where_the_folder_of_conversions_holds_none(tmp_path, monkeypatch):
+    # Collecting again can leave that folder empty: each old conversion is removed, and where
+    # none converts this time, nothing is put in its place. That is a corpus with nothing
+    # converted on this machine, and the command still says what the corpus holds.
+    data = tmp_path / "data"
+    folder = data / "ai-rnd"
+    folder.mkdir(parents=True)
+    labels = _labels(("a", "p", "mixed", "R", None)).assign(source=GITHUB)
+    labels.to_csv(folder / "labels.csv", index=False)
+    (data / "collected" / "intermediate" / "sessions").mkdir(parents=True)
+    release = tmp_path / "sessions.parquet"
+    pd.DataFrame({"session_id": ["s"], "user_id": ["u"], "owner_id": ["o"]}).to_parquet(release)
+    monkeypatch.setenv("CA_DATA_DIR", str(data))
+    monkeypatch.setattr(ai_rnd, "fetch_sessions_parquet", lambda settings: release)
+    monkeypatch.setattr("sys.argv", ["ai-rnd-corpus"])
+    monkeypatch.chdir(tmp_path)  # no .env of this machine's is read
+
+    ai_rnd.main()
+
+    text = (folder / "corpus.md").read_text()
+    assert "1 sessions in 1 projects." in text
+    assert "1 Claude Code sessions aren't converted on this machine." in text
+    corpus = pd.read_csv(folder / "corpus.csv")
+    assert corpus["session_id"].tolist() == ["a"] and not corpus["converted"].any()
 
 
 def test_the_download_list_points_to_every_outside_session_and_holds_no_content():

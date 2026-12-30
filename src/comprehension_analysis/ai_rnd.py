@@ -109,6 +109,15 @@ def join(
     return out
 
 
+def fields_in(place: Path) -> pd.DataFrame:
+    """The fields of the sessions converted into `place`: none where the folder isn't there, or
+    holds no session. `collect-sessions` leaves it empty when every session it collects again
+    fails to convert."""
+    if not place.is_dir() or not any(place.glob("*.parquet")):
+        return pd.DataFrame()
+    return load_session_fields(place)
+
+
 def download_list(corpus: pd.DataFrame, manifest: pd.DataFrame) -> pd.DataFrame:
     """Where each of the corpus's sessions from other repos is on GitHub, for `download-sessions`:
     pointers and hashes, and nothing of what a session says."""
@@ -207,7 +216,7 @@ def main() -> None:
         (SWE_CHAT, settings.intermediate_dir / "sessions"),
         (GITHUB, collected / "intermediate" / "sessions"),
     ):
-        fields[source] = load_session_fields(place) if place.is_dir() else pd.DataFrame()
+        fields[source] = fields_in(place)
     manifest_path = collected / "manifest.csv"
     manifest = (
         pd.read_csv(manifest_path)

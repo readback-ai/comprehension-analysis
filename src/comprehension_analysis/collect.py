@@ -201,13 +201,10 @@ def download(
             repo = github.look(name)
             if repo.public is not True:
                 raise GitHubError("left out, GitHub didn't say that it is public")
-            ids = list(dict.fromkeys(wanted["checkpoint"].astype(str)))
-            sessions, _ = pull_all(github, repo, out / "scratch", ids)
+            same = _as_listed(github, repo, out / "scratch", wanted)
         except GitHubError as error:
             say(f"Repo {place}: {error}.")
             continue
-        hashes = set(wanted["raw_sha256"])
-        same = [s for s in sessions if hashlib.sha256(s.data).hexdigest() in hashes]
         failed = 0
         for session in same:
             row = _keep(repo, session, out, redactor, encoding)
@@ -221,6 +218,29 @@ def download(
             said += f"; {failed} failed"
         say(f"{said}.")
     return _write_manifest(rows, path)
+
+
+def _as_listed(github: GitHub, repo: Repo, scratch: Path, wanted: pd.DataFrame) -> list[Session]:
+    """The sessions of `repo` whose logs still have a hash `wanted` lists. A session that went
+    on is in several checkpoints, and a pull of them keeps its fullest copy. Where that isn't
+    the copy listed, the checkpoint the list names for it is pulled by itself."""
+    checkpoints = wanted["checkpoint"].astype(str)
+    hashes = set(wanted["raw_sha256"])
+    sessions, _ = pull_all(github, repo, scratch, list(dict.fromkeys(checkpoints)))
+    same = [session for session in sessions if _hash(session) in hashes]
+    found = {_hash(session) for session in same}
+    for checkpoint in dict.fromkeys(checkpoints[~wanted["raw_sha256"].isin(found)]):
+        alone, _ = pull_all(github, repo, scratch, [checkpoint])
+        missing = hashes - found
+        more = [session for session in alone if _hash(session) in missing]
+        same += more
+        found |= {_hash(session) for session in more}
+    return same
+
+
+def _hash(session: Session) -> str:
+    """The hash a session's log is listed with: of the log as GitHub has it, before redaction."""
+    return hashlib.sha256(session.data).hexdigest()
 
 
 def _keep(repo: Repo, session: Session, out: Path, redactor: Redactor, encoding: object) -> dict:
@@ -237,7 +257,7 @@ def _keep(repo: Repo, session: Session, out: Path, redactor: Redactor, encoding:
         "ref": session.ref,
         "commit": session.commit,
         "content_hash": session.content_hash,
-        "raw_sha256": hashlib.sha256(session.data).hexdigest(),
+        "raw_sha256": _hash(session),
         "raw_bytes": len(session.data),
         "collected_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "redactions": "{}",
