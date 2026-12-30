@@ -208,6 +208,40 @@ def test_a_corpus_with_only_github_sessions_converted_is_reported():
     assert "2 human turns" in text and "user clusters" not in text
 
 
+def test_converted_sessions_with_no_start_time_are_reported_without_the_days():
+    # A log can lack the timestamps a session's start is read from, and is converted all the
+    # same. Where no converted session has one, the report leaves the days out.
+    labels = _labels(("a", "p", "mixed", "R", None), ("b", "p", "mixed", "R", None))
+    labels = labels.assign(source=GITHUB)
+    manifest = _manifest(("a", True, ""), ("b", True, ""))
+
+    def reported(*started) -> str:
+        fields = pd.DataFrame(
+            [
+                {
+                    "session_id": session,
+                    "in_population": True,
+                    "human_turns": 2,
+                    "agent_actions": 3,
+                    "rendered_tokens": 10,
+                    "started_at": at,
+                    "models": "m",
+                }
+                for session, at in zip("ab", started, strict=True)
+            ]
+        )
+        return report(join(select(labels), {GITHUB: fields}, manifest))
+
+    text = reported(None, None)
+    assert "- 4 human turns" in text and "- 0 render to more than" in text
+    assert "They began" not in text
+    # One start time is enough to name the days. A session without one doesn't count there.
+    text = reported(None, "2026-10-01T00:00:00Z")
+    assert "- They began between 2026-10-01 and 2026-10-01." in text
+    text = reported("2026-10-03T23:00:00Z", "2026-10-01T00:00:00Z")
+    assert "- They began between 2026-10-01 and 2026-10-03." in text
+
+
 def test_the_report_is_written_where_the_folder_of_conversions_holds_none(tmp_path, monkeypatch):
     # Collecting again can leave that folder empty: each old conversion is removed, and where
     # none converts this time, nothing is put in its place. That is a corpus with nothing

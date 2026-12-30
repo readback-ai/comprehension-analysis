@@ -147,7 +147,7 @@ def report(corpus: pd.DataFrame, clusters: pd.Series | None = None) -> str:
     if len(usable):
         largest = usable.groupby(["source", "project"]).size().sort_values(ascending=False)
         long = int((usable["rendered_tokens"] > FRAME_CUT_TOKENS).sum())
-        began = pd.to_datetime(usable["started_at"], utc=True)
+        began = pd.to_datetime(usable["started_at"], utc=True).dropna()
         out += [
             "",
             "In the converted sessions of the study population:",
@@ -159,8 +159,9 @@ def report(corpus: pd.DataFrame, clusters: pd.Series | None = None) -> str:
             f"sessions ({', '.join(f'{n:,}' for n in largest.head(3))}).",
             f"- {long:,} render to more than {FRAME_CUT_TOKENS:,} tokens, too long for one judge "
             "call.",
-            f"- They began between {began.min():%Y-%m-%d} and {began.max():%Y-%m-%d}.",
         ]
+        if len(began):  # none where no converted session's log has the time it began
+            out.append(f"- They began between {began.min():%Y-%m-%d} and {began.max():%Y-%m-%d}.")
         if clusters is not None:
             held = usable.loc[usable["source"] == SWE_CHAT, "session_id"].map(clusters)
             counts = held.value_counts()
