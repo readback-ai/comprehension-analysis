@@ -297,6 +297,27 @@ class GitHub:
             shutil.rmtree(scratch, ignore_errors=True)
             self._busy.release()
 
+    def checkpoint_ids(self, repo: Repo, scratch: Path) -> list[str]:
+        """Every checkpoint `repo` holds, by ID: the ones kept as refs, then the branch's. The
+        branch's names are read without any file of it."""
+        ids = [checkpoint for checkpoint, _, _ in repo.refs]
+        if repo.branch:
+            store = scratch / "repo.git"
+            try:
+                shutil.rmtree(scratch, ignore_errors=True)
+                scratch.mkdir(parents=True)
+                self._run("init", "-q", "--bare", str(store))
+                self._run(
+                    "fetch", "-q", "--depth", "1", "--no-tags", "--filter=blob:none",
+                    f"{self.base}{repo.name}.git", f"+{BRANCH}:refs/pulled/v1",
+                    cwd=store, timeout=300,
+                )  # fmt: skip
+                paths = self._paths(store, "refs/pulled/v1")
+            finally:
+                shutil.rmtree(scratch, ignore_errors=True)
+            ids += sorted({f"{path[:2]}{path[3:13]}" for path in paths if _on_branch(path)})
+        return list(dict.fromkeys(ids))
+
     def _pull(self, repo: Repo, store: Path, ids: list[str], latest: int) -> Pulled:
         done = Pulled()
         by_id = {checkpoint.lower(): (ref, commit) for checkpoint, ref, commit in repo.refs}
