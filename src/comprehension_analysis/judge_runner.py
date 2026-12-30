@@ -52,6 +52,8 @@ from comprehension_analysis.claude_code import mark_local_commands
 from comprehension_analysis.config import Settings, load_settings
 from comprehension_analysis.docent_runs import CONVERTER_VERSION, agent_run
 from comprehension_analysis.judge_prompts import PromptError, instructions, version_hash
+from comprehension_analysis.judge_quotes import lines as quote_lines
+from comprehension_analysis.judge_quotes import write_quotes
 from comprehension_analysis.judge_readings import (
     LOG_COLUMNS,
     M1,
@@ -1123,7 +1125,9 @@ def _report_sizes(sizes: Sizes, candidate: Candidate, max_new_tokens: int) -> No
     )
 
 
-def _report(outcome: Outcome, folder: Path, episodes: str, redact=str) -> None:
+def _report(
+    outcome: Outcome, folder: Path, episodes: str, redact=str, quotes: pd.DataFrame | None = None
+) -> None:
     log = outcome.tables.tables()["judge_runs"]
     tokens = {
         column: int(pd.to_numeric(log[column], errors="coerce").fillna(0).sum())
@@ -1146,6 +1150,8 @@ def _report(outcome: Outcome, folder: Path, episodes: str, redact=str) -> None:
         print(f"  not sent, {count} sessions: {reason}")
     for number, reading, error in outcome.failed:
         print(f"  failed: {reading} on session {number} of the list: {redact(error)}")
+    for line in [] if quotes is None else quote_lines(quotes):
+        print(line)
     own = " --own-episodes" if episodes == "own" else ""
     print(f"Tables written to {folder}")
     print(f"Score it with: uv run score-judge --judge {folder}{own}")
@@ -1257,4 +1263,6 @@ def _run(args, settings: Settings, candidate: Candidate) -> None:
             raise RunError("nothing was sent")
 
     outcome, folder = send_run(plan, settings, collection_id=args.collection, folder=args.out)
-    _report(outcome, folder, args.episodes, settings.redact)
+    # Whether each quote in the explanations is in the message it cites (judge_quotes).
+    quotes = write_quotes(folder, outcome.outputs, plan.sessions)
+    _report(outcome, folder, args.episodes, settings.redact, quotes)

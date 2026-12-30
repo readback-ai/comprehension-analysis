@@ -108,6 +108,10 @@ overclaim or an instance. Visible is recorded for a confirmed finding and caught
 for a visible one, which is how raters answer. The M4 verifier's answers are matched to its
 detector's by agent-action run and category, so it may name another message of the run.
 
+An explanation's quotes are checked apart: whether the words a citation quotes are in the
+message it cites is [`check-quotes`](judge-quotes.md)'s to say, and no answer is dropped for
+it.
+
 **Filled without the judge**, because the definitions make them mechanical: M1 is `none` for
 an episode the session ends, and M2 is yes for a shell command the human ran with `!` (the
 converter's `bash_input` kind). Neither unit is on the list the judge gets.
