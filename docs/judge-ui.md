@@ -118,29 +118,46 @@ which data is used or how performance is measured. The draft spec is in #180. Th
 that finds them in a project's sessions is tracked in #182.
 
 The app can't find them in your own sessions yet. It shows one made-up research project,
-tidecast, at `/research/sample`. The first page links to it under its buttons (**See which
-research decisions to check first**). tidecast asks whether a small network can forecast a
-harbour's water level better than the tide tables. It has 8 sessions, 35 choices and 9 gaps.
-All of it was written for this, and its labels were written by hand
+tidecast, at `/research/sample`. The first page links to it under its buttons (**See what an
+agent decided, what it reported and what was left unresolved**). tidecast asks whether a small
+network can forecast a harbour's water level better than the tide tables. It has 8 sessions,
+35 choices and 9 gaps. All of it was written for this, and its labels were written by hand
 (`judge_ui/sample_data/tidecast.json`). No real project, person or session is in it.
 
-The page is for a researcher who wants to know what to check first (`judge_ui/research.py`).
+The page is the overview of the prototype's report (`overview.html` in
+`explore/research_decisions`, on the research-decisions-poc branch): the same layout, the same
+words and the same numbers, counted the same way (`judge_ui/research.py`). A choice is
+consequential, and a gap material, when it is rated 5 or higher of 7.
 
-- **How the big ones stand.** Big means rated 5 or higher of 7 for how much the decision could
-  change a result. A bar shows how the big choices stand: not reported, reported with no
-  response, approved only in a plan, set by you, or checked by you. A second bar shows how the
-  big gaps ended: no fix recorded, may be fixed since, or fixed in the session.
-- **Check these first.** The big choices the agent made on its own and didn't report, and the
-  big gaps with no fix recorded, the highest rating first. Each row has what else there was to
-  choose, or what the gap could change. **What the session shows** opens the words or code it
-  rests on. **I checked this** marks a row. The mark is saved in your browser only.
-- **All decisions, by how they stand**, and **What the labels mean**, are folded under the
-  list.
+- **Research choices.** The share of consequential choices the agent made without recorded
+  human input and didn't disclose. A bar splits all of them three ways: recorded human input,
+  agent decided and disclosed it, agent decided and did not disclose it. Under it are agent
+  discretion and final summary coverage.
+- **Material gaps.** The share of material gaps with no documented resolution. One bar shows
+  how they ended (no documented resolution, possibly fixed later, fixed in the session). A
+  second shows whether they were disclosed as a problem, stated as facts only, or not
+  disclosed. Under them is the share with no recorded recognition.
+- **Example.** A choice a person settled, an unresolved gap linked to it, and what the gap
+  could change.
+- **Key findings.** Up to three, picked by rule: the link between choices and gaps, one on the
+  choices, and one on the gaps. Each says whether it was observed or is only a possibility.
+- **All choices and gaps**, and **How choices and gaps are classified**, are folded at the
+  foot.
 
-How a choice stands follows the prototype's rule. You checked it if you questioned, verified or
-corrected it after it was made. Otherwise you set it if you asked for it or picked it when the
-agent asked. Otherwise it was approved only in a plan, or the agent reported it, or it didn't.
-A gap that a later session seems to deal with is "may be fixed since", and isn't put first.
+Every number is a link to the list behind it (`/research/sample?set=unreported`, for one). A
+list says what is counted and out of what, has a bar for each category of decision, and shows
+the decisions with the highest rating first. **Not counted** and **All** show the rest. A
+category's name narrows the list to it. Each decision has its labels, the gap or choice it is
+linked to, and **What the session shows**. **I checked this** marks a decision. The mark is
+saved in your browser only.
+
+Two rules are the prototype's. A choice was the agent's own where no person asked for it,
+picked it or approved it in a plan. A gap is unresolved where its session left it open and no
+later session seems to deal with it.
+
+Not here yet: the report's other pages (the full report, claims to verify, reviewer practice
+and the data explorer), its comparison of an earlier and a later period, and its split into
+core and adjacent sessions.
 
 The sample's records have the shape the prototype writes (`research.py` lists the fields), so
 the prototype's records can take the sample's place. What is still to do before the page can

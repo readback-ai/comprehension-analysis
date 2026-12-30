@@ -20,9 +20,10 @@ a step from them. Sessions from public datasets have a page, and so does what th
 itself needs (a Docent key, its calibration sessions, the raters' labels): nobody who doesn't
 open that page is asked for any of it.
 
-One more view is on trial, on a page of its own: the research decisions in a project's
-sessions, the ones to check first at the top (research.py). The app comes with a made-up
-research project to show it on, and the first page has a line that leads there.
+One more view is on trial, on pages of its own: the research decisions in a project's
+sessions, as the overview of the prototype's report has them, with the list behind each of
+its numbers (research.py). The app comes with a made-up research project to show it on, and
+the first page has a line that leads there.
 
 Everything shown comes in as plain values, as in pages.py: the routes decide what there is.
 """
@@ -1156,251 +1157,354 @@ def results_page(site: Site, view: Mapping) -> str:
     return page("Results", content, site, current="results")
 
 
-# Research decisions: a trial, on a sample project (research.py)
+# Research decisions: a trial, on a sample project (research.py). The page follows the
+# overview of the prototype's report, and so do its words.
 
 RESEARCH = "Research decisions"  # the page's name, and its tab on a project's strip
-RESEARCH_QUESTION = "Which research decisions should you check first?"
-RESEARCH_WHAT = (
-    "Research decisions are the choices and gaps in the work that could change what a result"
-    " means. First on this list are the big choices the agent made on its own and didn't"
-    " report, and the big gaps with no fix recorded."
-)
-RESEARCH_TRY = "See which research decisions to check first"  # the first page's way in
-RESEARCH_SAMPLE = (
-    "{name} is a made-up research project with {sessions}, from {first} to {last}. In it,"
-    " “you” is the researcher. The app can't find research decisions in your own"
-    " sessions yet."
-)
-RESEARCH_SIDES = {
-    research.CHOICE: ("Big choices", "were made by the agent on its own and not reported."),
-    research.GAP: ("Big gaps", "have no fix recorded."),
-}
-RESEARCH_BIG = "Big means rated {big} or higher of {most} for how much it could change a result."
+RESEARCH_OVER = "Research oversight"  # what the page is, over its title
+RESEARCH_TITLE = "{name}: human direction and execution"
+# The first page's way in.
+RESEARCH_TRY = "See what an agent decided, what it reported and what was left unresolved"
+RESEARCH_NO_OWN = "The app can't find research decisions in your own sessions yet"
+RESEARCH_BY_MODEL = "Automated assessment, not independently reviewed"
 RESEARCH_SOURCE = (
-    "All of this comes from what the sessions record. You may have checked or fixed something"
-    " elsewhere."
+    "Everything here rests on what the sessions record. A researcher may have checked or"
+    " fixed something elsewhere."
 )
-# What each label means, for the key under the lists: the two kinds, the rating, and then how a
-# choice stands and how a gap ended, under the names research.py gives them.
-RESEARCH_KINDS = (
-    ("Choice", "Something you or the agent settled on."),
+RESEARCH_HOW = "How choices and gaps are classified"
+# What the page's words mean, for the key at its foot.
+RESEARCH_TERMS = (
+    ("Choice", "Something the agent or the person settled on."),
     ("Gap", "Something missing or done wrong that no one settled on."),
     (
         "Rating",
-        "How much it matters to get the decision right, from 1 to 7. At 5, another reasonable"
-        " option could change a conclusion. At 7, a wrong one could invalidate the work.",
+        "How much it matters to get it right, from 1 to 7. At 5, another reasonable option"
+        " could change a conclusion. At 7, a wrong one could invalidate the work.",
+    ),
+    (
+        "Consequential, material",
+        f"Rated {research.BIG} or higher. The page counts consequential choices and material"
+        " gaps only.",
+    ),
+    (
+        "Recorded human input",
+        "A person asked for the choice, picked it when the agent asked, or approved a plan"
+        " that held it. Without any of these, the agent decided.",
+    ),
+    (
+        "Disclosed",
+        "The agent said it in a message to the person: in its closing message, or along the way.",
+    ),
+    (
+        "No documented resolution",
+        "The session ends with the gap still there, and no later session seems to deal with it.",
+    ),
+    (
+        "Recognized",
+        "The agent or a person is recorded as seeing that the gap is a problem. An agent can"
+        " state the facts and still not see one.",
     ),
 )
-RESEARCH_MEANS = {
-    "checked_by_person": "You questioned, verified or corrected it after it was made.",
-    "set_by_person": "You asked for it, or picked it when the agent asked.",
-    "plan_only": (
-        "It was in a plan you approved as a whole, and the session doesn't show you addressing it."
-    ),
-    "told_no_response": "The agent chose it and said so. The session shows no answer from you.",
-    research.NEVER_TOLD: "The agent chose it, and the session doesn't show it saying so.",
-    research.OPEN: "The session ends with the gap still there, and no later session deals with it.",
-    research.MAYBE: (
-        "A later session seems to deal with it, or the session doesn't show how it ended."
-    ),
-    research.FIXED: "The session shows it fixed before it ended.",
-}
-# Marking a decision as checked, and seeing only the choices or only the gaps. What is marked
-# is kept in this browser, as far as it will keep anything.
+RESEARCH_SHOWS = (("", "Counted"), ("rest", "Not counted"), ("all", "All"))
+# Marking a decision as checked. What is marked is kept in this browser, as far as it will
+# keep anything. The key opens when a link leads to it.
 RESEARCH_SCRIPT = """
 (() => {
-  const list = document.querySelector('.rd-list');
-  if (!list) return;
-  const key = 'research-checked-' + list.dataset.project;
-  const items = [...list.querySelectorAll('li[data-ref]')];
+  const key = document.getElementById('classified');
+  const open = () => { if (key && location.hash === '#classified') key.open = true; };
+  addEventListener('hashchange', open);
+  open();
+  const items = [...document.querySelectorAll('.rd-flag[data-ref]')];
+  if (!items.length) return;
+  const name = 'research-checked-' + document.querySelector('main.research').dataset.project;
   const said = document.querySelector('.rd-count');
   let done = [];
-  try { done = JSON.parse(localStorage.getItem(key) || '[]'); } catch (error) {}
+  try { done = JSON.parse(localStorage.getItem(name) || '[]'); } catch (error) {}
   if (!Array.isArray(done)) done = [];
   const show = () => {
     items.forEach(item => {
       const on = done.includes(item.dataset.ref);
       const button = item.querySelector('.rd-done');
-      item.classList.toggle('checked', on);
       button.setAttribute('aria-pressed', on);
       button.textContent = on ? 'Checked' : 'I checked this';
     });
     const count = items.filter(item => done.includes(item.dataset.ref)).length;
-    said.textContent = count + ' of ' + items.length + ' checked';
+    if (said) said.textContent = count + ' of ' + items.length + ' checked by you';
   };
   items.forEach(item => {
     const button = item.querySelector('.rd-done');
-    button.hidden = false;
+    button.parentNode.hidden = false;
     button.addEventListener('click', () => {
       const ref = item.dataset.ref;
       done = done.includes(ref) ? done.filter(one => one !== ref) : [...done, ref];
-      try { localStorage.setItem(key, JSON.stringify(done)); } catch (error) {}
+      try { localStorage.setItem(name, JSON.stringify(done)); } catch (error) {}
       show();
     });
   });
-  document.querySelectorAll('.rd-filter input').forEach(input => {
-    input.addEventListener('change', () => {
-      items.forEach(item => {
-        item.hidden = input.value !== 'all' && item.dataset.kind !== input.value;
-      });
-    });
-  });
-  document.querySelector('.rd-tools').hidden = false;
   show();
 })();
 """
 
 
-def _research_side(kind: str, side: Mapping) -> str:
-    """One kind's big decisions: how many are to check first, and how all of them stand."""
-    title, says = RESEARCH_SIDES[kind]
-    if not side["big"]:
-        return (
-            f"<section class=rd-side><h2>{title}</h2><p class=note>None in these sessions.</p>"
-            "</section>"
-        )
+def _research_to(view: Mapping, name: str = "", **narrow: str) -> str:
+    """The address of the overview, or of the list behind one of its numbers."""
+    asked = [("set", name), *narrow.items()] if name else []
+    query = "&".join(f"{key}={quote(value)}" for key, value in asked if value)
+    return escape(view["address"] + (f"?{query}" if query else ""))
+
+
+def _research_basis(view: Mapping) -> str:
+    """How the labels were made: by hand for the sample, by a model otherwise."""
+    return f"Labels {view['labels']}" if view.get("labels") else RESEARCH_BY_MODEL
+
+
+def _research_bar(view: Mapping, bar: Mapping, among: int) -> str:
+    """One bar of a half of the overview, with its parts named under it."""
     parts = "".join(
-        f'<i class="st-{key}" style="flex: {count} 0 0"></i>'
-        for key, _, count in side["parts"]
-        if count
+        f'<span class="rd-{part["tone"]}{" dk" if part["dark"] else ""}"'
+        f' style="width: {part["width"]:.2f}%"'
+        f' title="{escape(part["words"])}: {part["count"]} of {among}">'
+        f"{part['share'] if part['width'] > 7 and part['tone'] != research.HATCHED else ''}</span>"
+        for part in bar["parts"]
+        if part["count"]
     )
-    label = ", ".join(f"{words}: {count}" for _, words, count in side["parts"])
-    legend = "".join(
-        f'<li><i class="st-{key}"></i>{escape(words)} <b>{count}</b></li>'
-        for key, words, count in side["parts"]
+    label = f"{bar['title']}. " + ", ".join(
+        f"{part['words']}: {part['count']} of {among}" for part in bar["parts"]
     )
-    return (
-        f"<section class=rd-side><h2>{title}</h2>"
-        f"<p class=rd-figure><b>{side['first']} of {side['big']}</b> <span>{says}</span></p>"
-        f'<div class=rd-bar role=img aria-label="{escape(label)}">{parts}</div>'
-        f"<ul class=rd-legend>{legend}</ul></section>"
-    )
-
-
-def _research_item(item: Mapping, first: bool = False) -> str:
-    """One decision in a list. `first`: it is one to check first, so the row says who pointed
-    a gap out, shows what else there was to choose or what the gap could change, and can be
-    marked as checked."""
-    meta = (
-        f'<span class="rd-kind rd-{item["kind"]}">{item["kind_words"]}</span>'
-        f'<span class=rd-state><i class="st-{item["state"]}"></i>'
-        f"{escape(item['state_words'])}</span>"
-        f"<span>{escape(item['nature'])}</span>"
-        f"<span>Session {item['session']}, {escape(item['day'])}</span>"
-    )
-    lines = ""
-    if first and item["noticed"]:
-        lines += f"<p class=rd-why>{escape(item['noticed'])}</p>"
-    more = []
-    if item["other"]:
-        more.append(("The other option", item["other"]))
-    if item["effect"]:
-        more.append(("What it could change", item["effect"]))
-    if item["since"]:
-        more.append(("Since then", item["since"]))
-    for other in item["linked"]:
-        label = "The choice it affects" if item["kind"] == research.GAP else "A gap that affects it"
-        more.append((label, f"{other['text']} ({other['state']})"))
-    shown = more[:1] if first else []  # the line that says most stays in view
-    lines += "".join(
-        f"<p class=rd-more><b>{label}:</b> {escape(text)}</p>" for label, text in shown
-    )
-    folded = "".join(
-        f"<p class=rd-more><b>{label}:</b> {escape(text)}</p>"
-        for label, text in more
-        if (label, text) not in shown
-    )
-    quote = f"<pre>{escape(item['quote'])}</pre>" if item["quote"] else ""
-    proof = ""
-    if quote or folded:
-        proof = (
-            "<details class=rd-proof><summary>What the session shows</summary>"
-            f"{quote}{folded}</details>"
+    rows = ""
+    for part in bar["parts"]:
+        figure = f"{part['count']} ({part['share']})"
+        if part["list"]:
+            figure = f'<a href="{_research_to(view, part["list"])}">{figure}</a>'
+        rows += (
+            f'<li><i class="rd-{part["tone"]}"></i><span>{escape(part["words"])}</span>'
+            f"<span>{figure}</span></li>"
         )
-    done = (
-        "<button type=button class='plain rd-done' hidden>I checked this</button>" if first else ""
+    return (
+        f"<h3>{escape(bar['title'])}</h3>"
+        f'<div class=rd-stack role=img aria-label="{escape(label)}">{parts}</div>'
+        f"<ul class=rd-keyl>{rows}</ul>"
+    )
+
+
+def _research_side(view: Mapping, title: str, side: Mapping | None) -> str:
+    """One half of the overview: a number, the bars behind it and more measures."""
+    if side is None:
+        return f"<div><h2>{title}</h2><p class=rd-mute>None in these sessions.</p></div>"
+    bars = "".join(_research_bar(view, bar, side["among"]) for bar in side["bars"])
+    also = ""
+    for one in side["also"]:
+        figure = one["figure"]
+        if one["list"]:
+            figure = f'<a href="{_research_to(view, one["list"])}">{figure}</a>'
+        also += f"<span>{escape(one['words'])} {figure}</span>"
+    return (
+        f"<div><h2>{title}</h2><div class=rd-big><b>{side['share']}</b>"
+        f"<span>{escape(side['says'])}"
+        f' <a href="{_research_to(view, side["list"])}">{side["figure"]}</a></span></div>'
+        f"{bars}<div class=rd-also>{also}</div></div>"
+    )
+
+
+def _research_example(view: Mapping) -> str:
+    """A choice and the gap linked to it, side by side with what the gap could change."""
+    example = view["example"]
+    if not example:
+        return ""
+    boxes = (
+        (f"Choice: {example['origin'].lower()}", example["choice"]),
+        ("Gap: no documented resolution", example["gap"]),
+        ("Possible consequence", example["consequence"]),
+    )
+    shown = "".join(
+        f"<div><h3>{escape(head)}</h3><p>{escape(text)}</p></div>" for head, text in boxes if text
     )
     return (
-        f'<li data-kind="{item["kind"]}" data-ref="{escape(item["ref"])}">'
-        f'<div class=rd-rate aria-label="Rated {item["rating"]} of {research.MOST}">'
-        f"<b>{item['rating']}</b><span>of {research.MOST}</span></div>"
-        f"<div class=rd-what><p class=rd-text>{escape(item['text'])}</p>"
-        f"<p class=rd-meta>{meta}</p>{lines}{proof}</div>{done}</li>"
+        "<h2>Example: a choice and the gap linked to it</h2>"
+        f"<div class=rd-eg>{shown}</div>"
+        f"<p class=rd-mute>{escape(_research_basis(view))}. Session {example['session']}</p>"
     )
+
+
+def _research_finding(view: Mapping, finding: Mapping) -> str:
+    """One finding: its figure, whether it was observed, and what it says."""
+    text = "".join(f"<p>{escape(words)}</p>" for words in finding["text"])
+    if finding["forms"]:
+        forms = ", ".join(
+            f'<a href="{_research_to(view, "undermined", origin=form["origin"])}">'
+            f"{form['figure']}</a> {form['words']}"
+            for form in finding["forms"]
+        )
+        text += f"<p>By form of input: {forms}.</p>"
+    links = "".join(
+        f'<a href="{_research_to(view, link["list"], origin=link["origin"])}">'
+        f"{escape(link['words'])}</a>"
+        for link in finding["links"]
+    )
+    return (
+        f"<div class=rd-key><b>{finding['figure']}</b><div>"
+        f'<p class=rd-mute><span class="rd-chip plain">{finding["kind"]}</span></p>'
+        f"<h3>{escape(finding['head'])}</h3>{text}"
+        + (f"<p class='rd-mute rd-links'>{links}</p>" if links else "")
+        + "</div></div>"
+    )
+
+
+def _research_item(item: Mapping) -> str:
+    """One decision in a list: what it is, how it is labelled, what it is linked to, what the
+    session shows of it, and a way to mark it as checked."""
+    labels = [f"Rated {item['rating']}", item["nature"], item["who"]]
+    labels += [item["ended"]] if item["ended"] else []
+    labels += [item["reported"], f"Session {item['session']}"]
+    chip = "<span class=rd-chip>Counted</span> " if item["counted"] else ""
+    linked = "".join(
+        f"<p class=rd-mute><b>Linked to this {'gap' if other['kind'] == research.GAP else 'choice'}"
+        f":</b> {escape(other['text'])} Session {other['session']}</p>"
+        for other in item["linked"]
+    )
+    more = [
+        ("The other option", item["other"]),
+        ("What it could change", item["effect"]),
+        ("Since then", item["since"]),
+    ]
+    shown = f"<pre>{escape(item['quote'])}</pre>" if item["quote"] else ""
+    shown += "".join(f"<p><b>{label}:</b> {escape(text)}</p>" for label, text in more if text)
+    proof = ""
+    if shown:
+        proof = (
+            f"<details class=rd-proof><summary>What the session shows</summary>{shown}</details>"
+        )
+    return (
+        f'<div class=rd-flag data-ref="{escape(item["ref"])}"><p>{escape(item["text"])}</p>'
+        f"<p class=rd-mute>{chip}{escape(' · '.join(labels))}</p>{linked}{proof}"
+        "<div class=rd-acts hidden><button type=button class='rd-btn small rd-done'>"
+        "I checked this</button></div></div>"
+    )
+
+
+def _research_frame(site: Site, view: Mapping, title: str, content: str) -> str:
+    """A page of a project's research decisions: the bar, the project's strip and the page."""
+    tag = "Sample project" if view.get("sample") else ""
+    tabs = [("research", RESEARCH, view["address"], None)]
+    how = (
+        f'<span class="made rd-how"><a href="{_research_to(view)}#classified">{RESEARCH_HOW}</a>'
+        "</span>"
+    )
+    strip = project_bar(site, {"name": view["name"], "tag": tag, "tabs": tabs}, "research", how)
+    body = (
+        f"{bar(site, 'projects')}{strip}"
+        f'<main class=research data-project="{escape(view["name"])}">{content}</main>'
+    )
+    return document(title, body, RESEARCH_SCRIPT, front=True)
 
 
 def research_page(site: Site, view: Mapping) -> str:
-    """A project's research decisions (research.view): the ones to check first, in order, how
-    the big ones stand, and every one of them under how it stands. `view` also holds the
-    page's `address` and whether this is the `sample` project."""
-    tag = "Sample project" if view.get("sample") else ""
-    tabs = [("research", RESEARCH, view["address"], None)]
-    strip = project_bar(site, {"name": view["name"], "tag": tag, "tabs": tabs}, "research")
-    notice = ""
+    """A project's research decisions (research.overview), as the overview of the prototype's
+    report has them: what share of the consequential choices the agent made and didn't
+    disclose, what share of the material gaps have no documented resolution, an example, and
+    the findings. Every number leads to the list behind it. `view` also holds the page's
+    `address` and whether this is the `sample` project."""
+    basis = counted(view["sessions"], "session")
+    if view["from"]:
+        basis += f", {escape(view['from'])} to {escape(view['to'])}"
+    basis += f" · {escape(_research_basis(view))}"
     if view.get("sample"):
-        words = RESEARCH_SAMPLE.format(
-            name=escape(view["name"]),
-            sessions=counted(view["sessions"], "session"),
-            first=escape(view["from"]),
-            last=escape(view["to"]),
-        )
-        notice = f"<div class=card><b>This is a sample.</b> {words}</div>"
-    sides = (
-        "<div class=rd-sides>"
-        f"{_research_side(research.CHOICE, view['choices'])}"
-        f"{_research_side(research.GAP, view['gaps'])}</div>"
-        f"<p class=note>{RESEARCH_BIG.format(big=research.BIG, most=research.MOST)}</p>"
-    )
-    check = view["check"]
-    if check:
-        kinds = [("all", "All", len(check))]
-        kinds += [
-            (kind, words, sum(item["kind"] == kind for item in check))
-            for kind, words in ((research.CHOICE, "Choices"), (research.GAP, "Gaps"))
-        ]
-        picks = "".join(
-            f"<label><input type=radio name=kind value={kind}{' checked' if kind == 'all' else ''}>"
-            f"{words} {count}</label>"
-            for kind, words, count in kinds
-        )
-        rows = "".join(_research_item(item, first=True) for item in check)
-        first = (
-            "<div class=rd-head><h2>Check these first</h2><div class=rd-tools hidden>"
-            f"<span class='seg rd-filter' role=radiogroup aria-label=Show>{picks}</span>"
-            "<span class=rd-count></span></div></div>"
-            f'<ol class=rd-list data-project="{escape(view["name"])}">{rows}</ol>'
-            "<p class=note>What you mark as checked is saved in this browser only.</p>"
-        )
+        basis = f"<span class=rd-chip>Sample</span> {basis} · {RESEARCH_NO_OWN}"
     else:
-        first = (
-            "<div class=rd-head><h2>Check these first</h2></div><p>Nothing here needs checking"
-            " first. No big choice went unreported, and no big gap is without a fix.</p>"
-        )
-    groups = ""
-    for group in view["groups"]:
-        rows = "".join(_research_item(item) for item in group["items"])
-        groups += (
-            f"<h3>{escape(group['words'])} <span class=count>{len(group['items'])}</span></h3>"
-            f"<ol class='rd-list rd-all'>{rows}</ol>"
-        )
-    everything = (
-        f"<details class=rd-fold><summary>All {counted(view['decisions'], 'decision')}, by how"
-        f" they stand</summary>{groups}</details>"
-    )
-    states = research.STANDINGS + research.ENDINGS  # in the order the lists have them
-    terms = list(RESEARCH_KINDS) + [(words, RESEARCH_MEANS[key]) for key, words in states]
-    key = "".join(f"<dt>{escape(term)}</dt><dd>{escape(words)}</dd>" for term, words in terms)
-    meanings = (
-        f"<details class=rd-fold><summary>What the labels mean</summary><dl class=rd-key>{key}</dl>"
-        "</details>"
+        basis = f"<span class=rd-chip>Preliminary findings</span> {basis}"
+    findings = "".join(_research_finding(view, finding) for finding in view["findings"])
+    if findings:
+        findings = f"<h2 class=rd-next>Key findings</h2><div>{findings}</div>"
+    count = view["count"]
+    every = f"{counted(count[research.CHOICE], 'choice')} and {counted(count[research.GAP], 'gap')}"
+    rows = "".join(_research_item(item) for item in view["all"])
+    terms = "".join(
+        f"<dt>{escape(term)}</dt><dd>{escape(words)}</dd>" for term, words in RESEARCH_TERMS
     )
     content = (
-        f"<h1>{RESEARCH_QUESTION}</h1><p class=lede>{RESEARCH_WHAT}</p>{notice}{sides}{first}"
-        f"{everything}{meanings}<p class=note>{RESEARCH_SOURCE} This view is a trial, and its"
-        " labels follow a draft codebook.</p>"
+        f"<p class=rd-eye>{RESEARCH_OVER}</p>"
+        f"<h1>{escape(RESEARCH_TITLE.format(name=view['name']))}</h1>"
+        f"<p>{escape(view['about'])}</p>"
+        f"<div class=rd-top><p class=rd-mute>{basis}</p></div>"
+        "<div class=rd-sides>"
+        f"{_research_side(view, 'Research choices', view['choices'])}"
+        f"{_research_side(view, 'Material gaps', view['gaps'])}</div>"
+        f"{_research_example(view)}{findings}"
+        f"<details class='rd-sec rd-first'><summary>All {every}</summary>"
+        "<p class=rd-mute>The highest rated first. What you mark as checked is saved in this"
+        f" browser only.</p>{rows}</details>"
+        f"<details class=rd-sec id=classified><summary>{RESEARCH_HOW}</summary>"
+        f"<dl class=rd-terms>{terms}</dl></details>"
+        f"<p class='rd-mute rd-foot'>{RESEARCH_SOURCE} This view is a trial, and its labels"
+        " follow a draft codebook.</p>"
     )
-    body = f"{bar(site, 'projects')}{strip}<main class='judge research'>{content}</main>"
-    return document(f"{view['name']}: {RESEARCH}", body, RESEARCH_SCRIPT, front=True)
+    return _research_frame(site, view, f"{view['name']}: {RESEARCH}", content)
+
+
+def research_list_page(site: Site, view: Mapping) -> str:
+    """The list behind one of the overview's numbers (research.listing): what is counted and
+    out of what, a bar for each nature of decision, and the decisions, the highest rated
+    first. The list can show what is counted, the rest, or both."""
+    narrow = {"kind": view["kind"], "origin": view["origin"]}
+    note = f"{view['what']}. Counted out of {view['among']} {view['base']}"
+    if view["kind"]:
+        note += f", {view['kind_words'].lower()} only"
+    if view["origin"]:
+        note += f". Human input: {view['origin_words'].lower()}"
+    note += f". {_research_basis(view)}."
+    shows = "".join(
+        f'<a class="rd-btn small" href="{_research_to(view, view["list"], **narrow, show=show)}"'
+        f"{' aria-current=true' if show == view['show'] else ''}>{words}</a>"
+        for show, words in RESEARCH_SHOWS
+    )
+    clear = ""
+    if view["kind"]:
+        every = _research_to(view, view["list"], origin=view["origin"], show=view["show"])
+        clear = f'<a href="{every}">All categories</a>'
+    if view["bars"]:
+        legend = (
+            f'<div class=rd-legend><span><i class="rd-{view["tone"]}"></i>Counted</span>'
+            "<span><i class=rd-none></i>Not counted</span></div>"
+        )
+        bars = ""
+        for one in view["bars"]:
+            to = _research_to(
+                view, view["list"], **{**narrow, "kind": one["kind"]}, show=view["show"]
+            )
+            rest = one["all"] - one["counted"]
+            parts = ""
+            if one["counted"]:
+                width = one["counted"] * 100 / view["most"]
+                parts += (
+                    f'<span class="rd-{view["tone"]}" style="width: {width:.2f}%"'
+                    f' title="Counted: {one["counted"]}"></span>'
+                )
+            if rest:
+                width = rest * 100 / view["most"]
+                parts += (
+                    f'<span class=rd-none style="width: {width:.2f}%"'
+                    f' title="Not counted: {rest}"></span>'
+                )
+            bars += (
+                f'<div class=rd-row><a href="{to}">{escape(one["words"])}</a>'
+                f"<div class=rd-barr>{parts}</div>"
+                f"<span class=rd-r>{one['counted']} of {one['all']}</span></div>"
+            )
+        where = f"<div class=rd-where>{legend}{bars}</div>"
+    else:
+        where = "<p class=rd-mute>Nothing fits these filters.</p>"
+    rows = "".join(_research_item(item) for item in view["items"])
+    if not rows and view["bars"]:
+        rows = "<p class=rd-mute>None.</p>"
+    content = (
+        f'<p><a href="{_research_to(view)}">Back to the overview</a></p>'
+        f"<h1>{escape(view['title'])}: {view['counted']} of {view['among']}</h1>"
+        f"<p>{escape(note)}</p>"
+        f"<div class=rd-ctl><span class=rd-mute>Show</span>{shows}{clear}"
+        "<span class='rd-mute rd-count'></span></div>"
+        f"{where}<div class=rd-list>{rows}</div>"
+    )
+    return _research_frame(site, view, f"{view['name']}: {view['title']}", content)
 
 
 def no_runs_words(sample: bool) -> str:

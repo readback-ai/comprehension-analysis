@@ -723,102 +723,129 @@ body.front .actbar button.link { color: #d5dce8; font-size: 14.5px; }
 body.front .actbar button.link:hover { color: #fff; }
 .actbar .about { flex-basis: 100%; color: #aab6cc; font-size: 13.5px; }
 
-/* Research decisions, a trial: how the big ones stand, the ones to check first, and all of
-   them. The colors run from what is least settled to what is most. */
-body.front main.judge.research { max-width: 940px; --open: #c4421a; --partly: #eda100;
-  --plan: #f1cd72; --set: #8fb4ea; --mine: #2a78d6; --done: #8a96aa; }
-body.front main.judge.research > h1 { max-width: 17em; }
-body.front main.judge.research > .lede { max-width: 40em; margin-bottom: 20px; }
-body.front main.judge.research > .card { max-width: 68ch; }
-.rd-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 30px 0 10px;
-  background: var(--paper); border: 1px solid var(--line); border-radius: 12px; }
-.rd-side { padding: 22px 24px 20px; min-width: 0; }
-.rd-side + .rd-side { border-left: 1px solid var(--line); }
-body.front main.judge .rd-side h2 { font: 600 15px/1.3 var(--sans); letter-spacing: 0;
-  color: var(--muted); margin: 0 0 8px; padding: 0; border: 0; }
-body.front main.judge .rd-figure { display: flex; flex-wrap: wrap; align-items: baseline;
-  gap: 4px 12px; margin: 0 0 16px; }
-.rd-figure b { font: 600 38px/1 var(--serif); letter-spacing: -0.02em; white-space: nowrap; }
-.rd-figure span { flex: 1 1 11em; font-size: 15.5px; line-height: 1.4; }
-.rd-bar { display: flex; gap: 2px; height: 14px; border-radius: 3px; overflow: hidden; }
-.rd-bar i { display: block; min-width: 5px; }
-.rd-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 12px 0 0;
-  padding: 0; font-size: 14px; color: var(--muted); }
-.rd-legend li { white-space: nowrap; }
-.rd-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px;
-  margin-right: 7px; }
-.rd-legend b { color: var(--ink); font-weight: 600; }
-i.st-never_told, i.st-open { background: var(--open); }
-i.st-told_no_response, i.st-maybe { background: var(--partly); }
-i.st-plan_only { background: var(--plan); }
-i.st-set_by_person { background: var(--set); }
-i.st-checked_by_person { background: var(--mine); }
-i.st-fixed { background: var(--done); }
-.rd-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 10px 18px; margin: 44px 0 12px; }
-body.front main.judge .rd-head h2 { margin: 0; padding: 0; border: 0; }
-.rd-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-/* What is hidden stays hidden: a row the filter leaves out, and what only a script can work. */
-.rd-tools[hidden], .rd-list > li[hidden], body.front button.rd-done[hidden] { display: none; }
-.rd-tools .seg label { padding: 5px 14px; font-size: 14.5px; }
-.rd-count { color: var(--muted); font-size: 14.5px; font-variant-numeric: tabular-nums; }
-.rd-list { list-style: none; margin: 0; padding: 0; background: var(--paper);
-  border: 1px solid var(--line); border-radius: 12px; }
-.rd-list > li { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 4px 18px;
-  align-items: start; padding: 18px 20px 16px; }
-.rd-list > li + li { border-top: 1px solid var(--line); }
-.rd-rate { text-align: center; padding-top: 3px; }
-.rd-rate b { display: block; font: 600 30px/1 var(--serif); }
-.rd-rate span { font-size: 12.5px; color: var(--faint); white-space: nowrap; }
-body.front main.judge .rd-text { font: 18px/1.4 var(--serif); margin: 0 0 6px; max-width: 34em; }
-body.front main.judge .rd-meta { display: flex; flex-wrap: wrap; align-items: center;
-  gap: 2px 14px; margin: 0 0 8px; font-size: 14px; color: var(--muted); }
-.rd-kind { font-size: 12.5px; font-weight: 600; padding: 1px 9px; border-radius: 4px; }
-.rd-kind.rd-choice { background: var(--blue-tint); color: var(--blue); }
-.rd-kind.rd-gap { background: #fdebdf; color: #9a3412; }
-.rd-state { color: var(--ink); white-space: nowrap; }
-.rd-state i { display: inline-block; width: 9px; height: 9px; border-radius: 2px;
-  margin-right: 6px; }
-body.front main.judge .rd-why { margin: 0 0 3px; font-size: 15.5px; }
-body.front main.judge .rd-more { margin: 0 0 3px; font-size: 15.5px; color: var(--muted); }
-.rd-more b { color: var(--ink); font-weight: 600; }
-details.rd-proof { margin-top: 8px; font-size: 15px; }
-details.rd-proof > summary { color: var(--muted); width: fit-content; }
-details.rd-proof > summary:hover { color: var(--blue); }
-.rd-proof pre { margin: 8px 0; padding: 10px 12px; border-radius: 8px; background: var(--hush);
-  font: 13.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-body.front button.rd-done { align-self: start; white-space: nowrap; background: var(--paper);
-  cursor: pointer; }
-body.front button.rd-done[aria-pressed=true] { border-color: var(--blue); color: var(--blue);
-  background: var(--blue-tint); }
-button.rd-done[aria-pressed=true]::before { content: "\\2713\\00a0"; }
-.rd-list > li.checked .rd-rate b, .rd-list > li.checked .rd-text,
-.rd-list > li.checked .rd-why, .rd-list > li.checked .rd-state { color: var(--faint); }
-details.rd-fold { margin-top: 26px; }
-details.rd-fold > summary { font-weight: 600; width: fit-content; }
-details.rd-fold > summary:hover { color: var(--blue); }
-body.front main.judge .rd-fold h3 { font: 600 15px/1.3 var(--sans); color: var(--muted);
-  margin: 22px 0 8px; }
-.rd-fold h3 .count { font-weight: 500; color: var(--faint); margin-left: 4px; }
-.rd-list.rd-all > li { grid-template-columns: 52px minmax(0, 1fr); padding: 14px 20px 12px; }
-.rd-list.rd-all .rd-rate b { font-size: 24px; }
-body.front main.judge .rd-all .rd-text { font-size: 16.5px; margin-bottom: 4px; }
-body.front main.judge .rd-all .rd-meta { margin-bottom: 0; }
-dl.rd-key { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 8px 20px;
-  margin: 14px 0 0; font-size: 15px; max-width: 68ch; }
-dl.rd-key dt { font-weight: 600; }
-dl.rd-key dd { margin: 0; color: var(--muted); }
+/* Research decisions, a trial: the overview of the prototype's report and the list behind
+   each of its numbers, in that report's own look: a white page, the system's sans, one blue
+   for what is pressed and a color for each part of a bar. */
+body.front:has(> main.research) { background: #fff; }
+main.research { --bg: #fff; --soft: #f5f6f7; --line: #dfe2e5; --ink: #1a1f24; --mute: #5f6972;
+  --act: #1557a8; --actbg: #eaf2fc; --warn: #944d00; --warnbg: #fdf0dc; --c1: #257de0;
+  --c2: #f47230; --c3: #00b894; --c4: #f2a600; --c6: #64748b; --none: #c9c9c6;
+  flex: none; max-width: 1080px; margin: 0 auto; padding: 26px 20px 90px; color: var(--ink);
+  font: 15px/1.5 var(--sans); }
+main.research, main.research * { box-sizing: border-box; }
+/* What is hidden stays hidden, whatever its display is set to. */
+main.research [hidden] { display: none !important; }
+main.research :focus-visible { outline: 2px solid var(--act); outline-offset: 2px; }
+main.research h1 { font: 700 24px/1.3 var(--sans); margin: 0 0 6px; max-width: 860px; }
+main.research h2 { font: 700 20px/1.35 var(--sans); margin: 46px 0 4px; }
+main.research h2.rd-next { margin-top: 34px; }
+main.research h3 { font: 700 15px/1.5 var(--sans); margin: 20px 0 2px; }
+main.research p { margin: 0 0 10px; max-width: 760px; }
+main.research a { color: var(--act); }
+body.front .projbar .rd-how a { color: #1557a8; text-decoration: underline; }
+main.research .rd-eye { font-size: 13.5px; font-weight: 600; color: var(--mute); margin: 0 0 4px; }
+main.research .rd-mute { color: var(--mute); font-size: 13.5px; }
+main.research .rd-btn { display: inline-block; font: 600 14px/1.5 var(--sans); padding: 8px 14px;
+  border-radius: 7px; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+  cursor: pointer; text-decoration: none; }
+main.research .rd-btn.small { white-space: nowrap; font-size: 13px; padding: 4px 10px; }
+main.research .rd-btn:hover { border-color: var(--act); }
+main.research .rd-btn[aria-pressed=true], main.research .rd-btn[aria-current=true] {
+  border-color: var(--act); background: var(--actbg); color: var(--act); }
+.rd-done[aria-pressed=true]::before { content: "\\2713\\00a0"; }
+.rd-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; }
+.rd-chip { display: inline-block; white-space: nowrap; font-size: 12.5px; font-weight: 600;
+  padding: 2px 9px; border-radius: 5px; background: var(--warnbg); color: var(--warn); }
+.rd-chip.plain { background: var(--soft); color: var(--mute); }
+.rd-c1 { background: var(--c1); }
+.rd-c2 { background: var(--c2); }
+.rd-c3 { background: var(--c3); }
+.rd-c4 { background: var(--c4); }
+.rd-c6 { background: var(--c6); }
+.rd-none { background: var(--none); }
+.rd-hatch { background: repeating-linear-gradient(135deg, var(--c6) 0 3px, #d1d5dc 3px 7px); }
 
-@media (max-width: 820px) {
+/* The overview: where the labels come from, the two halves, the example and the findings. */
+.rd-top { display: flex; flex-wrap: wrap; gap: 4px 24px; align-items: center;
+  justify-content: space-between; }
+main.research .rd-top p { margin: 0; max-width: none; }
+.rd-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 20px 44px; margin: 22px 0 14px; }
+.rd-sides > * { min-width: 0; }
+main.research .rd-sides h2 { margin: 0; }
+main.research .rd-sides h3 { margin: 16px 0 0; font-size: 14px; }
+.rd-big { display: flex; gap: 14px; align-items: center; margin: 10px 0 4px; }
+.rd-big b { font-size: 46px; line-height: 1; font-weight: 650; letter-spacing: -0.02em; }
+.rd-big span { font-size: 15px; line-height: 1.35; }
+.rd-big a { white-space: nowrap; }
+.rd-stack { display: flex; gap: 2px; height: 22px; margin: 5px 0 0; }
+.rd-stack span { display: flex; align-items: center; justify-content: center; color: #fff;
+  font-weight: 600; font-size: 13px; min-width: 3px; overflow: hidden; }
+.rd-stack span.dk { color: #1a1a1a; }
+.rd-keyl { list-style: none; margin: 10px 0 0; padding: 0; font-size: 14px; }
+.rd-keyl li { display: grid; grid-template-columns: 11px minmax(0, 1fr) auto; gap: 9px;
+  align-items: center; padding: 3px 0; }
+.rd-keyl i { width: 11px; height: 11px; border-radius: 2px; }
+.rd-also { display: flex; flex-wrap: wrap; gap: 4px 22px; border-top: 1px solid var(--line);
+  margin-top: 10px; padding-top: 8px; font-size: 14px; }
+.rd-eg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 10px 0; }
+.rd-eg > div { background: var(--soft); border-radius: 9px; padding: 12px 14px; }
+main.research .rd-eg h3 { margin: 0 0 4px; }
+main.research .rd-eg p { margin: 0; font-size: 14.5px; }
+.rd-key { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 4px 22px;
+  border-top: 1px solid var(--line); padding: 14px 0; }
+.rd-key > b { font-size: 26px; line-height: 1.25; font-weight: 600; }
+main.research .rd-key h3 { margin: 0 0 2px; }
+main.research .rd-key p { margin-bottom: 4px; }
+.rd-links a { margin-right: 16px; }
+details.rd-sec { border-top: 1px solid var(--line); padding: 12px 0; }
+details.rd-sec.rd-first { margin-top: 26px; }
+details.rd-sec > summary { font-weight: 600; width: fit-content; }
+details.rd-sec > summary + * { margin-top: 10px; }
+dl.rd-terms { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 8px 22px;
+  margin-bottom: 4px; font-size: 14px; max-width: 860px; }
+dl.rd-terms dt { font-weight: 600; }
+dl.rd-terms dd { margin: 0; color: var(--mute); }
+main.research .rd-foot { border-top: 1px solid var(--line); margin: 0; padding-top: 14px;
+  max-width: none; }
+
+/* A list: what it shows, a bar for each nature of decision, and the decisions. */
+.rd-ctl { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center;
+  background: var(--soft); border-radius: 8px; padding: 12px 14px; margin: 10px 0; }
+.rd-ctl > a:not(.rd-btn) { font-size: 13.5px; margin-left: 6px; }
+.rd-ctl .rd-count { margin-left: auto; font-variant-numeric: tabular-nums; }
+.rd-where { margin: 16px 0 22px; }
+.rd-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--mute);
+  margin: 6px 0 8px; }
+.rd-legend i { display: inline-block; width: 11px; height: 11px; border-radius: 2px;
+  margin-right: 6px; vertical-align: -1px; }
+.rd-row { display: grid; grid-template-columns: 200px minmax(0, 1fr) 80px; gap: 12px;
+  align-items: center; min-height: 30px; font-size: 14px; }
+.rd-barr { display: flex; gap: 2px; height: 20px; }
+.rd-barr span { min-width: 2px; }
+.rd-row .rd-r { color: var(--mute); font-size: 13px; text-align: right;
+  font-variant-numeric: tabular-nums; }
+.rd-flag { border-top: 1px solid var(--line); padding: 12px 0; }
+main.research .rd-flag p { margin-bottom: 4px; }
+.rd-flag .rd-mute b { font-weight: 600; }
+details.rd-proof { font-size: 13.5px; color: var(--mute); }
+details.rd-proof > summary { width: fit-content; }
+details.rd-proof > summary:hover { color: var(--act); }
+main.research details.rd-proof pre { white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--soft); border-radius: 8px; padding: 10px 12px; margin: 6px 0 8px;
+  font: 12.5px/1.5 var(--mono); color: var(--ink); max-width: 760px; }
+details.rd-proof b { color: var(--ink); font-weight: 600; }
+
+@media (max-width: 900px) {
   .rd-sides { grid-template-columns: minmax(0, 1fr); }
-  .rd-side + .rd-side { border-left: 0; border-top: 1px solid var(--line); }
-  .rd-side { padding: 18px 18px 16px; }
-  .rd-list > li, .rd-list.rd-all > li { grid-template-columns: 40px minmax(0, 1fr);
-    gap: 4px 12px; padding: 15px 16px 14px; }
-  .rd-rate b { font-size: 26px; }
-  body.front button.rd-done { grid-column: 2; justify-self: start; margin-top: 8px; }
-  dl.rd-key { grid-template-columns: minmax(0, 1fr); gap: 2px; }
-  dl.rd-key dd { margin-bottom: 10px; }
+}
+@media (max-width: 700px) {
+  main.research { padding: 20px 16px 72px; }
+  .rd-key, .rd-eg, dl.rd-terms { grid-template-columns: minmax(0, 1fr); }
+  dl.rd-terms { gap: 2px; }
+  dl.rd-terms dd { margin-bottom: 10px; }
+  .rd-row { grid-template-columns: 105px minmax(0, 1fr) 64px; margin: 6px 0; line-height: 1.3; }
+  .rd-big b { font-size: 40px; }
+  .rd-ctl .rd-count { margin-left: 0; flex-basis: 100%; }
 }
 
 @media (max-width: 820px) {

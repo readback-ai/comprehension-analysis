@@ -1,6 +1,6 @@
 {
  "name": "tidecast",
- "about": "A made-up research project: can a small neural network forecast a harbour's water level six hours ahead better than the published tide tables?",
+ "about": "This made-up project asks whether a small neural network can forecast a harbour's water level six hours ahead better than the published tide tables. The sessions cover the data, the harbours held back for testing, the model, how forecasts are scored, and the write-up.",
  "labels": "written by hand for this sample",
  "sessions": [
   {
