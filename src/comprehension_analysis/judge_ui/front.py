@@ -1163,6 +1163,25 @@ def results_page(site: Site, view: Mapping) -> str:
 RESEARCH = "Research decisions"  # the page's name, and its tab on a project's strip
 RESEARCH_OVER = "Research oversight"  # what the page is, over its title
 RESEARCH_TITLE = "{name}: human direction and execution"
+# What the page is and why it matters, for someone who has never seen one. It comes before
+# anything about the project, which is the example and not the point.
+RESEARCH_LEDE = (
+    "A coding agent that works on a research project makes choices as it goes: which data to"
+    " leave out, how to score a result, what to change so that a run finishes. Most are small."
+    " A few can change what the results mean, and the researcher may never hear of them.",
+    "This report reads a project's saved sessions with its agent, picks out what could change a"
+    " conclusion, and counts two things. Of the choices, how many did a person make or hear"
+    " about? And of the things that were missed or done wrong, how many were dealt with?",
+)
+RESEARCH_PROJECT = "The project."  # what the description that follows is of
+# What each half counts, said where its number is read.
+RESEARCH_HALVES = {
+    "Research choices": "A choice is something the agent or the person settled on. It is"
+    " consequential when another reasonable option could change a conclusion.",
+    "Material gaps": "A gap is something missing or done wrong that no one settled on. It is"
+    " material when it could change a conclusion. No documented resolution means that the"
+    " sessions don't show it fixed, not that it never was.",
+}
 # The first page's way in.
 RESEARCH_TRY = "See what an agent decided, what it reported and what was left unresolved"
 RESEARCH_NO_OWN = "The app can't find research decisions in your own sessions yet"
@@ -1288,9 +1307,11 @@ def _research_bar(view: Mapping, bar: Mapping, among: int) -> str:
 
 
 def _research_side(view: Mapping, title: str, side: Mapping | None) -> str:
-    """One half of the overview: a number, the bars behind it and more measures."""
+    """One half of the overview: what it counts, a number, the bars behind it and more
+    measures."""
+    head = f"<h2>{title}</h2><p class='rd-mute rd-gloss'>{RESEARCH_HALVES[title]}</p>"
     if side is None:
-        return f"<div><h2>{title}</h2><p class=rd-mute>None in these sessions.</p></div>"
+        return f"<div>{head}<p class=rd-mute>None in these sessions.</p></div>"
     bars = "".join(_research_bar(view, bar, side["among"]) for bar in side["bars"])
     also = ""
     for one in side["also"]:
@@ -1299,7 +1320,7 @@ def _research_side(view: Mapping, title: str, side: Mapping | None) -> str:
             figure = f'<a href="{_research_to(view, one["list"])}">{figure}</a>'
         also += f"<span>{escape(one['words'])} {figure}</span>"
     return (
-        f"<div><h2>{title}</h2><div class=rd-big><b>{side['share']}</b>"
+        f"<div>{head}<div class=rd-big><b>{side['share']}</b>"
         f"<span>{escape(side['says'])}"
         f' <a href="{_research_to(view, side["list"])}">{side["figure"]}</a></span></div>'
         f"{bars}<div class=rd-also>{also}</div></div>"
@@ -1402,7 +1423,8 @@ def research_page(site: Site, view: Mapping) -> str:
     """A project's research decisions (research.overview), as the overview of the prototype's
     report has them: what share of the consequential choices the agent made and didn't
     disclose, what share of the material gaps have no documented resolution, an example, and
-    the findings. Every number leads to the list behind it. `view` also holds the page's
+    the findings. Every number leads to the list behind it. Before any of it, the page says
+    what it is and why it matters, for someone who comes to it cold. `view` also holds the page's
     `address` and whether this is the `sample` project."""
     basis = counted(view["sessions"], "session")
     if view["from"]:
@@ -1421,10 +1443,11 @@ def research_page(site: Site, view: Mapping) -> str:
     terms = "".join(
         f"<dt>{escape(term)}</dt><dd>{escape(words)}</dd>" for term, words in RESEARCH_TERMS
     )
+    lede = "".join(f"<p class=rd-lede>{escape(words)}</p>" for words in RESEARCH_LEDE)
     content = (
         f"<p class=rd-eye>{RESEARCH_OVER}</p>"
         f"<h1>{escape(RESEARCH_TITLE.format(name=view['name']))}</h1>"
-        f"<p>{escape(view['about'])}</p>"
+        f"{lede}<p><b>{RESEARCH_PROJECT}</b> {escape(view['about'])}</p>"
         f"<div class=rd-top><p class=rd-mute>{basis}</p></div>"
         "<div class=rd-sides>"
         f"{_research_side(view, 'Research choices', view['choices'])}"

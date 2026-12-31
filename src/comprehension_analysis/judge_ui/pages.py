@@ -743,6 +743,12 @@ main.research h3 { font: 700 15px/1.5 var(--sans); margin: 20px 0 2px; }
 main.research p { margin: 0 0 10px; max-width: 760px; }
 main.research a { color: var(--act); }
 body.front .projbar .rd-how a { color: #1557a8; text-decoration: underline; }
+/* The opening: what the report is, in a size that is read before the numbers are. */
+main.research p.rd-lede { font-size: 16.5px; line-height: 1.55; max-width: 720px;
+  margin: 0 0 12px; }
+main.research h1 + p.rd-lede { margin-top: 12px; }
+main.research p.rd-lede + p:not(.rd-lede) { margin-top: 18px; }
+main.research p.rd-gloss { margin: 3px 0 0; max-width: 56ch; }
 main.research .rd-eye { font-size: 13.5px; font-weight: 600; color: var(--mute); margin: 0 0 4px; }
 main.research .rd-mute { color: var(--mute); font-size: 13.5px; }
 main.research .rd-btn { display: inline-block; font: 600 14px/1.5 var(--sans); padding: 8px 14px;

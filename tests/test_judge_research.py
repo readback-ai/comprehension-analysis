@@ -500,7 +500,13 @@ def test_the_samples_page_is_the_overview(newcomer):  # noqa: F811
     assert got.status_code == 200 and "<title>tidecast: Research decisions</title>" in page
     assert "<p class=rd-eye>Research oversight</p>" in page
     assert "<h1>tidecast: human direction and execution</h1>" in page
-    assert "<p>This made-up project asks whether a small neural network can forecast" in page
+    # It opens with what the report is and why it matters, for someone who comes to it cold.
+    # The project comes after that, named as the project: it is the example, not the point.
+    first, second = front.RESEARCH_LEDE
+    assert f"<p class=rd-lede>{first}</p><p class=rd-lede>{second}</p>" in page
+    assert "A few can change what the results mean" in first and "counts two things" in second
+    project = "<p><b>The project.</b> This made-up project asks whether a small neural network"
+    assert page.index("<h1>") < page.index(first) < page.index(project) < page.index("rd-big>")
     # It is a sample, and it says so, and that the app can't do this for your own work yet.
     assert (
         "<span class=rd-chip>Sample</span> 8 sessions, Oct 6 to Nov 17 · Labels written by hand"
@@ -511,13 +517,25 @@ def test_the_samples_page_is_the_overview(newcomer):  # noqa: F811
     assert '<a href="/research/sample#classified">How choices and gaps are classified</a>' in page
     # The two halves: one number each, with the list it leads to.
     assert (
-        "<h2>Research choices</h2><div class=rd-big><b>37%</b><span>of consequential choices"
+        "<div class=rd-big><b>37%</b><span>of consequential choices"
         " were made by the agent without recorded human input or disclosure."
         ' <a href="/research/sample?set=unreported">7 of 19</a></span></div>'
     ) in page
     assert (
-        "<h2>Material gaps</h2><div class=rd-big><b>78%</b><span>of material gaps have no"
+        "<div class=rd-big><b>78%</b><span>of material gaps have no"
         ' documented resolution. <a href="/research/sample?set=open">7 of 9</a></span></div>'
+    ) in page
+    # Each half says what it counts, in the words the number then uses, before the number.
+    assert (
+        "<h2>Research choices</h2><p class='rd-mute rd-gloss'>A choice is something the agent or"
+        " the person settled on. It is consequential when another reasonable option could"
+        " change a conclusion.</p><div class=rd-big><b>37%</b>"
+    ) in page
+    assert (
+        "<h2>Material gaps</h2><p class='rd-mute rd-gloss'>A gap is something missing or done"
+        " wrong that no one settled on. It is material when it could change a conclusion. No"
+        " documented resolution means that the sessions don't show it fixed, not that it never"
+        " was.</p><div class=rd-big><b>78%</b>"
     ) in page
     # The bars behind them: each part as wide as its share, and named under the bar.
     assert "<h3>Who decided, and whether it was disclosed</h3>" in page
@@ -711,6 +729,8 @@ def test_a_project_a_model_labelled_says_so_and_shows_only_what_it_has():
     # Nothing consequential and nothing material: no number, no example and no finding.
     page = front.research_page(site, research.overview(data | {"decisions": small}) | place)
     assert page.count("None in these sessions.") == 2
+    # What a half counts is still said where it has nothing to count, and so is the opening.
+    assert page.count("<p class='rd-mute rd-gloss'>") == 2 and page.count("<p class=rd-lede>") == 2
     assert "<div class=rd-big>" not in page and "<div class=rd-stack" not in page
     assert "Example:" not in page and "Key findings" not in page
     assert "<summary>All 35 choices and 9 gaps</summary>" in page

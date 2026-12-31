@@ -129,6 +129,10 @@ The page is the overview of the prototype's report (`overview.html` in
 words and the same numbers, counted the same way (`judge_ui/research.py`). A choice is
 consequential, and a gap material, when it is rated 5 or higher of 7.
 
+- **An opening** for someone who comes to the page cold: what an agent's choices are, why a
+  few of them matter, and the two things the report counts. The project is described after
+  that, as the project. Each half then says what a choice or a gap is before its number,
+  and the gaps half says what no documented resolution means.
 - **Research choices.** The share of consequential choices the agent made without recorded
   human input and didn't disclose. A bar splits all of them three ways: recorded human input,
   agent decided and disclosed it, agent decided and did not disclose it. Under it are agent
