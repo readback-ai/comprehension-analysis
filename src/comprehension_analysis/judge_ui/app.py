@@ -17,6 +17,9 @@ the map.
   For a project of uploaded sessions, `POST .../code` says where its code is (one of this
   machine's projects, or a folder), and `POST .../uncode` takes that back;
 - `/demo`: the same, for the sample project (sample.py);
+- `/research/sample`: research decisions, a trial: how a made-up research project the app
+  comes with was directed and carried out, and with `?set=`, the list behind one of the
+  page's numbers (research.py);
 - `/outside`: sessions other people made public: a newer SWE-chat release's (pool.py), and
   what Entire.io saved in a public GitHub repo (github.py);
 - `/sessions`: the list of the sessions brought in (own.py);
@@ -100,7 +103,7 @@ from comprehension_analysis.judge_scoring import (
     report,
     score,
 )
-from comprehension_analysis.judge_ui import front, gaps, oversight, pages
+from comprehension_analysis.judge_ui import front, gaps, oversight, pages, research
 from comprehension_analysis.judge_ui.github import MOST_CHECKPOINTS, GitHub, Repo, ulid_time
 from comprehension_analysis.judge_ui.local import (
     MOST_LISTED,
@@ -2799,6 +2802,11 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             return shown_sample().address
         return ""
 
+    def research_address() -> str:
+        """Where the sample's research decisions are: on the pages as your own computer has
+        them, which is where they are a trial."""
+        return f"{prefix}/research/sample" if place.front else ""
+
     def projects_view() -> dict:
         """The first page: the three steps, the way into the first of them, and the projects
         someone has already brought this far: the ones with a map, and the ones uploaded."""
@@ -2815,6 +2823,7 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
             "choose": f"{prefix}/upload" if local is not None else "",
             "upload": bool(local is not None and takes and uploads_here()),
             "sample": sample_address(),
+            "research": research_address(),
             "outside": site.outside,
             "study": site.study,
         }
@@ -3409,6 +3418,23 @@ def add_judge_routes(app: FastAPI, place: Place, *, prefix: str = "") -> None:
     @router.post("/demo/judge")
     async def judge_the_samples_sessions(request: Request):
         return await judge_from(request, shown_sample())
+
+    @router.get("/research/sample", response_class=HTMLResponse)
+    def research_sample(
+        number: str = Query("", alias="set"), kind: str = "", origin: str = "", show: str = ""
+    ) -> str:
+        """The research decisions of the made-up research project the app comes with: no
+        session of anyone's is read for it, and nothing is sent anywhere. `set` asks for the
+        list behind one of the page's numbers, of one `kind` of decision or one `origin`
+        only, and `show` for the rows it doesn't count, or all of them."""
+        front_here()
+        where = {"address": research_address(), "sample": True}
+        if not number:
+            return front.research_page(site, {**research.overview(research.load()), **where})
+        listed = research.listing(research.load(), number, kind, origin, show)
+        if listed is None:
+            raise HTTPException(404, "No such list")
+        return front.research_list_page(site, {**listed, **where})
 
     @router.get("/outside", response_class=HTMLResponse)
     def outside_data(request: Request) -> HTMLResponse:

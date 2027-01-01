@@ -110,6 +110,64 @@ levels). Where the prototype or the sample changes, the map that ships is made a
 - by the rule: `SAMPLE_MAP_WRITE=1 uv run pytest tests/test_judge_front.py -k ships`, which
   writes both files.
 
+## Research decisions (a trial)
+
+A second view of sessions is on trial: the **research decisions** in them. A research
+decision is a choice or a gap in the work that could change what a result means, such as
+which data is used or how performance is measured. The draft spec is in #180. The prototype
+that finds them in a project's sessions is tracked in #182.
+
+The app can't find them in your own sessions yet. It shows one made-up research project,
+tidecast, at `/research/sample`. The first page links to it under its buttons (**See what an
+agent decided, what it reported and what was left unresolved**). tidecast asks whether a small
+network can forecast a harbour's water level better than the tide tables. It has 8 sessions,
+35 choices and 9 gaps. All of it was written for this, and its labels were written by hand
+(`judge_ui/sample_data/tidecast.json`). No real project, person or session is in it.
+
+The page is the overview of the prototype's report (`overview.html` in
+`explore/research_decisions`, on the research-decisions-poc branch): the same layout, the same
+words and the same numbers, counted the same way (`judge_ui/research.py`). A choice is
+consequential, and a gap material, when it is rated 5 or higher of 7.
+
+- **An opening** for someone who comes to the page cold: what an agent's choices are, why a
+  few of them matter, and the two things the report counts. The project is described after
+  that, as the project. Each half then says what a choice or a gap is before its number,
+  and the gaps half says what no documented resolution means.
+- **Research choices.** The share of consequential choices the agent made without recorded
+  human input and didn't disclose. A bar splits all of them three ways: recorded human input,
+  agent decided and disclosed it, agent decided and did not disclose it. Under it are agent
+  discretion and final summary coverage.
+- **Material gaps.** The share of material gaps with no documented resolution. One bar shows
+  how they ended (no documented resolution, possibly fixed later, fixed in the session). A
+  second shows whether they were disclosed as a problem, stated as facts only, or not
+  disclosed. Under them is the share with no recorded recognition.
+- **Example.** A choice a person settled, an unresolved gap linked to it, and what the gap
+  could change.
+- **Key findings.** Up to three, picked by rule: the link between choices and gaps, one on the
+  choices, and one on the gaps. Each says whether it was observed or is only a possibility.
+- **All choices and gaps**, and **How choices and gaps are classified**, are folded at the
+  foot.
+
+Every number is a link to the list behind it (`/research/sample?set=unreported`, for one). A
+list says what is counted and out of what, has a bar for each category of decision, and shows
+the decisions with the highest rating first. **Not counted** and **All** show the rest. A
+category's name narrows the list to it. Each decision has its labels, the gap or choice it is
+linked to, and **What the session shows**. **I checked this** marks a decision. The mark is
+saved in your browser only.
+
+Two rules are the prototype's. A choice was the agent's own where no person asked for it,
+picked it or approved it in a plan. A gap is unresolved where its session left it open and no
+later session seems to deal with it.
+
+Not here yet: the report's other pages (the full report, claims to verify, reviewer practice
+and the data explorer), its comparison of an earlier and a later period, and its split into
+core and adjacent sessions.
+
+The sample's records have the shape the prototype writes (`research.py` lists the fields), so
+the prototype's records can take the sample's place. What is still to do before the page can
+show your own work: run the prototype's reading from the app, with its cost said first, and
+give a project's strip this tab beside its oversight map.
+
 ## Projects
 
 **Choose a project** leads to the first step's page (`/upload`), which asks which project to
